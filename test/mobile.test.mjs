@@ -25,6 +25,7 @@ import {
 } from "../mobile.js"
 
 const SESSION = "ses_phone"
+const OTHER = "ses_phone_other"
 const PASSWORD = ["local", "bridge", "pass"].join("-")
 const NOTE = {
   line: "The build writes to the release directory before tests pass.",
@@ -91,6 +92,44 @@ async function until(predicate, label, attempts = 300) {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
   assert.fail(`timed out waiting for ${label}`)
+}
+
+function clone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+function memoryStorage(initial = {}) {
+  const values = new Map()
+  for (const [key, value] of Object.entries(initial)) values.set(key, clone(value))
+  return {
+    values,
+    async get(key) {
+      return values.has(key) ? clone(values.get(key)) : undefined
+    },
+    async set(key, value) {
+      values.set(key, clone(value))
+    },
+    async remove(key) {
+      values.delete(key)
+    },
+    async scan({ prefix = "", after, limit = 100 }) {
+      const keys = [...values.keys()].filter((key) => key.startsWith(prefix)).sort()
+      const found = after === undefined ? 0 : keys.findIndex((key) => key > after)
+      const start = found < 0 ? keys.length : found
+      const page = keys.slice(start, start + limit)
+      const next = start + page.length < keys.length ? page[page.length - 1] : undefined
+      return {
+        entries: page.map((key) => ({ key, value: clone(values.get(key)) })),
+        ...(next ? { next } : {}),
+      }
+    },
+  }
+}
+
+function storedForms(storage) {
+  return [...storage.values.entries()]
+    .filter(([key]) => key.startsWith("form:"))
+    .map(([, value]) => value)
 }
 
 async function readBody(request) {
@@ -237,19 +276,25 @@ function makePluginState() {
 function makePluginContext(state, channelName, options = {}) {
   state.messages = assistantMessages(options.messages ?? 8)
   state.notes = options.notes ?? [NOTE_RAW]
-  const storage = options.storage ?? { value: undefined }
+  const storage = options.storage ?? memoryStorage()
 
   return {
     app: { name: "OpenCode", version: "test", channel: channelName },
     options: { mobileForms: true, ...(options.options ?? {}) },
     location: { directory: "/work/app" },
     storage: {
-      async get() {
-        return storage.value === undefined ? undefined : JSON.parse(JSON.stringify(storage.value))
+      async get(key) {
+        return storage.get(key)
       },
-      async set(_key, value) {
-        storage.value = JSON.parse(JSON.stringify(value))
-        state.saved = storage.value
+      async set(key, value) {
+        await storage.set(key, value)
+        if (key === "state") state.saved = clone(value)
+      },
+      async remove(key) {
+        await storage.remove(key)
+      },
+      async scan(options) {
+        return storage.scan(options)
       },
     },
     session: {
@@ -324,10 +369,11 @@ async function withMobilePlugin(run, options = {}) {
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = root
   const pluginState = makePluginState()
-  const context = makePluginContext(pluginState, channelName, options)
+  const storage = memoryStorage(options.initialStorage)
+  const context = makePluginContext(pluginState, channelName, { ...options, storage })
   const teardown = await plugin.setup(context)
   try {
-    await run({ fake, state: pluginState })
+    await run({ fake, state: pluginState, storage })
   } finally {
     await teardown()
     if (previous === undefined) delete process.env.XDG_STATE_HOME
@@ -344,7 +390,7 @@ async function withRestartableMobilePlugin(run, options = {}) {
   await writeServiceRegistration(root, channelName, fake.url)
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = root
-  const storage = { value: undefined }
+  const storage = memoryStorage(options.initialStorage)
   const instances = []
 
   const start = async () => {
@@ -703,7 +749,7 @@ test("a pending form survives a plugin reload and still answers", async () => {
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
-    assert.equal(storage.value.forms.length, 1)
+    assert.equal(storedForms(storage).length, 1)
     await first.teardown()
 
     const second = await start()
@@ -715,8 +761,37 @@ test("a pending form survives a plugin reload and still answers", async () => {
     await until(() => second.state.prompts.length === 1, "the restored ask prompt")
     await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
     assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
-    await until(() => storage.value.forms.length === 0, "the stored form removal")
+    await until(() => storedForms(storage).length === 0, "the stored form removal")
   })
+})
+
+test("a 0.1.3 form in the whole-state key is migrated to its own key", async () => {
+  const legacyForm = {
+    formID: "form_legacy",
+    sessionID: SESSION,
+    inboxID: "item_1",
+    note: NOTE,
+  }
+  await withRestartableMobilePlugin(
+    async ({ start, storage }) => {
+      const first = await start()
+      await until(
+        () => storedForms(storage).some((form) => form.formID === "form_legacy"),
+        "the migrated form",
+      )
+      assert.equal(storage.values.get("state")?.forms, undefined, "the legacy forms field is removed")
+      await first.teardown()
+
+      const second = await start()
+      await until(() => storedForms(storage).length === 1, "the form after reload")
+      assert.equal(second.state.prompts.length, 0)
+    },
+    {
+      initialStorage: {
+        state: { enabled: true, known: [], seen: [], sessions: {}, forms: [legacyForm] },
+      },
+    },
+  )
 })
 
 test("an answered form is settled when the plugin reloads", async () => {
@@ -731,7 +806,7 @@ test("an answered form is settled when the plugin reloads", async () => {
     const second = await start()
     await until(() => second.state.saved?.known?.includes(NOTE.line) === true, "the restored known save")
     await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
-    await until(() => storage.value.forms.length === 0, "the settled form removal")
+    await until(() => storedForms(storage).length === 0, "the settled form removal")
     assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
     assert.equal(second.state.prompts.length, 0)
     assert.equal(fake.state.formCancels.some((entry) => entry.formID === formID), false)
@@ -748,7 +823,7 @@ test("a cancelled form is settled when the plugin reloads", async () => {
     fake.state.formState = { status: "cancelled" }
     const second = await start()
     await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
-    await until(() => storage.value.forms.length === 0, "the cancelled form removal")
+    await until(() => storedForms(storage).length === 0, "the cancelled form removal")
     assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
     assert.equal(second.state.prompts.length, 0)
   })
@@ -765,9 +840,49 @@ test("a restored form whose inbox item is gone is cancelled", async () => {
     fake.state.inbox = []
     const second = await start()
     await until(() => fake.state.formCancels.length === 1, "the restored form cancel")
-    await until(() => storage.value.forms.length === 0, "the restored form removal")
+    await until(() => storedForms(storage).length === 0, "the restored form removal")
     assert.equal(fake.state.formCancels[0].formID, formID)
     assert.equal(second.state.prompts.length, 0)
+  })
+})
+
+test("a form removed by one instance is not resurrected by a stale instance", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    const formID = fake.state.forms[0].response.id
+
+    // Loaded after the form exists, so this instance keeps form 1 in memory.
+    const second = await start()
+    second.state.notes = [NOTE_RAW_2]
+
+    // The first instance settles the form and removes only its own key.
+    first.state.events.push({
+      type: "form.replied",
+      data: { id: formID, sessionID: SESSION, answer: { action: "dismiss" } },
+    })
+    await until(() => storedForms(storage).length === 0, "the first form removal")
+
+    // The stale instance stores its own form. It must write only that form.
+    await second.state.hook({ sessionID: OTHER })
+    await until(() => fake.state.forms.length === 2, "the second mobile form")
+    assert.equal(storedForms(storage).some((form) => form.formID === formID), false)
+    assert.equal(storedForms(storage).length, 1)
+    assert.equal(storedForms(storage)[0].sessionID, OTHER)
+
+    // A global write from the first instance must not drop the live form.
+    const knownLine = "Deployments need the maintenance window."
+    await first.state.rpc.markKnown({ line: knownLine })
+    await until(
+      () => first.state.saved?.known?.includes(knownLine) === true,
+      "the first instance's global save",
+    )
+    assert.equal(
+      storedForms(storage).some((form) => form.sessionID === OTHER),
+      true,
+      "the live form must survive the stale global write",
+    )
   })
 })
 

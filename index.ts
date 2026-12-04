@@ -55,17 +55,25 @@ type StoredForm = {
   sessionID: string
   inboxID: string
   note: Note
+  at?: number
 }
 
-type State = {
+type GlobalState = {
   enabled: boolean
   known: string[]
   seen: string[]
+}
+
+type State = GlobalState & {
   sessions: Record<string, SessionRecord>
   forms: StoredForm[]
 }
 
 const FORMS_MAX = 20
+const STATE_KEY = "state"
+const STATE_VERSION = 2
+const SESSION_PREFIX = "session:"
+const FORM_PREFIX = "form:"
 
 type Options = {
   enabled: boolean
@@ -170,6 +178,78 @@ function defaultState(): State {
   return { enabled: true, known: [], seen: [], sessions: {}, forms: [] }
 }
 
+function sessionStorageKey(sessionID: string): string {
+  return `${SESSION_PREFIX}${encodeURIComponent(sessionID)}`
+}
+
+function formStorageKey(formID: string): string {
+  return `${FORM_PREFIX}${encodeURIComponent(formID)}`
+}
+
+function nonNegativeInt(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0
+  return Math.max(0, Math.round(value))
+}
+
+function readSessionRecord(value: any): SessionRecord | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const lastCheckAt =
+    typeof value.lastCheckAt === "number" && Number.isFinite(value.lastCheckAt)
+      ? value.lastCheckAt
+      : undefined
+  return {
+    lastAssistant: nonNegativeInt(value.lastAssistant),
+    checks: nonNegativeInt(value.checks),
+    ignored: nonNegativeInt(value.ignored),
+    skip: nonNegativeInt(value.skip),
+    ...(lastCheckAt !== undefined ? { lastCheckAt } : {}),
+  }
+}
+
+function newerSession(a: SessionRecord | null, b: SessionRecord | null): SessionRecord | null {
+  if (!a) return b
+  if (!b) return a
+  const aAt = a.lastCheckAt ?? 0
+  const bAt = b.lastCheckAt ?? 0
+  if (aAt !== bAt) return aAt > bAt ? a : b
+  if (a.checks !== b.checks) return a.checks > b.checks ? a : b
+  return a.lastAssistant >= b.lastAssistant ? a : b
+}
+
+function readGlobal(value: any): GlobalState {
+  const state: GlobalState = { enabled: true, known: [], seen: [] }
+  if (!value || typeof value !== "object") return state
+  if (typeof value.enabled === "boolean") state.enabled = value.enabled
+  state.known = stringArray(value.known).slice(-KNOWN_MAX)
+  state.seen = stringArray(value.seen).slice(-SEEN_MAX)
+  return state
+}
+
+function mergeLines(...lists: string[][]): string[] {
+  const lines: string[] = []
+  const keys = new Set<string>()
+  for (const list of lists) {
+    for (const item of list) {
+      const line = String(item ?? "").trim()
+      if (!line) continue
+      const key = noteKey(line)
+      if (keys.has(key)) continue
+      keys.add(key)
+      lines.push(line)
+    }
+  }
+  return lines
+}
+
+function mergeGlobal(stored: GlobalState, local: GlobalState): GlobalState {
+  const known = mergeLines(stored.known, local.known).slice(-KNOWN_MAX)
+  const knownKeys = new Set(known.map((line) => noteKey(line)))
+  const seen = mergeLines(stored.seen, local.seen)
+    .filter((line) => !knownKeys.has(noteKey(line)))
+    .slice(-SEEN_MAX)
+  return { enabled: local.enabled, known, seen }
+}
+
 function readStoredForm(value: any): StoredForm | null {
   if (!value || typeof value !== "object") return null
   const formID = typeof value.formID === "string" ? value.formID : ""
@@ -182,33 +262,161 @@ function readStoredForm(value: any): StoredForm | null {
       ? value.note.tag.trim()
       : TAG_YOU_SHOULD_KNOW
   const explanation = typeof value.note?.explanation === "string" ? value.note.explanation : ""
+  const at = typeof value.at === "number" && Number.isFinite(value.at) ? value.at : undefined
   return {
     formID,
     sessionID,
     inboxID,
     note: { line, tag, ...(explanation ? { explanation } : {}) },
+    ...(at !== undefined ? { at } : {}),
   }
+}
+
+async function scanStorage(ctx: any, prefix: string): Promise<Array<{ key: string; value: any }>> {
+  if (!ctx.storage || typeof ctx.storage.scan !== "function") return []
+  const entries: Array<{ key: string; value: any }> = []
+  let after: string | undefined
+  for (let page = 0; page < 100; page++) {
+    const result = await ctx.storage.scan({
+      prefix,
+      ...(after ? { after } : {}),
+      limit: 200,
+    })
+    const pageEntries = Array.isArray(result?.entries) ? result.entries : []
+    for (const entry of pageEntries) {
+      if (entry && typeof entry.key === "string") {
+        entries.push({ key: entry.key, value: entry.value })
+      }
+    }
+    const next = typeof result?.next === "string" && result.next !== after ? result.next : undefined
+    if (!next) break
+    after = next
+  }
+  return entries
+}
+
+async function loadStoredForms(ctx: any): Promise<StoredForm[]> {
+  const entries = await scanStorage(ctx, FORM_PREFIX)
+  const forms: Array<{ form: StoredForm; key: string; at: number; order: number }> = []
+  entries.forEach((entry, order) => {
+    const form = readStoredForm(entry.value)
+    if (!form) return
+    const at =
+      typeof entry.value?.at === "number" && Number.isFinite(entry.value.at) ? entry.value.at : 0
+    forms.push({ form, key: entry.key, at, order })
+  })
+  forms.sort((a, b) => a.at - b.at || a.order - b.order)
+  const excess = forms.length - FORMS_MAX
+  if (excess > 0) {
+    for (const item of forms.slice(0, excess)) {
+      try {
+        await ctx.storage.remove(item.key)
+      } catch (error) {
+        log(`form prune failed: ${String(error)}`)
+      }
+    }
+  }
+  return forms.slice(Math.max(0, excess)).map((item) => item.form)
+}
+
+async function pruneStoredSessions(ctx: any): Promise<void> {
+  const entries = await scanStorage(ctx, SESSION_PREFIX)
+  if (entries.length <= SESSIONS_MAX) return
+  const sessions: Array<{ key: string; record: SessionRecord }> = []
+  for (const entry of entries) {
+    const record = readSessionRecord(entry.value)
+    if (record) sessions.push({ key: entry.key, record })
+  }
+  sessions.sort((a, b) => (a.record.lastCheckAt ?? 0) - (b.record.lastCheckAt ?? 0))
+  for (const item of sessions.slice(0, Math.max(0, sessions.length - SESSIONS_MAX))) {
+    try {
+      await ctx.storage.remove(item.key)
+    } catch (error) {
+      log(`session prune failed: ${String(error)}`)
+    }
+  }
+}
+
+async function migrateLegacyState(ctx: any, state: State, stored: any): Promise<void> {
+  let changed = false
+  if (stored.sessions && typeof stored.sessions === "object" && !Array.isArray(stored.sessions)) {
+    for (const [sessionID, value] of Object.entries(stored.sessions)) {
+      if (!sessionID) continue
+      const record = readSessionRecord(value)
+      if (!record) continue
+      const key = sessionStorageKey(sessionID)
+      let current: SessionRecord | null = null
+      try {
+        current = readSessionRecord(await ctx.storage.get(key))
+      } catch (error) {
+        log(`legacy session read failed: ${String(error)}`)
+      }
+      const merged = newerSession(current, record)
+      if (merged) await ctx.storage.set(key, merged)
+      changed = true
+    }
+  }
+  if (Array.isArray(stored.forms)) {
+    let order = 0
+    for (const value of stored.forms) {
+      order += 1
+      const form = readStoredForm(value)
+      if (!form) continue
+      const key = formStorageKey(form.formID)
+      let current: any
+      try {
+        current = await ctx.storage.get(key)
+      } catch (error) {
+        log(`legacy form read failed: ${String(error)}`)
+      }
+      if (current === undefined) {
+        await ctx.storage.set(key, {
+          ...form,
+          at: form.at ?? Date.now() + order,
+        })
+      }
+      changed = true
+    }
+  }
+  if (!changed) return
+
+  // Remove the old whole-state fields after moving them to their own keys.
+  // Merge known/seen with the latest copy so a concurrent instance's note is
+  // not dropped by the migration write.
+  const latest = readGlobal(await ctx.storage.get(STATE_KEY))
+  const merged = mergeGlobal(latest, state)
+  state.known = merged.known
+  state.seen = merged.seen
+  await ctx.storage.set(STATE_KEY, {
+    version: STATE_VERSION,
+    enabled: state.enabled,
+    known: merged.known,
+    seen: merged.seen,
+  })
 }
 
 async function loadState(ctx: any): Promise<State> {
   const state = defaultState()
+  let stored: any
   try {
-    const stored = await ctx.storage.get("state")
-    if (!stored || typeof stored !== "object") return state
-    if (typeof stored.enabled === "boolean") state.enabled = stored.enabled
-    state.known = stringArray(stored.known).slice(-KNOWN_MAX)
-    state.seen = stringArray(stored.seen).slice(-SEEN_MAX)
-    if (stored.sessions && typeof stored.sessions === "object") {
-      state.sessions = stored.sessions
-    }
-    if (Array.isArray(stored.forms)) {
-      state.forms = stored.forms
-        .map(readStoredForm)
-        .filter((form): form is StoredForm => Boolean(form))
-        .slice(-FORMS_MAX)
-    }
+    stored = await ctx.storage.get(STATE_KEY)
   } catch (error) {
     log(`state load failed: ${String(error)}`)
+  }
+  if (stored && typeof stored === "object") {
+    const global = readGlobal(stored)
+    state.enabled = global.enabled
+    state.known = global.known
+    state.seen = global.seen
+  }
+  try {
+    if (stored && typeof stored === "object" && (stored.sessions || stored.forms)) {
+      await migrateLegacyState(ctx, state, stored)
+    }
+    state.forms = await loadStoredForms(ctx)
+    await pruneStoredSessions(ctx)
+  } catch (error) {
+    log(`state migration failed: ${String(error)}`)
   }
   return state
 }
@@ -256,12 +464,98 @@ export default Plugin.define({
     state.enabled = options.enabled
 
     let saveChain = Promise.resolve()
-    const persist = (): Promise<void> => {
-      prune(state)
+    const enqueue = (work: () => Promise<void>, label: string): Promise<void> => {
       saveChain = saveChain
-        .then(() => ctx.storage.set("state", state))
-        .catch((error) => log(`state save failed: ${String(error)}`))
+        .then(work)
+        .catch((error) => log(`${label} failed: ${String(error)}`))
       return saveChain
+    }
+
+    // `state` holds enabled/known/seen only. Session records and mobile forms
+    // each live under their own key so an instance that loaded earlier cannot
+    // overwrite the whole snapshot another instance just updated.
+    const persistGlobal = (): Promise<void> => {
+      prune(state)
+      return enqueue(async () => {
+        let stored: GlobalState = { enabled: state.enabled, known: [], seen: [] }
+        try {
+          stored = readGlobal(await ctx.storage.get(STATE_KEY))
+        } catch (error) {
+          log(`state load for merge failed: ${String(error)}`)
+        }
+        const merged = mergeGlobal(stored, state)
+        state.known = merged.known
+        state.seen = merged.seen
+        await ctx.storage.set(STATE_KEY, {
+          version: STATE_VERSION,
+          enabled: state.enabled,
+          known: merged.known,
+          seen: merged.seen,
+        })
+      }, "state save")
+    }
+
+    async function refreshGlobal(): Promise<void> {
+      await saveChain
+      try {
+        const stored = readGlobal(await ctx.storage.get(STATE_KEY))
+        const merged = mergeGlobal(stored, state)
+        state.known = merged.known
+        state.seen = merged.seen
+      } catch (error) {
+        log(`state refresh failed: ${String(error)}`)
+      }
+    }
+
+    function persistSession(sessionID: string, record: SessionRecord): Promise<void> {
+      const key = sessionStorageKey(sessionID)
+      return enqueue(async () => {
+        let stored: SessionRecord | null = null
+        try {
+          stored = readSessionRecord(await ctx.storage.get(key))
+        } catch (error) {
+          log(`session load for merge failed: ${String(error)}`)
+        }
+        const merged = newerSession(stored, record)
+        if (!merged) return
+        state.sessions[sessionID] = merged
+        await ctx.storage.set(key, merged)
+        try {
+          await pruneStoredSessions(ctx)
+        } catch (error) {
+          log(`session prune failed: ${String(error)}`)
+        }
+      }, "session save")
+    }
+
+    async function loadSessionRecord(sessionID: string): Promise<SessionRecord> {
+      let stored: SessionRecord | null = null
+      try {
+        stored = readSessionRecord(await ctx.storage.get(sessionStorageKey(sessionID)))
+      } catch (error) {
+        log(`session load failed: ${String(error)}`)
+      }
+      return (
+        newerSession(stored, state.sessions[sessionID] ?? null) ?? {
+          lastAssistant: 0,
+          checks: 0,
+          ignored: 0,
+          skip: 0,
+        }
+      )
+    }
+
+    function persistForm(form: StoredForm): Promise<void> {
+      return enqueue(async () => {
+        await ctx.storage.set(formStorageKey(form.formID), form)
+        await loadStoredForms(ctx)
+      }, "form save")
+    }
+
+    function removeStoredForm(formID: string): Promise<void> {
+      return enqueue(async () => {
+        await ctx.storage.remove(formStorageKey(formID))
+      }, "form remove")
     }
 
     const checking = createChecking()
@@ -270,12 +564,13 @@ export default Plugin.define({
     async function markKnownLine(raw: string): Promise<void> {
       const line = String(raw ?? "").trim()
       if (!line) return
+      await refreshGlobal()
       const key = noteKey(line)
       if (!state.known.some((item) => noteKey(item) === key)) {
         state.known = [...state.known, line].slice(-KNOWN_MAX)
       }
       state.seen = state.seen.filter((item) => noteKey(item) !== key)
-      await persist()
+      await persistGlobal()
     }
 
     // Mobile forms are server state, so this bridge talks to the local
@@ -329,22 +624,20 @@ export default Plugin.define({
     for (const form of state.forms) waiting.set(form.sessionID, form.inboxID)
 
     async function rememberStoredForm(formID: string, pending: MobileForm): Promise<void> {
-      state.forms = [
-        ...state.forms.filter((form) => form.formID !== formID),
-        {
-          formID,
-          sessionID: pending.sessionID,
-          inboxID: pending.inboxID,
-          note: pending.note,
-        },
-      ].slice(-FORMS_MAX)
-      await persist()
+      const form: StoredForm = {
+        formID,
+        sessionID: pending.sessionID,
+        inboxID: pending.inboxID,
+        note: pending.note,
+        at: Date.now(),
+      }
+      state.forms = [...state.forms.filter((item) => item.formID !== formID), form].slice(-FORMS_MAX)
+      await persistForm(form)
     }
 
     async function forgetStoredForm(formID: string): Promise<void> {
-      const before = state.forms.length
       state.forms = state.forms.filter((form) => form.formID !== formID)
-      if (state.forms.length !== before) await persist()
+      await removeStoredForm(formID)
     }
 
     async function mobile(): Promise<any | null> {
@@ -470,9 +763,8 @@ export default Plugin.define({
         mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
       }
       const removed = new Set(entries.map(([formID]) => formID))
-      const before = state.forms.length
       state.forms = state.forms.filter((form) => !removed.has(form.formID))
-      if (state.forms.length !== before) await persist()
+      for (const formID of removed) await removeStoredForm(formID)
       const client = await mobile()
       if (!client) return
       for (const [formID] of entries) {
@@ -652,8 +944,9 @@ export default Plugin.define({
           ? messages.filter((message: any) => message?.type === "assistant").length
           : 0
 
-        const record: SessionRecord =
-          state.sessions[sessionID] ?? { lastAssistant: 0, checks: 0, ignored: 0, skip: 0 }
+        // Reload the per-session record before deciding. A plugin instance that
+        // loaded before another check must not act on its stale snapshot.
+        const record = await loadSessionRecord(sessionID)
         state.sessions[sessionID] = record
 
         if (assistantCount < record.lastAssistant) {
@@ -661,7 +954,8 @@ export default Plugin.define({
           // persisted high-water mark. Reset it or the difference stays
           // negative and every later `every` check returns early.
           record.lastAssistant = 0
-          await persist()
+          record.lastCheckAt = Date.now()
+          await persistSession(sessionID, record)
           log(`context compacted in ${sessionID}; resetting cadence`)
         }
 
@@ -684,7 +978,7 @@ export default Plugin.define({
         if (!force && record.skip > 0) {
           record.skip -= 1
           record.lastAssistant = assistantCount
-          await persist()
+          await persistSession(sessionID, record)
           log(`backing off in ${sessionID} (ignored=${record.ignored})`)
           return null
         }
@@ -692,14 +986,18 @@ export default Plugin.define({
         record.lastAssistant = assistantCount
         record.checks += 1
         record.lastCheckAt = Date.now()
-        await persist()
+        await persistSession(sessionID, record)
 
+        // Pull in notes another instance recorded while this check was queued
+        // so the side call and the dedupe check see the current lists.
+        await refreshGlobal()
         const note = await callSideModel(sessionID)
         if (!note) {
           log(`check ${record.checks} in ${sessionID}: nothing`)
           return null
         }
 
+        await refreshGlobal()
         const key = noteKey(note.line)
         if (state.seen.some((line) => noteKey(line) === key) || state.known.some((line) => noteKey(line) === key)) {
           log(`check ${record.checks} in ${sessionID}: duplicate`)
@@ -723,7 +1021,7 @@ export default Plugin.define({
         if (inboxID) waiting.set(sessionID, inboxID)
 
         state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
-        await persist()
+        await persistGlobal()
         log(`check ${record.checks} in ${sessionID}: note (${note.tag})`)
         await attachMobileForm(sessionID, note, inboxID)
         return note
