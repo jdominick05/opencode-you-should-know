@@ -7,8 +7,9 @@
   `jdominick05/opencode-you-should-know` is active.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder still exist on npm.
 - Issue #1 (native mobile fallback) is in progress on
-  `feat/1-mobile-fallback`; the PR is opened from that branch and must not be
-  pushed to `main`.
+  `feat/1-mobile-fallback`; PR is
+  https://github.com/jdominick05/opencode-you-should-know/pull/2. Do not push
+  to `main`.
 - `main` is unprotected until `rulesets/main.json` is applied.
 
 ## What landed
