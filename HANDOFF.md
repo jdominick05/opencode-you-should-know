@@ -11,8 +11,8 @@
 - Issue #3, "Early access: label pre-1.0 and state the feature gaps", merged as
   `ca156b5`.
 - Issue #7, "Observer state is clobbered when the plugin loads multiple
-  instances", is on `fix/7-state-race`. Session records and mobile forms now
-  live under their own storage keys, so a stale instance cannot overwrite
+  instances", is PR #8 on `fix/7-state-race`. Session records and mobile forms
+  now live under their own storage keys, so a stale instance cannot overwrite
   another instance's progress. `known`/`seen` stay in the global key and are
   merged on every write. No version bump; `0.1.3` remains live.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
@@ -50,8 +50,8 @@
 
 ## Next step
 
-1. Review and merge the issue #7 fix on `fix/7-state-race`; the session/form
-   per-key storage and stale-write regressions are the proof.
+1. Review and merge the issue #7 fix in PR #8 (`fix/7-state-race`); the
+   session/form per-key storage and stale-write regressions are the proof.
 2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
    the early-access marker to stable wording, and decide what to do with the
    old npm versions.
