@@ -434,10 +434,10 @@ export default Plugin.define({
       try {
         const items = await listInbox(client, sessionID)
         if (items.some((item: any) => item?.id === inboxID)) return true
-        // A delivery or cancellation event was missed. Clear the block and the
-        // paired form so the next cadence can run.
+        // A delivery or cancellation event was missed. Clear the block and only
+        // the form paired with this inbox item so the cadence can run.
         waiting.delete(sessionID)
-        await cancelMobileForms(sessionID)
+        await cancelMobileForms(sessionID, inboxID)
         log(`inbox note missing in ${sessionID}; clearing waiting`)
         return false
       } catch (error) {

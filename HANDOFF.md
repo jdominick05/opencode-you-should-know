@@ -15,7 +15,7 @@
 ## What landed
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
-- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (46).
+- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (47).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question

@@ -697,6 +697,30 @@ test("an older form cancels its own inbox item, not the newest pending note", as
   )
 })
 
+test("reconciling a missing inbox note cancels only its paired form", async () => {
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      const firstFormID = fake.state.forms[0].response.id
+
+      await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+      await until(() => fake.state.forms.length === 2, "the second mobile form")
+      const secondFormID = fake.state.forms[1].response.id
+
+      // The fake inbox still has item_1, so item_2 is the missing tracked item.
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.formCancels.length === 1, "the paired form cancel")
+      assert.equal(fake.state.formCancels[0].formID, secondFormID)
+      assert.equal(
+        fake.state.formCancels.some((entry) => entry.formID === firstFormID),
+        false,
+      )
+    },
+    { notes: [NOTE_RAW, NOTE_RAW_2] },
+  )
+})
+
 test("a stale waiting note is reconciled against the real inbox", async () => {
   await withMobilePlugin(
     async ({ fake, state }) => {
