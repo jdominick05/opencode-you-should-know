@@ -16,30 +16,32 @@
   another instance's progress. `known`/`seen` stay in the global key and are
   merged on every write. No version bump; `0.1.3` remains live.
 - Issue #9, "Add a per-session check lease across plugin instances", is PR #11
-  on `fix/9-check-lease`. A non-forced check takes a cross-instance lease in
-  the OS temp directory (hashed session id; one contender file per owner with an
-  expiry) before it reads the session record, so only one plugin copy can spend
-  a side call or post a note and form. The oldest filesystem write time wins,
-  tie-broken by owner, so a delayed writer cannot displace an acquired lease;
-  losers delete only their own file, and expired contenders are ignored and
-  pruned after a grace period. The side call is bounded at 90 seconds, below the
-  lease TTL, and a timed-out call cannot post a late note. The lease is released
-  on every exit. The inbox pre-check also adopts a plugin note another instance
-  queued even when this instance's `waiting` map was empty. The proving tests
-  are "two instances starting together run one check, one note and one form" in
-  `test/mobile.test.mjs`, "100 parallel contenders elect exactly one winner",
-  "a delayed writer cannot displace an acquired lease" and "a contender that
-  wrote first wins even when it reads second" in `test/lease.test.mjs`, "a side
-  call past the timeout posts nothing and releases the lease" in
-  `test/mobile.test.mjs`, and "a live lease makes a second instance skip the
-  check" in `test/observer.test.mjs`.
+  on `fix/9-check-lease`. A non-forced check takes a cross-instance lease in a
+  user-specific OS temp directory (uid on POSIX, a short hash of the username
+  elsewhere; one contender file per owner with an expiry) before it reads the
+  session record, so only one plugin copy can spend a side call or post a note
+  and form. The root and per-session directories are owner-only (`0700`). The
+  oldest filesystem write time wins, tie-broken by owner, so a delayed writer
+  cannot displace an acquired lease; losers delete only their own file, and
+  expired contenders are ignored and pruned after a grace period. The side call
+  is bounded at 90 seconds, below the lease TTL, and a timed-out call cannot
+  post a late note. The lease is released on every exit. The inbox pre-check
+  also adopts a plugin note another instance queued even when this instance's
+  `waiting` map was empty. The proving tests are "two instances starting
+  together run one check, one note and one form" in `test/mobile.test.mjs`,
+  "100 parallel contenders elect exactly one winner", "a delayed writer cannot
+  displace an acquired lease", "a contender that wrote first wins even when it
+  reads second", and "different OS users get different lease roots and acquire
+  independently" in `test/lease.test.mjs`, "a side call past the timeout posts
+  nothing and releases the lease" in `test/mobile.test.mjs`, and "a live lease
+  makes a second instance skip the check" in `test/observer.test.mjs`.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
 
 ## What landed
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
-- Scope allowlist and `exclude`; parser/scope/observer/mobile/lease tests (70).
+- Scope allowlist and `exclude`; parser/scope/observer/mobile/lease tests (72).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
@@ -96,10 +98,12 @@
 - `0.0.0-stage`, `0.1.0` and `0.1.1` stay on npm until 1.0.0; the package is not
   being promoted yet, so there is no unpublish now.
 - The cross-instance check lease uses one contender file per owner under a
-  hashed per-session directory in the OS temp directory, not `ctx.storage`;
-  storage has no compare-and-swap, so a get-then-set lease can be taken twice.
-  The oldest filesystem write time wins, tie-broken by owner, no contender
-  unlinks another's file, and the side call is capped below the lease TTL.
+  user-specific, hashed per-session directory in the OS temp directory, not
+  `ctx.storage`; storage has no compare-and-swap, so a get-then-set lease can be
+  taken twice. The root is keyed by uid on POSIX and a username hash elsewhere,
+  both it and the session directory are `0700`, the oldest filesystem write
+  time wins, no contender unlinks another's file, and the side call is capped
+  below the lease TTL.
 - Side-call timeout tradeoff: a call that exceeds 90 seconds is counted against
   `maxChecks` and posts nothing. The abort signal is passed to the generate API
   where supported; otherwise the late result is ignored. This is deliberate: it

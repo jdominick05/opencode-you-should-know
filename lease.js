@@ -4,9 +4,10 @@
 // Cross-instance per-session check lease. OpenCode can load a plugin more than
 // once in one project, and `ctx.storage` is get/set only, so a read-then-write
 // lease would let two instances both see it missing. Each contender creates a
-// uniquely named file in a per-session directory and the smallest
-// `(createdAt, owner)` wins, so no contender ever deletes another's file. The
-// path is a hash of the session id; no session id is written to disk.
+// uniquely named file in a per-session directory and the oldest filesystem
+// write time wins, so no contender ever deletes another's file. The root is
+// per OS user, and both it and the session directory are owner-only. The path
+// is a hash of the session id; no session id is written to disk.
 
 import crypto from "node:crypto"
 import fs from "node:fs"
@@ -19,8 +20,32 @@ export const LEASE_SETTLE_MS = 50
 export const LEASE_CONFIRM_MS = 25
 export const LEASE_PRUNE_GRACE_MS = 10_000
 
-function leaseRoot() {
-  return path.join(os.tmpdir(), "opencode-you-should-know-leases")
+/**
+ * User-specific lease root. POSIX uses the numeric uid; Windows (and any host
+ * without getuid) uses a short hash of the OS username. The raw username is
+ * never part of the path.
+ *
+ * @param {{ tmpdir?: string, uid?: number, username?: string }} [options]
+ */
+export function leaseRoot(options = {}) {
+  const tmpdir = options.tmpdir ?? os.tmpdir()
+  let uid = options.uid
+  if (uid === undefined && typeof process.getuid === "function") uid = process.getuid()
+  let username = options.username
+  if (username === undefined) {
+    try {
+      username = os.userInfo().username
+    } catch {
+      username = ""
+    }
+  }
+  const nameHash = crypto
+    .createHash("sha256")
+    .update(String(username ?? ""), "utf8")
+    .digest("hex")
+    .slice(0, 12)
+  const identity = uid === undefined ? `user-${nameHash}` : `uid-${uid}-${nameHash}`
+  return path.join(tmpdir, `opencode-you-should-know-leases-${identity}`)
 }
 
 /**
@@ -155,9 +180,17 @@ export async function acquireCheckLease(sessionID, options = {}) {
     typeof options.owner === "string" && options.owner ? options.owner : crypto.randomUUID()
   const expiresAt = Date.now() + ttl
   const file = path.join(directory, `${owner}.lease`)
+  const root = options.root ?? path.dirname(directory)
 
   try {
-    await fs.promises.mkdir(directory, { recursive: true })
+    await fs.promises.mkdir(root, { recursive: true, mode: 0o700 })
+    try {
+      await fs.promises.chmod(root, 0o700)
+    } catch {}
+    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 })
+    try {
+      await fs.promises.chmod(directory, 0o700)
+    } catch {}
     await fs.promises.writeFile(
       file,
       JSON.stringify({ owner, createdAt: Date.now(), expiresAt }),

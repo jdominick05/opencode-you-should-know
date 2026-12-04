@@ -14,6 +14,7 @@ import {
   acquireCheckLease,
   callWithTimeout,
   leaseDirectory,
+  leaseRoot,
   releaseCheckLease,
 } from "../lease.js"
 
@@ -212,4 +213,52 @@ test("callWithTimeout aborts its signal when the deadline fires", async () => {
 
   assert.equal(aborted, true)
   assert.equal(signal.aborted, true)
+})
+
+test("different OS users get different lease roots and acquire independently", async () => {
+  const tmpdir = await makeRoot()
+  try {
+    const firstRoot = leaseRoot({ tmpdir, uid: 1001, username: "first-user" })
+    const secondRoot = leaseRoot({ tmpdir, uid: 1002, username: "second-user" })
+    assert.notEqual(firstRoot, secondRoot)
+    assert.equal(firstRoot.includes("first-user"), false)
+    assert.equal(secondRoot.includes("second-user"), false)
+
+    const sessionID = "ses_lease_identity"
+    const first = await acquireCheckLease(sessionID, { root: firstRoot })
+    const second = await acquireCheckLease(sessionID, { root: secondRoot })
+    assert.ok(first, "the first user must acquire in its own root")
+    assert.ok(second, "the second user must acquire in its own root")
+    assert.notEqual(first.path, second.path)
+
+    await releaseCheckLease(first)
+    await releaseCheckLease(second)
+    assert.deepEqual(leaseFiles(leaseDirectory(sessionID, { root: firstRoot })), [])
+    assert.deepEqual(leaseFiles(leaseDirectory(sessionID, { root: secondRoot })), [])
+  } finally {
+    await fs.promises.rm(tmpdir, { recursive: true, force: true })
+  }
+})
+
+test("the lease root and session directory are owner-only", async () => {
+  const tmpdir = await makeRoot()
+  try {
+    const root = leaseRoot({ tmpdir, uid: 2001, username: "mode-user" })
+    await fs.promises.mkdir(root, { recursive: true, mode: 0o755 })
+    if (process.platform !== "win32") await fs.promises.chmod(root, 0o755)
+
+    const sessionID = "ses_lease_mode"
+    const lease = await acquireCheckLease(sessionID, { root })
+    assert.ok(lease)
+
+    if (process.platform !== "win32") {
+      const sessionDirectory = leaseDirectory(sessionID, { root })
+      assert.equal((await fs.promises.stat(root)).mode & 0o777, 0o700)
+      assert.equal((await fs.promises.stat(sessionDirectory)).mode & 0o777, 0o700)
+    }
+
+    await releaseCheckLease(lease)
+  } finally {
+    await fs.promises.rm(tmpdir, { recursive: true, force: true })
+  }
 })
