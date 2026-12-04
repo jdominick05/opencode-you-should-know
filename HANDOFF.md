@@ -2,21 +2,30 @@
 
 ## State
 
-- Package version: `0.4.0`.
-- `0.4.0` is live on npm and `latest`; the published artifact's SLSA provenance
-  is verified. The OIDC trusted publisher for
-  `jdominick05/opencode-you-should-know` is active.
+- Package version: `0.5.0`.
+- `0.4.0` is live on npm. `0.5.0` is the release in issue #25; after merge,
+  `publish.yml` publishes it and `latest` moves to `0.5.0`. The OIDC trusted
+  publisher for `jdominick05/opencode-you-should-know` is active.
 - The pre-scrub versions are gone: `0.0.0-stage`, `0.1.0` and `0.1.1` were
-  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4` and `0.4.0`.
+  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4` and `0.4.0`, and adds
+  `0.5.0` on publish.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
 
-## What landed (0.4.0)
+## What landed (0.5.0)
 
 - Server observer, desktop pill/card and prebuilt GUI bundle; project allowlist
-  and `exclude`; 108 tests.
+  and `exclude`; 113 tests.
 - Native mobile fallback: a server question form (**Ask agent** / **Knew this** /
   **Dismiss**) when a push device is registered, plus form reply/cancel and
   exact inbox pairing.
+- Desktop presence: the GUI sends a `presence` heartbeat for the mounted session;
+  the server stores the last desktop activity in shared plugin storage. A session
+  with desktop presence in the last 90 seconds does not get a new mobile form.
+  Presence never cancels an existing form or the inbox note; an existing form is
+  left for the person to dismiss.
+- Custom form answers: exact `ask`/`know`/`dismiss` keep their meaning; any other
+  non-empty string is forwarded to the agent as an `ask` with the person's text;
+  an empty answer dismisses.
 - Per-session and per-form storage: stale plugin instances cannot roll back
   checks, drop forms or reset the `maxChecks` budget. The 0.1.3 whole-state
   layout migrates on first load.
@@ -39,23 +48,14 @@
 - Early-access docs: README status and the "Not available until 1.0.0" list,
   plus the release docs gate (badge cache-buster and handoff version).
 
-## In flight (issue #21)
-
-- Branch `fix/21-form-ux` from `74b7dd9`. The desktop GUI sends a `presence`
-  heartbeat for the mounted session; the server stores the last desktop
-  activity in shared plugin storage. A session with desktop presence in the last
-  90 seconds does not get a new mobile form. Presence never cancels an existing
-  form and never touches the inbox note; an existing form is left for the person
-  to dismiss. A custom form answer is forwarded to the agent with the note
-  instead of being dismissed. Tests: 113.
-- PR: [#24](https://github.com/jdominick05/opencode-you-should-know/pull/24),
-  awaiting review.
-
 ## Next step
 
-1. 1.0.0: set the release criteria and flip the docs-check early-access marker
-   to stable wording.
-2. Keep the release docs pass for every release.
+1. Merge the `0.5.0` release PR (issue #25), run `publish.yml` on `main`, then
+   verify `npm view opencode-you-should-know version` is `0.5.0` and provenance
+   is present.
+2. Then 1.0.0: set the release criteria and flip the docs-check early-access
+   marker to stable wording.
+3. Keep the release docs pass for every release.
 
 ## Decisions not to relitigate
 
@@ -116,4 +116,6 @@ npm pack --dry-run
 ## Known gaps
 
 - The mobile card layout is host-controlled and cannot be styled by the plugin.
+- A mobile form created before the first desktop presence heartbeat is left for
+  the person to dismiss; presence suppresses new forms only.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
