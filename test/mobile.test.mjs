@@ -928,6 +928,7 @@ test("a form removed by one instance is not resurrected by a stale instance", as
     // The stale instance stores its own form. It must write only that form.
     await second.state.hook({ sessionID: OTHER })
     await until(() => fake.state.forms.length === 2, "the second mobile form")
+    await until(() => storedForms(storage).length === 1, "the second form storage write")
     assert.equal(storedForms(storage).some((form) => form.formID === formID), false)
     assert.equal(storedForms(storage).length, 1)
     assert.equal(storedForms(storage)[0].sessionID, OTHER)
