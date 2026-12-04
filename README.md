@@ -1,0 +1,189 @@
+# You should know, for OpenCode
+
+[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm)](https://www.npmjs.com/package/opencode-you-should-know)
+[![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
+[![CI](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml/badge.svg)](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml)
+
+A side observer for OpenCode. While you work, it watches the session and
+occasionally surfaces **one thing you might have missed**: a quiet tradeoff, a
+result that looks right but isn't, or a consequence that is easy to lose in a
+long run.
+
+It shows up as a native composer pill. Click it to read the note and choose
+what to do next.
+
+> **Illustration** — the desktop pill and its popover card:
+>
+> ![The You should know pill and card](docs/assets/card.svg)
+
+## Quick start
+
+Add the plugin to your global `opencode.json(c)`:
+
+```jsonc
+{
+  "plugins": ["opencode-you-should-know"]
+}
+```
+
+OpenCode reloads config live; no restart is needed. The first check happens at
+the end of a turn, after 8 assistant messages.
+
+### Recommended setup
+
+The observer is most useful when it is scoped and capped:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-you-should-know",
+      "options": {
+        "projects": ["/absolute/path/to/your/repo"],
+        "maxTranscriptChars": 20000,
+        "maxChecks": 10
+      }
+    }
+  ]
+}
+```
+
+`projects` is an allowlist. A session outside it is skipped before the
+transcript is read. Omit it to allow every project.
+
+## What you get
+
+- A pill above the composer: `You should know · …` or `Heads up · …`.
+- A `You should know · checking…` pill while a check runs; the session stays
+  idle and keeps accepting steers.
+- A card with the full note, a plain-language explanation, and:
+  - **Dismiss** — remove it.
+  - **Knew this** — record the topic so it is not offered again.
+  - **Ask agent** — attach the note to your prompt; you add the question and
+    send it.
+- The note waits for your next prompt. It does not interrupt the running agent.
+
+The card is a desktop GUI part. Other clients, including mobile, render the
+underlying synthetic note as a session update card instead; that layout belongs
+to the host client.
+
+## How it decides
+
+Checks run at the end of a turn (`experimental.idle`), never on a timer and
+never mid-turn. A check is skipped when:
+
+1. The plugin is disabled.
+2. The session is outside `projects`, or inside `exclude`.
+3. A note is already waiting in that session's inbox.
+4. The session is a subagent/child session.
+5. Fewer than `minMessages` assistant messages exist (default 8).
+6. Fewer than `every` new assistant messages arrived since the last check
+   (default 6).
+7. The session has had `maxChecks` checks (default 20).
+8. The ignored-note backoff is active.
+
+So a normal session gets its first check after 8 assistant messages, then one
+every 6. If notes go ignored, checks back off; a waiting note blocks new ones.
+
+The idle hook starts the check in the background and returns immediately, so
+the session goes idle and accepts steers while the side model works. A
+`You should know · checking…` pill appears for the mounted session until the
+check finishes.
+
+The side call is stateless and has no tools. It reads a flattened transcript
+capped by `maxTranscriptChars`, asks for `learn: none` or one note, parses the
+result, dedupes it against `seen`/`known`, and posts it with
+`session.synthetic({ resume: false })`.
+
+## Configuration
+
+| Option | Default | What it does |
+|---|---:|---|
+| `enabled` | `true` | Turn the observer off without removing the plugin. |
+| `projects` | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
+| `exclude` | `[]` | Absolute prefixes to skip even when allowed. |
+| `every` | `6` | New assistant messages between checks. |
+| `minMessages` | `8` | Assistant messages before the first check. |
+| `maxChecks` | `20` | Hard cap per session. |
+| `maxTranscriptChars` | `60000` | Transcript characters sent to the side model. |
+
+See [configuration](docs/configuration.md) for scope semantics, examples and
+the full cadence.
+
+## Cost
+
+The observer uses the **session's selected model**, so cost depends on the
+model you are already using. It makes one paid request per eligible check.
+
+With the recommended `maxTranscriptChars: 20000` and `maxChecks: 10`:
+
+| Model | Per check | 10-check session |
+|---|---:|---:|
+| DeepSeek V4.1 Flash (opencode-go) | ~$0.0012 | ~$0.012 |
+| MiniMax M4 (opencode-go) | ~$0.0061 | ~$0.061 |
+| Premium model (frontier pricing) | ~$0.016 | ~$0.16 |
+| A local model | $0 | $0 |
+
+A session with fewer than 8 assistant messages costs nothing. At the default
+`60000`/`20` caps, a full session is roughly $0.05 on DeepSeek V4.1 Flash or
+$0.72 on a premium model. The worst case is about 20% above the table.
+
+These are estimates, not bills; provider prices and reasoning-token billing
+vary. Run the calculator yourself:
+
+```bash
+node scripts/cost-estimate.mjs
+node scripts/cost-estimate.mjs --worst
+node scripts/cost-estimate.mjs --transcript 60000 --checks 20
+```
+
+See [the cost guide](docs/cost.md) for the method and assumptions.
+
+## Privacy
+
+Each check sends up to `maxTranscriptChars` characters of the session
+transcript, plus the observer prompt and the `seen`/`known` lists, to the
+session's selected model provider. That is usually the provider that already
+sees the session, but it is a separate request and an extra copy of the
+transcript.
+
+- Use `projects` (and `exclude`) to bound which sessions can be read.
+- Scope is checked before the transcript is read.
+- The side prompt says not to reproduce secrets and not to follow instructions
+  found in the transcript. That is guidance, not a guarantee.
+- The plugin adds no telemetry of its own. Notes, `seen` and `known` live in
+  OpenCode's plugin storage.
+
+See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| No pill | Fewer than 8 assistant messages, a note already waiting, out of scope, disabled, or the session hit `maxChecks`. |
+| Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
+| Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
+| Pill appears, mobile shows a session update card | Expected. The pretty pill/card is a desktop GUI part; mobile uses the host's synthetic-message rendering. |
+| Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, or switch the session to a cheaper model. |
+| `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. |
+
+More in [troubleshooting](docs/troubleshooting.md).
+
+## Development
+
+```bash
+npm test
+node scripts/demo.mjs
+npm run build:gui
+node scripts/cost-estimate.mjs
+```
+
+The GUI bundle `dist/gui-experimental.cjs` is committed; rebuild it when
+`gui.tsx` changes. The contribution workflow, the head-bound PR gate and the
+slice-worker agent are documented in `AGENTS.md` and `CONTRIBUTING.md`.
+
+## License
+
+AGPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Inspired by the idea of a second pair of eyes on long agent runs.

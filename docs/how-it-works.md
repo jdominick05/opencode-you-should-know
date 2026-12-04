@@ -1,0 +1,112 @@
+# How it works
+
+## Parts
+
+| Part | File | Job |
+|---|---|---|
+| Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
+| RPC | `rpc.ts` | `markKnown` bridge for the GUI card |
+| Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
+| Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
+| Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
+
+The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
+single GUI file. Rebuild it with `npm run build:gui`.
+
+## A check, step by step
+
+1. A session finishes a turn and OpenCode fires `experimental.idle`. The hook
+   schedules the check and returns, so the session goes idle and accepts
+   steers.
+2. The background check skips the session if it is disabled, already has a
+   waiting note, is a subagent, is outside the project allowlist, is under the
+   cadence, has hit `maxChecks`, or is in ignored-note backoff.
+3. It reads the session context and flattens it into a transcript, keeping the
+   opening task and the most recent work up to `maxTranscriptChars`.
+4. It calls `experimental.generate.text` with the observer prompt, the
+   `seen`/`known` lists and the transcript. The call is stateless and has no
+   tools.
+5. It parses the answer:
+   - `learn: none` → nothing.
+   - `learn: …` / `tag: …` / `explain: …` → one note.
+6. It dedupes the note against `seen` and `known` (case, whitespace and trailing
+   punctuation are ignored).
+7. It posts the note as a synthetic message with `resume: false` and stores its
+   structured metadata on the item.
+
+## Why `resume: false`
+
+A normal synthetic message wakes the session and can start a model turn. The
+observer must not interrupt the agent. `resume: false` leaves the note in the
+session inbox until the next real prompt, a dismissal, or a “knew this” action.
+
+The desktop GUI reads the pending inbox item and shows a composer pill. The
+note is not a fake user message and does not change the agent loop until the
+person sends their next prompt.
+
+## The checking pill
+
+The idle hook does not wait for the side model. It starts the check and returns
+immediately. The desktop GUI polls `you_should_know.status` for the mounted
+session and shows `You should know · checking…` while the check is in flight.
+
+That poll is a local RPC; it is not a model call. A pending note replaces the
+checking pill. If the host's “Working” spinner stays on while a check runs, the
+plugin is blocking the idle transition and should be updated.
+
+## The note contract
+
+The side model is asked for exactly one of:
+
+```text
+learn: none
+```
+
+or:
+
+```text
+learn: <one or two sentences>
+tag: <You should know | Heads up>
+explain:
+**<short title>**
+<plain-language explanation>
+```
+
+The parser accepts inline labels, wrapped learn lines and fenced code, adds
+sentence punctuation, caps the line at 240 characters and the explanation at
+4000, and rejects empty or unparsable output.
+
+## Storage
+
+The plugin uses OpenCode's plugin-scoped storage:
+
+- `seen`: the last 50 offered notes, used for dedupe.
+- `known`: the last 50 topics the person marked as known.
+- `sessions`: per-session counters (`lastAssistant`, `checks`, `ignored`,
+  `skip`, `lastCheckAt`), pruned to the most recent 200.
+
+There is no separate database. Removing the plugin entry stops new checks; the
+stored state is only read when the plugin loads again.
+
+## Scope
+
+Scope is checked against the session's directory **before** the transcript is
+read. A global install still receives idle events for every session, but an
+out-of-scope session stops after the cheap session lookup. The
+`you_should_know_check` tool returns the same message instead of running a
+check.
+
+## Desktop and mobile
+
+- **Desktop:** the GUI part renders the native pill and card.
+- **Other clients:** they do not load the GUI part; the host renders the
+  synthetic message as a session update card. The plugin cannot restyle that
+  view.
+
+## Limits
+
+- The side call has no tools and does not edit files or run commands.
+- It is a single stateless request, not a forked session with prompt caching.
+- It uses the session's current model; there is no separate model option yet.
+- It checks at idle, so a long single-turn loop waits until the turn ends.
+- The note is capped by the parser, not by a separate severity model.

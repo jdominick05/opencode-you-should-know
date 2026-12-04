@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.action == 'edited' && '-metadata' || '' }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: node scripts/demo.mjs
+      - run: node scripts/demo-background.mjs
+      - run: node tools/pr-ready.mjs --self-test
+      - run: node tools/privacy-scan.mjs --self-test
+      - run: npm run build:gui
+
+  pr-metadata:
+    name: pr-metadata
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check PR metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/pr-ready.mjs ${{ github.event.pull_request.number }} --metadata
+
+  privacy:
+    name: privacy
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node tools/privacy-scan.mjs .

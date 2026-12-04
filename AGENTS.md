@@ -1,0 +1,117 @@
+# AGENTS.md
+
+## Project
+
+`opencode-you-should-know` is an OpenCode plugin: a server part (`index.ts`),
+an RPC (`rpc.ts`), a desktop GUI part (`gui.tsx`), and a prebuilt GUI bundle
+(`dist/gui-experimental.cjs`). The pure parser/scope helpers live in `lib.js`
+and are tested with plain Node.
+
+- Runtime: Node 24+ for tools; OpenCode 2.4.3 provides `@opencode/plugin`.
+- Tests: `npm test` (26 tests).
+- Demos: `node scripts/demo.mjs` -> `RESULT demo ok`;
+  `node scripts/demo-background.mjs` -> `RESULT background ok`.
+- Build: `npm run build:gui` -> `dist/gui-experimental.cjs`.
+- Privacy: `node tools/privacy-scan.mjs .` and, before visibility changes,
+  `node tools/privacy-scan.mjs --refs`.
+- License: AGPL-3.0-or-later. Do not add code under another license.
+
+## Issues, subagents and pull requests
+
+Work is tracked as GitHub issues, one per slice. The orchestrator (the primary
+session) creates the issue with a goal, acceptance tests or demo readback,
+verification commands and out-of-scope notes, then assigns a `slice-worker`
+subagent to the issue number.
+
+A worker owns exactly one issue:
+
+1. Create `<type>/<issue>-<slug>` from `main` (`feat/`, `fix/`, `docs/`,
+   `test/`).
+2. Implement, add the test or demo that proves it, and run the local checks:
+   `npm test`, `node scripts/demo.mjs`, `npm run build:gui`, and
+   `node tools/privacy-scan.mjs .`.
+3. Open a PR with `Closes #N` (plain text), the evidence lines, and the
+   verification. Request a review from a second read-only agent or the owner.
+4. Report back (“PR up, review requested”) and stop. The orchestrator
+   re-engages the worker when the review lands. The worker fixes every finding
+   with a test, resolves the thread, pushes, and requests a new review.
+5. When the review is clean and `node tools/pr-ready.mjs <n> --wait 1800`
+   prints `RESULT PASS`, squash-merge with
+   `gh pr merge --squash --delete-branch`. If the owner reserves the merge,
+   report `RESULT PASS` and the head SHA, then stop.
+
+The orchestrator creates issues, spawns one worker per issue, checks that
+branches do not collide on hot files, and does not implement the slice itself.
+A worker never spawns another worker, never touches another PR, and never
+pushes to `main`.
+
+One PR is one issue. The branch name says what it is; the PR description states
+the verification commands and results; `HANDOFF.md` records the issue, branch
+and PR until it merges.
+
+## Review contract
+
+There is no Codex bot in this repository. A review is a PR comment containing:
+
+```text
+<!-- agent-review:v1 -->
+Reviewed commit: <full head SHA>
+RESULT: PASS
+Findings: none
+```
+
+`RESULT: FAIL` or a `Reviewed commit:` that is not the current head is a
+failure. A native `APPROVED` review whose commit is the head is also accepted.
+The gate never writes the marker; the reviewer or owner does.
+
+## PR readiness and evidence
+
+`tools/pr-ready.mjs` is the merge gate for the current head commit:
+
+```text
+node tools/pr-ready.mjs <n> --metadata     # base, evidence, size, close, text
+node tools/pr-ready.mjs <n> --wait 1800    # also ci, review, threads
+```
+
+`RESULT PASS` is the only merge signal; a review that names an older commit is
+not a pass. The gate binds the review to the head SHA, requires every required
+check on that SHA, and counts unresolved review threads.
+
+A PR that changes source must put a `Demo:` line in the body with a command and
+the observed result; a `Coverage:` line only when the project measures one.
+Where a change can be exercised end to end, the proof is a demo with an
+observed result, not a unit test alone. Every new end-to-end demo is added to
+CI in the same PR. A PR that adds more lines than it removes needs non-empty
+`Reuses:` and `Removes:` lines; `Reuses: nothing existing` must name the terms
+and paths searched.
+
+## Adversarial tests
+
+For each major component, an issue whose goal is to break it. For this project
+the boundaries are in the parser (`learn: none`, inline labels, fenced code,
+240-character lines, 4000-character explanations, dedupe case and punctuation),
+the transcript builder (oversized input, non-text parts, tool inputs) and the
+scope matcher (prefix collisions, case and slashes, `exclude` wins, missing
+directory). A case must pass the oracle or be refused with a named reason; a
+panic, a wrong result or an unnamed refusal is a finding. Minimise it, add a
+regression test, then fix it or refuse it with a follow-up issue. Never leave a
+failing or ignored test.
+
+## Before compaction
+
+Write `HANDOFF.md` before the context window is compacted, and at every
+checkpoint. Keep it a short snapshot, not a log: branch and commit, what landed
+with the proving commit, the exact next step, decisions not to relitigate,
+known gaps, and the verification commands.
+
+## Safety
+
+- Never put a token, key, session id or machine path in a command, issue, PR,
+  commit message or source file. Use environment variables and repository
+  secrets.
+- The observer is allowlisted to the owner's configured project(s) for now. Do
+  not widen it without the owner's explicit instruction.
+- `dist/gui-experimental.cjs` is generated. Rebuild it when `gui.tsx` changes and
+  commit the bundle with the source.
+- Do not publish to npm from a PR; publishing is a release action with its own
+  credentials.

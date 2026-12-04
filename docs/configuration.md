@@ -1,0 +1,117 @@
+# Configuration
+
+The plugin reads its options from its entry in `opencode.json(c)`.
+
+## Where to put it
+
+For the desktop app, use the global config at
+`~/.config/opencode/opencode.json` (or `opencode.jsonc`). The GUI part is loaded
+from the plugins configured there; a project-only config runs the server part
+but may not give you the pretty pill.
+
+The simplest entry:
+
+```jsonc
+{
+  "plugins": ["opencode-you-should-know"]
+}
+```
+
+A clone or a local build uses a path instead:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-you-should-know",
+      "options": {
+        "projects": ["/absolute/path/to/your/repo"]
+      }
+    }
+  ]
+}
+```
+
+## Options
+
+| Option | Type | Default | Meaning |
+|---|---|---:|---|
+| `enabled` | boolean | `true` | Turn the observer off without removing the plugin. |
+| `projects` | string[] | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
+| `exclude` | string[] | `[]` | Absolute prefixes to skip even when allowed. |
+| `every` | integer | `6` | New assistant messages between checks. Minimum 2. |
+| `minMessages` | integer | `8` | Assistant messages before the first check. Minimum 2. |
+| `maxChecks` | integer | `20` | Hard cap per session. |
+| `maxTranscriptChars` | integer | `60000` | Transcript characters sent to the side model. |
+
+`enabled: false` still registers the tools, so `you_should_know_check` can be
+called explicitly; automatic checks stop.
+
+## Scope
+
+`projects` and `exclude` are matched against the **session's directory**, not
+the directory where the plugin is installed.
+
+- A session is in scope when it equals a `projects` entry or is below it.
+- If `projects` is empty, every project is in scope.
+- An `exclude` match wins over any `projects` match.
+- Prefix matching respects path boundaries: `/work/app` matches
+  `/work/app/src` but not `/work/app2`.
+- Windows and POSIX separators compare after normalising to `/`; Windows paths
+  compare case-insensitively.
+- A session with no known directory is out of scope when `projects` is
+  non-empty.
+
+The scope check runs before the transcript is read, so an out-of-scope session
+costs no model call.
+
+## Cadence
+
+Checks run only at the end of a turn, from OpenCode's `experimental.idle` hook.
+
+- First check at `minMessages` assistant messages (default 8).
+- Then one check per `every` new assistant messages (default 6).
+- No check while a note is waiting in that session's inbox.
+- No check for child/subagent sessions.
+- Stop after `maxChecks` checks in a session.
+- Ignored notes add backoff: the skip count is
+  `min(16, 2^(ignored - 3))`.
+
+A session with 8, 20 and 62 assistant messages therefore gets about 1, 3 and 10
+checks at the defaults.
+
+## Recommended setup
+
+This is the cost/privacy balance the project uses:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-you-should-know",
+      "options": {
+        "projects": ["/absolute/path/to/your/repo"],
+        "maxTranscriptChars": 20000,
+        "maxChecks": 10
+      }
+    }
+  ]
+}
+```
+
+On Windows, either use forward slashes (`C:/work/app`) or escape backslashes in
+JSON (`C:\\work\\app`).
+
+## Model
+
+The side call uses the **session's selected model**. There is no separate model
+option yet; switch the session to a cheaper or local model if you want the
+observer to use that model too.
+
+## Disable
+
+- Set `"enabled": false` in the options, or
+- remove the plugin entry, or
+- remove the package.
+
+The GUI and server parts unload on the next config reload.

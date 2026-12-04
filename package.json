@@ -1,0 +1,56 @@
+{
+  "name": "opencode-you-should-know",
+  "version": "0.1.2",
+  "description": "A side observer for OpenCode that surfaces the one thing you might have missed.",
+  "license": "AGPL-3.0-or-later",
+  "author": "jdominick05",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jdominick05/opencode-you-should-know.git"
+  },
+  "homepage": "https://github.com/jdominick05/opencode-you-should-know#readme",
+  "bugs": {
+    "url": "https://github.com/jdominick05/opencode-you-should-know/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "you-should-know",
+    "side-agent",
+    "observability"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./rpc": "./rpc.ts"
+  },
+  "files": [
+    "index.ts",
+    "lib.js",
+    "rpc.ts",
+    "gui.tsx",
+    "vite.config.ts",
+    "dist",
+    "docs",
+    "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build:gui": "vite build",
+    "cost": "node scripts/cost-estimate.mjs",
+    "test": "node --test test/lib.test.mjs test/observer.test.mjs",
+    "prepublishOnly": "npm test && npm run build:gui"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.4.3"
+  },
+  "devDependencies": {
+    "solid-js": "1.9.17",
+    "vite": "7.3.7",
+    "vite-plugin-solid": "2.11.10"
+  }
+}

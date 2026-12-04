@@ -1,0 +1,26 @@
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm test
+      - run: npm run build:gui
+      # OIDC trusted publishing: no NODE_AUTH_TOKEN. The package repository and
+      # workflow filename must match the trusted publisher configured on npm.
+      - run: npm publish --provenance --access public

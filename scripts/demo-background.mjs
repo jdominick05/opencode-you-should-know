@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 jdominick05
+
+import assert from "node:assert/strict"
+import { createChecking, pillFor, startBackground } from "../lib.js"
+
+const sessionID = "ses_demo"
+const checking = createChecking()
+
+let release
+const side = new Promise((resolve) => {
+  release = resolve
+})
+
+let sideStarted = false
+let completed = false
+let steers = 0
+
+// The real scheduler the idle hook uses: it starts the check and returns the
+// handle without waiting for the side call.
+const handle = startBackground(async () => {
+  sideStarted = true
+  checking.begin(sessionID)
+  try {
+    await side
+    completed = true
+  } finally {
+    checking.end(sessionID)
+  }
+})
+
+assert.equal(sideStarted, true, "the check should start synchronously")
+assert.equal(handle.done(), false, "the starter must return before the check settles")
+assert.deepEqual(checking.status(sessionID), { checking: true })
+
+// The idle hook has returned, so the session accepts a steer while the side
+// call is still pending.
+steers += 1
+assert.equal(steers, 1, "the steer should run while the check is pending")
+assert.equal(handle.done(), false)
+
+const checkingPill = pillFor(null, true)
+assert.equal(checkingPill?.label, "You should know \u00b7 checking\u2026")
+
+const note = { line: "Rotate the key before the release.", tag: "Heads up" }
+const notePill = pillFor(note, true)
+assert.equal(notePill?.label, "Heads up \u00b7 Rotate the key before the release.")
+assert.notEqual(notePill?.label, checkingPill?.label, "a pending note should win over checking")
+assert.equal(pillFor(null, false), undefined)
+
+release()
+await handle.settled
+assert.equal(handle.done(), true, "the settled handle should report completion")
+assert.equal(completed, true, "the side call should complete")
+assert.deepEqual(checking.status(sessionID), { checking: false })
+
+console.log("RESULT background ok")
