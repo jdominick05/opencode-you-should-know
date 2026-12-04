@@ -104,6 +104,13 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
+async function untilIdle(state, sessionID = SESSION) {
+  await until(
+    async () => (await state.rpc.status({ sessionID })).checking === false,
+    "the check to finish",
+  )
+}
+
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 }
@@ -766,6 +773,7 @@ test("a pending form survives a plugin reload and still answers", async () => {
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
     assert.equal(storedForms(storage).length, 1)
+    await untilIdle(first.state)
     await first.teardown()
 
     const second = await start()
@@ -816,6 +824,7 @@ test("an answered form is settled when the plugin reloads", async () => {
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
+    await untilIdle(first.state)
     await first.teardown()
 
     fake.state.formState = { status: "answered", answer: { action: "know" } }
@@ -834,6 +843,7 @@ test("a cancelled form is settled when the plugin reloads", async () => {
     const first = await start()
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
+    await untilIdle(first.state)
     await first.teardown()
 
     fake.state.formState = { status: "cancelled" }
@@ -851,6 +861,7 @@ test("a restored form whose inbox item is gone is cancelled", async () => {
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
+    await untilIdle(first.state)
     await first.teardown()
 
     fake.state.inbox = []
@@ -868,6 +879,7 @@ test("a form removed by one instance is not resurrected by a stale instance", as
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
+    await untilIdle(first.state)
 
     // Loaded after the form exists, so this instance keeps form 1 in memory.
     const second = await start()
@@ -923,6 +935,7 @@ test("an older form cancels its own inbox item, not the newest pending note", as
       await state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
       const firstFormID = fake.state.forms[0].response.id
+      await untilIdle(state)
 
       // A forced check can create a second note/form while the first awaits an
       // answer. waiting now points at item_2, but form_1 still belongs to item_1.
@@ -948,6 +961,7 @@ test("reconciling a missing inbox note cancels only its paired form", async () =
       await state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
       const firstFormID = fake.state.forms[0].response.id
+      await untilIdle(state)
 
       await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
       await until(() => fake.state.forms.length === 2, "the second mobile form")
@@ -972,6 +986,7 @@ test("a stale waiting note is reconciled against the real inbox", async () => {
       await state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
       const firstFormID = fake.state.forms[0].response.id
+      await untilIdle(state)
 
       // A delivery event was missed: the inbox is empty but `waiting` still
       // holds the old item. The next idle must reconcile and continue.
@@ -1062,6 +1077,7 @@ test("the inbox pre-check blocks a check when another instance queued the note",
       await until(() => fake.state.forms.length === 1, "the first mobile form")
       assert.equal(first.state.generateCount, 1)
       assert.equal(storedForms(storage)[0].inboxID, "item_1")
+      await untilIdle(first.state)
 
       // The host has the synthetic note queued; this instance never saw it.
       fake.state.inbox = [
