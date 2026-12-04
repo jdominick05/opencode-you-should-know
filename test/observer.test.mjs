@@ -7,11 +7,67 @@ import plugin from "../index.ts"
 
 const SESSION = "ses_test"
 const OTHER = "ses_other"
+const NOTE_RAW = [
+  "learn: Rotate the signing key before the release.",
+  "tag: Heads up",
+  "explain:",
+  "**Rotate before release**",
+  "- The old key stops working at the cutover.",
+].join("\n")
+const NOTE_LINE = "Rotate the signing key before the release."
+const NOTE_RAW_2 = [
+  "learn: The mobile bridge reads the inbox before it blocks a check.",
+  "tag: You should know",
+  "explain:",
+  "**Inbox before blocking**",
+  "- The check reconciles the pending note.",
+].join("\n")
+const NOTE_LINE_2 = "The mobile bridge reads the inbox before it blocks a check."
 
 const messages = Array.from({ length: 8 }, (_, index) => ({
   type: "assistant",
   content: [{ type: "text", text: `finished step ${index + 1}` }],
 }))
+
+function clone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+function memoryStorage(initial = {}) {
+  const values = new Map()
+  for (const [key, value] of Object.entries(initial)) values.set(key, clone(value))
+  return {
+    values,
+    async get(key) {
+      return values.has(key) ? clone(values.get(key)) : undefined
+    },
+    async set(key, value) {
+      values.set(key, clone(value))
+    },
+    async remove(key) {
+      values.delete(key)
+    },
+    async scan({ prefix = "", after, limit = 100 }) {
+      const keys = [...values.keys()].filter((key) => key.startsWith(prefix)).sort()
+      const found = after === undefined ? 0 : keys.findIndex((key) => key > after)
+      const start = found < 0 ? keys.length : found
+      const page = keys.slice(start, start + limit)
+      const next = start + page.length < keys.length ? page[page.length - 1] : undefined
+      return {
+        entries: page.map((key) => ({ key, value: clone(values.get(key)) })),
+        ...(next ? { next } : {}),
+      }
+    },
+  }
+}
+
+function sessionRecord(storage, sessionID) {
+  return storage.values.get(`session:${encodeURIComponent(sessionID)}`)
+}
+
+function storedLines(storage, field) {
+  return storage.values.get("state")?.[field] ?? []
+}
 
 function deferred() {
   let resolve
@@ -57,18 +113,31 @@ function channel() {
   }
 }
 
-function makeContext({ hookThrows = false, generate, options = {}, initialMessages = messages }) {
+function makeContext({
+  hookThrows = false,
+  generate,
+  options = {},
+  initialMessages = messages,
+  storage = memoryStorage(),
+} = {}) {
   const state = { hook: undefined, rpc: undefined, idle: undefined, saved: undefined }
   let currentMessages = initialMessages
   const ctx = {
     options: { mobileForms: false, ...options },
     location: { directory: "/work/app" },
     storage: {
-      async get() {
-        return undefined
+      async get(key) {
+        return storage.get(key)
       },
-      async set(_key, value) {
-        state.saved = JSON.parse(JSON.stringify(value))
+      async set(key, value) {
+        await storage.set(key, value)
+        if (key === "state") state.saved = clone(value)
+      },
+      async remove(key) {
+        await storage.remove(key)
+      },
+      async scan(options) {
+        return storage.scan(options)
       },
     },
     session: {
@@ -126,6 +195,7 @@ function makeContext({ hookThrows = false, generate, options = {}, initialMessag
   return {
     ctx,
     state,
+    storage,
     setMessages(next) {
       currentMessages = next
     },
@@ -195,7 +265,7 @@ test("a failed check still clears checking", async () => {
 
 test("a compacted context resets the cadence instead of blocking it", async () => {
   let calls = 0
-  const { ctx, state, setMessages } = makeContext({
+  const { ctx, state, storage, setMessages } = makeContext({
     options: { every: 3, minMessages: 2 },
     generate: async () => {
       calls += 1
@@ -206,7 +276,7 @@ test("a compacted context resets the cadence instead of blocking it", async () =
   try {
     await state.hook({ sessionID: SESSION })
     await until(
-      () => calls === 1 && state.saved?.sessions?.[SESSION]?.lastAssistant === 8,
+      () => calls === 1 && sessionRecord(storage, SESSION)?.lastAssistant === 8,
       "the first check and its high-water mark",
     )
 
@@ -216,7 +286,7 @@ test("a compacted context resets the cadence instead of blocking it", async () =
     await state.hook({ sessionID: SESSION })
     await until(() => calls === 2, "the check after compaction")
     await until(
-      () => state.saved?.sessions?.[SESSION]?.lastAssistant === 4,
+      () => sessionRecord(storage, SESSION)?.lastAssistant === 4,
       "the reset high-water mark",
     )
   } finally {
@@ -257,5 +327,123 @@ test("the event fallback schedules checks without awaiting them", async () => {
     }, "both checks to finish")
   } finally {
     await teardown()
+  }
+})
+
+test("a stale instance cannot roll back session progress or reset the budget", async () => {
+  const storage = memoryStorage()
+  let calls = 0
+  const generate = async () => {
+    calls += 1
+    return "learn: none"
+  }
+  const options = { every: 2, minMessages: 2, maxChecks: 2 }
+  const first = makeContext({ generate, options, storage })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await first.state.hook({ sessionID: SESSION })
+    await until(
+      () => calls === 1 && sessionRecord(storage, SESSION)?.checks === 1,
+      "the first session check",
+    )
+
+    // This instance loaded `checks: 1` and keeps that snapshot in memory.
+    const second = makeContext({ generate, options, storage })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      first.setMessages([...messages, ...messages.slice(0, 2)])
+      await first.state.hook({ sessionID: SESSION })
+      await until(
+        () => calls === 2 && sessionRecord(storage, SESSION)?.checks === 2,
+        "the newer session check",
+      )
+
+      // The stale instance persists its own session. It must not overwrite
+      // session A or remove it from storage.
+      await second.state.hook({ sessionID: OTHER })
+      await until(
+        () => calls === 3 && sessionRecord(storage, OTHER)?.checks === 1,
+        "the stale instance's session",
+      )
+      assert.equal(sessionRecord(storage, SESSION)?.checks, 2, "session A progress must survive")
+      assert.equal(sessionRecord(storage, SESSION)?.lastAssistant, 10)
+      assert.equal(sessionRecord(storage, OTHER)?.checks, 1)
+
+      // The cap is per session, not per plugin instance: a second instance
+      // must see the 2/2 budget instead of spending two more checks.
+      second.setMessages([...messages, ...messages.slice(0, 4)])
+      await second.state.hook({ sessionID: SESSION })
+      await until(
+        async () => (await second.state.rpc.status({ sessionID: SESSION })).checking === false,
+        "the budget-limited check",
+      )
+      assert.equal(calls, 3, "maxChecks must remain one budget across instances")
+      assert.equal(sessionRecord(storage, SESSION)?.checks, 2)
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
+  }
+})
+
+test("a stale instance write keeps known and seen entries", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2, maxChecks: 20 }
+  const first = makeContext({
+    options,
+    storage,
+    generate: async () => NOTE_RAW,
+  })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    // Loaded before the first check, so its known/seen lists are empty.
+    const second = makeContext({
+      options,
+      storage,
+      generate: async () => NOTE_RAW_2,
+    })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      await first.state.hook({ sessionID: SESSION })
+      await until(
+        () => storedLines(storage, "seen").some((line) => line.includes("Rotate the signing key")),
+        "the first seen note",
+      )
+
+      const knownLine = "Deployments need the maintenance window."
+      await first.state.rpc.markKnown({ line: knownLine })
+      await until(
+        () => storedLines(storage, "known").includes(knownLine),
+        "the known line",
+      )
+
+      await second.state.hook({ sessionID: OTHER })
+      await until(
+        () =>
+          sessionRecord(storage, OTHER)?.checks === 1 &&
+          storedLines(storage, "seen").some((line) => line.includes("mobile bridge")),
+        "the stale instance's note",
+      )
+
+      assert.equal(
+        storedLines(storage, "seen").some((line) => line.includes("Rotate the signing key")),
+        true,
+        "the earlier seen entry must survive",
+      )
+      assert.equal(
+        storedLines(storage, "seen").some((line) => line.includes("mobile bridge")),
+        true,
+      )
+      assert.equal(
+        storedLines(storage, "known").includes(knownLine),
+        true,
+        "the earlier known entry must survive",
+      )
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
   }
 })

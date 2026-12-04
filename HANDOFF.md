@@ -8,27 +8,39 @@
   `jdominick05/opencode-you-should-know` is active.
 - Issue #1 / PR #2 merged to `main` as `d184b81`; the 0.1.3 release landed as
   `2a131f9`.
-- Issue #3, "Early access: label pre-1.0 and state the feature gaps", is PR #6
-  on `docs/3-early-access`. The early-access wording lands in the next release.
-  Do not push to `main`.
+- Issue #3, "Early access: label pre-1.0 and state the feature gaps", merged as
+  `ca156b5`.
+- Issue #7, "Observer state is clobbered when the plugin loads multiple
+  instances", is PR #8 on `fix/7-state-race`. Session records and mobile forms
+  now live under their own storage keys, so a stale instance cannot overwrite
+  another instance's progress. `known`/`seen` stay in the global key and are
+  merged on every write. No version bump; `0.1.3` remains live.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
 
 ## What landed
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
-- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (51).
+- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (55).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
   forms, form reply/cancel handling, and inbox pairing. The native app cannot
   load GUI plugins, so this path uses the local HTTP API and never the RPC.
-- Forms persist in plugin state across reloads; startup reconciliation reads the
-  live form and inbox state and settles answered, cancelled or orphaned forms.
-- Observer reliability: a shrunk context resets the cadence high-water mark
-  (the live case went from 418 to 142 assistant messages), and a waiting note
-  is reconciled against `GET /api/session/:id/inbox` so a missed delivery event
-  cannot block checks forever (the live inbox was empty).
+- Forms persist under one `form:<id>` key each and survive plugin reloads;
+  startup reconciliation reads the live form and inbox state and settles
+  answered, cancelled or orphaned forms. A 0.1.3 `state.forms` array is migrated
+  to per-form keys on first load.
+- Observer reliability: session progress lives under one `session:<id>` key each
+  and is reloaded before every check, with read-merge-write by newer
+  `lastCheckAt` (higher `checks` on a tie). A stale instance can no longer roll
+  back `checks`, drop another session, duplicate a budget, resurrect a removed
+  form, or drop `known`/`seen`. A shrunk context resets the cadence high-water
+  mark, and a waiting note is reconciled against
+  `GET /api/session/:id/inbox`.
+- The proving regression is "a stale instance cannot roll back session progress
+  or reset the budget" in `test/observer.test.mjs`, plus "a form removed by one
+  instance is not resurrected by a stale instance" in `test/mobile.test.mjs`.
 - `scripts/demo-mobile.mjs` and `tools/docs-check.mjs`, both wired into CI.
 - Release docs pass: README npm badge cache-buster and the HANDOFF version line
   are bound to `package.json`.
@@ -38,8 +50,8 @@
 
 ## Next step
 
-1. Merge this early-access PR (issue #3); the next release docs pass publishes
-   the updated README to npm.
+1. Review and merge the issue #7 fix in PR #8 (`fix/7-state-race`); the
+   session/form per-key storage and stale-write regressions are the proof.
 2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
    the early-access marker to stable wording, and decide what to do with the
    old npm versions.
