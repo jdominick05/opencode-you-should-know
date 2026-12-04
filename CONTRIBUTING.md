@@ -13,6 +13,17 @@ issue; do not push to `main`.
 - **Pull requests** should reference an issue (`Closes #N`) and keep one issue
   per branch and PR.
 
+## Versioning
+
+While the package is pre-1.0:
+
+- a feature release bumps the minor: `0.4.0` -> `0.5.0`;
+- a fix or docs-only release bumps the patch (the last number): `0.4.0` -> `0.4.1`;
+- a major release is `1.0.0` and later `x.0.0`.
+
+Do not ship a feature in a patch release. The release docs pass picks the bump
+before editing the version, badge and handoff.
+
 ## Before opening a PR
 
 ```text

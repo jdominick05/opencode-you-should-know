@@ -95,6 +95,9 @@ and paths searched.
 
 Every release runs a docs pass before publishing:
 
+- choose the bump by the versioning rule: a feature is `0.x.0`, a fix or
+  docs-only release is `0.x.y` (the last number), and a major is `x.0.0`;
+  never ship a feature in a patch release;
 - bump `package.json` and `package-lock.json`;
 - update the README npm badge cache-buster to `&v=<version>`;
 - update `HANDOFF.md` (current version, what is live on npm, next step);
