@@ -75,7 +75,8 @@
   Proving tests: the four model-selection cases in `test/observer.test.mjs`,
   and set/status/reset/refusal, reload and two-instance merge in
   `test/settings.test.mjs`. `scripts/demo-settings.mjs` runs a fake side call on
-  the override and another after reset.
+  the override and another after reset. CI exposed a race in the existing mobile
+  reload test; it now waits for the persisted form write before reloading.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
 
