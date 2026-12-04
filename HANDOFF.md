@@ -3,11 +3,11 @@
 ## State
 
 - Package version: `0.4.0`.
-- `0.1.4` is live on npm. `0.4.0` is the release in issue #19; after merge,
-  `publish.yml` publishes it and `latest` moves to `0.4.0`. The OIDC trusted
-  publisher for `jdominick05/opencode-you-should-know` is active.
-- `0.0.0-stage`, `0.1.0` and `0.1.1` stay on npm until 1.0.0: the package is not
-  being promoted yet, so there is no unpublish now.
+- `0.4.0` is live on npm and `latest`; the published artifact's SLSA provenance
+  is verified. The OIDC trusted publisher for
+  `jdominick05/opencode-you-should-know` is active.
+- The pre-scrub versions are gone: `0.0.0-stage`, `0.1.0` and `0.1.1` were
+  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4` and `0.4.0`.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
 
 ## What landed (0.4.0)
@@ -41,18 +41,15 @@
 
 ## Next step
 
-1. Merge the `0.4.0` release PR (issue #19), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.4.0` and provenance
-   is present.
-2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
-   the early-access marker to stable wording, and decide what to do with the old
-   npm versions.
-3. Keep the release docs pass for every release.
+1. 1.0.0: set the release criteria and flip the docs-check early-access marker
+   to stable wording.
+2. Keep the release docs pass for every release.
 
 ## Decisions not to relitigate
 
-- 0.x presents as "Early access (pre-1.0)"; npm dist-tags stay unchanged and
-  nothing is unpublished before 1.0.0.
+- 0.x presents as "Early access (pre-1.0)"; npm dist-tags stay unchanged. The
+  pre-scrub versions `0.0.0-stage`, `0.1.0` and `0.1.1` were removed; only clean
+  versions remain.
 - Versioning is feature-driven while pre-1.0: a feature bumps the minor
   (`0.4.0` -> `0.5.0`), a fix or docs-only release bumps the patch
   (`0.4.x`), and a major release is `x.0.0`. Do not ship a feature in a patch.
@@ -101,4 +98,3 @@ npm pack --dry-run
 
 - The mobile card layout is host-controlled and cannot be styled by the plugin.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
-- Pre-1.0 cleanup: decide what to do with the old npm versions at 1.0.0.
