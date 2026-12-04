@@ -850,6 +850,27 @@ test("mobileForms off stops a new form and reset restores the mobile path", asyn
   }
 })
 
+test("two different command texts in one session both run", async () => {
+  const context = makeContext({ options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    const ysk = context.commands.definitions.get("ysk")
+    assert.ok(ysk)
+    await Promise.all([
+      ysk.execute({ sessionID: SESSION, prompt: { text: "maxChecks 7" }, delivery: "queue" }),
+      ysk.execute({ sessionID: SESSION, prompt: { text: "minMessages 3" }, delivery: "queue" }),
+    ])
+
+    assert.equal(context.state.cards.length, 2, "both commands must post a card")
+    assert.equal(settingsWrites(context.storage), 2, "both commands must write once")
+    const stored = context.storage.values.get(SETTINGS_KEY)
+    assert.equal(stored.overrides.maxChecks, 7)
+    assert.equal(stored.overrides.minMessages, 3)
+  } finally {
+    await teardown()
+  }
+})
+
 test("three instances expose one command, post one card and write once", async () => {
   const storage = memoryStorage()
   const commands = hostCommands()
@@ -919,6 +940,7 @@ test("three instances expose one command, post one card and write once", async (
         }),
     )
     await until(() => settled >= 2, "the two losing handlers")
+    await until(() => syntheticCalls === 1, "the winning handler's card")
     assert.equal(syntheticCalls, 1, "only one duplicate handler may post a card")
     const writesBefore = settingsWrites(storage)
     gate.resolve()

@@ -262,80 +262,44 @@ export async function releaseCheckLease(lease) {
 }
 
 /**
- * A short per-invocation lease for a command handler. The host keys plugin
- * commands by name, so three loaded instances normally execute one handler;
- * this atomic create is the fallback if a host ever executes more than one.
- * It lives under a distinct hashed directory so the check lease never sees it.
- * Unlike the check lease there is no election delay: one owner creates the
- * file and every other contender returns null.
+ * Stable key for one command invocation. The prompt text separates `/ysk` from
+ * `/ysk maxChecks 7`, so different commands in one session do not block each
+ * other, while duplicate handlers for the same text contend on one key.
  *
  * @param {string} sessionID
- * @param {{ root?: string, directory?: string, owner?: string, ttlMs?: number }} [options]
+ * @param {string} text
  */
-export async function acquireCommandLease(sessionID, options = {}) {
-  const ttl =
-    Number.isFinite(options.ttlMs) && options.ttlMs > 0
-      ? Number(options.ttlMs)
-      : COMMAND_LEASE_TTL_MS
-  const directory = options.directory ?? leaseDirectory(`command:${sessionID}`, options)
-  const owner =
-    typeof options.owner === "string" && options.owner ? options.owner : crypto.randomUUID()
-  const file = path.join(directory, "command.lease")
-  const root = options.root ?? path.dirname(directory)
-
-  try {
-    await fs.promises.mkdir(root, { recursive: true, mode: 0o700 })
-    try {
-      await fs.promises.chmod(root, 0o700)
-    } catch {}
-    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 })
-    try {
-      await fs.promises.chmod(directory, 0o700)
-    } catch {}
-  } catch {
-    return null
-  }
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const expiresAt = Date.now() + ttl
-    try {
-      await fs.promises.writeFile(
-        file,
-        JSON.stringify({ owner, createdAt: Date.now(), expiresAt }),
-        { flag: "wx", mode: 0o600 },
-      )
-      return { directory, path: file, owner, expiresAt, ttlMs: ttl }
-    } catch (error) {
-      if (error?.code !== "EEXIST") return null
-    }
-
-    let current
-    try {
-      current = parseContender(await fs.promises.readFile(file, "utf8"))
-    } catch {
-      return null
-    }
-    if (current && current.expiresAt > Date.now()) return null
-
-    // Remove an expired owner's file only if it is still the expired record we
-    // read, then retry the atomic create once.
-    try {
-      const text = await fs.promises.readFile(file, "utf8")
-      const value = parseContender(text)
-      if (!value || value.expiresAt <= Date.now()) {
-        await fs.promises.unlink(file)
-      } else {
-        return null
-      }
-    } catch {
-      return null
-    }
-  }
-  return null
+export function commandLeaseKey(sessionID, text) {
+  const digest = crypto
+    .createHash("sha256")
+    .update(String(text ?? ""), "utf8")
+    .digest("hex")
+    .slice(0, 16)
+  return `command:${sessionID}:${digest}`
 }
 
 /**
- * Release a command lease by deleting only this owner's file.
+ * A short per-invocation lease for a command handler, using the same
+ * mtime-election lease as checks. All contenders write an owner file into the
+ * invocation's hashed directory and the oldest filesystem write time wins; no
+ * contender unlinks another's file. An expired contender is ignored and later
+ * pruned, never reclaimed by deletion. The host keys commands by name, so this
+ * is a fallback for a host that executes more than one duplicate handler.
+ *
+ * @param {string} sessionID
+ * @param {string} text
+ * @param {{ root?: string, directory?: string, owner?: string, ttlMs?: number }} [options]
+ */
+export async function acquireCommandLease(sessionID, text, options = {}) {
+  const ttlMs =
+    Number.isFinite(options.ttlMs) && options.ttlMs > 0
+      ? Number(options.ttlMs)
+      : COMMAND_LEASE_TTL_MS
+  return acquireCheckLease(commandLeaseKey(sessionID, text), { ...options, ttlMs })
+}
+
+/**
+ * Release a command lease by deleting only this owner's contender file.
  *
  * @param {{ path?: string, owner?: string } | null | undefined} lease
  */

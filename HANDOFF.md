@@ -49,7 +49,12 @@
   loaded instances register `ysk` and one invocation runs one handler; the
   registrations also keep the command alive when one instance exits. A short
   per-invocation command lease in `lease.js` is the fallback if a host ever
-  executes duplicate handlers. A private OpenCode 2.4.3 server's
+  executes duplicate handlers: it reuses the check lease's mtime election with a
+  key of `command:<session>:<sha256(prompt text)[:16]>` and a 5-second TTL. The
+  text key lets `/ysk` and `/ysk maxChecks 7` run in parallel while duplicate
+  handlers for one invocation elect one winner; expired contenders are ignored
+  and pruned after the grace period, never unlinked by another contender. A
+  private OpenCode 2.4.3 server's
   `GET /api/command` listed `ysk` exactly once. Tests:
   `test/settings.test.mjs`, including the three-instance command test.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
@@ -59,7 +64,7 @@
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
 - Scope allowlist and `exclude`; parser/scope/observer/mobile/lease/settings
-  tests (90).
+  tests (92).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
@@ -141,8 +146,11 @@
   a map keyed by name, so duplicate registrations collapse and an invocation
   runs one handler; keeping all registrations means the command survives one
   instance exiting. The short command lease is a second guard, not the primary
-  dedupe. The status card uses `metadata.kind = "settings"` so the observer's
-  inbox and ignored-note paths do not treat it as a note.
+  dedupe, and it uses the same mtime election as checks rather than a fixed-file
+  create/unlink race. Its key includes a hash of the prompt text so separate
+  commands in one session do not block each other. The status card uses
+  `metadata.kind = "settings"` so the observer's inbox and ignored-note paths do
+  not treat it as a note.
 - Status and confirmations show counts and override keys only, never project
   paths, tokens or secrets.
 - Side-call timeout tradeoff: a call that exceeds 90 seconds is counted against

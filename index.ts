@@ -677,14 +677,15 @@ export default Plugin.define({
 
     // `/ysk` is registered by every loaded instance because the host keys
     // commands by name: three registrations collapse to one command, and the
-    // command survives one registration being disposed. The short per-invocation
-    // lease makes duplicate handlers harmless if a host ever keeps more than one.
+    // command survives one registration being disposed. A short per-invocation
+    // lease, keyed by the session and prompt text, makes duplicate handlers for
+    // the same invocation harmless if a host ever keeps more than one.
     async function runSettingsCommand(input: any): Promise<void> {
       const sessionID = typeof input?.sessionID === "string" ? input.sessionID : ""
       if (!sessionID) return
       let lease: any = null
       try {
-        lease = await acquireCommandLease(sessionID)
+        lease = await acquireCommandLease(sessionID, input?.prompt?.text ?? "")
         if (!lease) return
 
         const action = parseCommand(input?.prompt?.text ?? "")
