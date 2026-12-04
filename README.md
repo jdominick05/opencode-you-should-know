@@ -16,6 +16,8 @@ what to do next.
 >
 > ![The You should know pill and card](docs/assets/card.svg)
 
+Add `"plugins": ["opencode-you-should-know"]` to your `opencode.json(c)`; OpenCode fetches it from [npm](https://www.npmjs.com/package/opencode-you-should-know). There is no separate npm install step.
+
 ## Early access (pre-1.0)
 
 > **Early access (pre-1.0).** This is pre-release software: options, persisted
