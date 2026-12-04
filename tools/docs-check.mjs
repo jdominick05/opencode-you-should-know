@@ -6,12 +6,15 @@
  *
  *   node tools/docs-check.mjs [--self-test]
  *
- * Reads the version from package.json and verifies the two places that must
- * name it: the README npm badge cache-buster (`&v=<version>`) and the
- * `Package version: \`<version>\`` line in HANDOFF.md. Prints RESULT PASS or
- * RESULT FAIL; exit 0 pass, 1 fail, 2 tool or configuration error.
+ * Reads the version from package.json and verifies the places that must name
+ * it: the README npm badge cache-buster (`&v=<version>`), the
+ * `Package version: \`<version>\`` line in HANDOFF.md, and — while the package
+ * major is 0 — the exact README marker `Early access (pre-1.0)`.
+ * Prints RESULT PASS or RESULT FAIL; exit 0 pass, 1 fail, 2 tool or
+ * configuration error.
  *
- * `--self-test` runs clean and stale fixtures without touching the network.
+ * `--self-test` runs clean, early-access and stale fixtures without touching
+ * the network.
  */
 
 import fs from "node:fs"
@@ -21,11 +24,17 @@ import { fileURLToPath } from "node:url"
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const BADGE_PREFIX = "https://img.shields.io/npm/v/"
+const EARLY_ACCESS_MARKER = "Early access (pre-1.0)"
 
 class UsageError extends Error {}
 
 function readFile(file) {
   return fs.readFileSync(file, "utf8")
+}
+
+function packageMajor(version) {
+  const match = /^(\d+)\./.exec(version)
+  return match ? Number(match[1]) : Number.NaN
 }
 
 /**
@@ -42,6 +51,7 @@ export function checkDocs(options = {}) {
   const errors = []
 
   let version = ""
+  let earlyAccessRequired = false
   try {
     const pkg = JSON.parse(read(path.join(root, "package.json")))
     version = typeof pkg?.version === "string" ? pkg.version : ""
@@ -51,6 +61,7 @@ export function checkDocs(options = {}) {
   }
 
   if (version) {
+    earlyAccessRequired = packageMajor(version) === 0
     let readme = ""
     try {
       readme = read(path.join(root, "README.md"))
@@ -75,6 +86,9 @@ export function checkDocs(options = {}) {
           errors.push(`README npm badge cache-buster is missing v=${version}`)
         }
       }
+      if (earlyAccessRequired && !readme.includes(EARLY_ACCESS_MARKER)) {
+        errors.push(`README early-access marker is missing: ${EARLY_ACCESS_MARKER}`)
+      }
     }
 
     let handoff = ""
@@ -88,7 +102,7 @@ export function checkDocs(options = {}) {
     }
   }
 
-  return { ok: errors.length === 0, version, errors }
+  return { ok: errors.length === 0, version, earlyAccessRequired, errors }
 }
 
 function printResult(result, write) {
@@ -98,6 +112,9 @@ function printResult(result, write) {
   for (const error of result.errors) write(`FAIL ${error}`)
   if (result.ok) {
     write(`PASS README npm badge cache-buster v=${result.version}`)
+    if (result.earlyAccessRequired) {
+      write(`PASS README early-access marker ${EARLY_ACCESS_MARKER}`)
+    }
     write(`PASS HANDOFF package version ${result.version}`)
     write("RESULT PASS")
   } else {
@@ -106,14 +123,22 @@ function printResult(result, write) {
 }
 
 /**
- * No-network self-test with a clean fixture and stale badge/version fixtures.
+ * No-network self-test with clean, early-access and stale fixtures.
  */
 export function runSelfTest(write = console.log) {
   const version = "9.9.9"
+  const earlyAccessVersion = "0.9.9"
+  const badge = (value) =>
+    `[![npm](${BADGE_PREFIX}opencode-you-should-know?label=npm&v=${value})](https://example.invalid)\n`
   const clean = {
     "package.json": JSON.stringify({ version }),
-    "README.md": `[![npm](${BADGE_PREFIX}opencode-you-should-know?label=npm&v=${version})](https://example.invalid)\n`,
+    "README.md": badge(version),
     "HANDOFF.md": `- Package version: \`${version}\`.\n`,
+  }
+  const earlyAccess = {
+    "package.json": JSON.stringify({ version: earlyAccessVersion }),
+    "README.md": `${badge(earlyAccessVersion)}\n## Early access (pre-1.0)\n\nPre-release software.\n`,
+    "HANDOFF.md": `- Package version: \`${earlyAccessVersion}\`.\n`,
   }
   const staleBadge = {
     ...clean,
@@ -123,6 +148,10 @@ export function runSelfTest(write = console.log) {
     ...clean,
     "HANDOFF.md": "- Package version: `9.9.8`.\n",
   }
+  const missingMarker = {
+    ...earlyAccess,
+    "README.md": badge(earlyAccessVersion),
+  }
 
   const fixture = (files) => ({
     root: "fixture",
@@ -131,6 +160,7 @@ export function runSelfTest(write = console.log) {
 
   const cases = [
     { name: "clean fixture passes", options: fixture(clean), ok: true, match: null },
+    { name: "early-access fixture passes", options: fixture(earlyAccess), ok: true, match: null },
     {
       name: "stale badge fails",
       options: fixture(staleBadge),
@@ -142,6 +172,12 @@ export function runSelfTest(write = console.log) {
       options: fixture(staleHandoff),
       ok: false,
       match: "Package version",
+    },
+    {
+      name: "missing early-access marker fails",
+      options: fixture(missingMarker),
+      ok: false,
+      match: "early-access marker",
     },
   ]
 
@@ -181,9 +217,10 @@ function parseArgs(argv) {
 function printUsage(write = console.log) {
   write("Usage: node tools/docs-check.mjs [--self-test]")
   write("")
-  write("  --self-test  run the no-network clean and stale fixtures")
+  write("  --self-test  run the no-network clean, early-access and stale fixtures")
   write("")
-  write("Checks the README npm badge cache-buster and the HANDOFF package version.")
+  write("Checks the README npm badge cache-buster, the README early-access")
+  write("marker while the package major is 0, and the HANDOFF package version.")
   write("Output: PASS/FAIL lines, then RESULT PASS or RESULT FAIL.")
   write("Exit 0 pass, 1 fail, 2 tool or configuration error.")
 }

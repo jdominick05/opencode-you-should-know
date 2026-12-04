@@ -3,6 +3,16 @@
 Read [AGENTS.md](AGENTS.md) first. Work is one issue per slice and one PR per
 issue; do not push to `main`.
 
+## Issues and pull requests
+
+- **Bug reports** with a minimal reproduction are welcome. Include the OpenCode
+  and plugin versions, the relevant config with secrets removed, and the
+  smallest session or input that shows the problem.
+- **Feature requests** are deferred to 1.0.0. The tracker is for internal
+  slices for now; a feature request may be closed with that note.
+- **Pull requests** should reference an issue (`Closes #N`) and keep one issue
+  per branch and PR.
+
 ## Before opening a PR
 
 ```text
