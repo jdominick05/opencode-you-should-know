@@ -43,16 +43,11 @@
 
 - Branch `fix/21-form-ux` from `74b7dd9`. The desktop GUI sends a `presence`
   heartbeat for the mounted session; the server stores the last desktop
-  activity in shared plugin storage, skips or cancels the duplicate mobile form
-  from any instance, and marks a desktop cancellation in shared storage so the
-  creating instance keeps the inbox note. A failed or unavailable host DELETE
-  keeps the form record for the next heartbeat and treats 404/410 as already
-  gone. This includes a form created while a desktop heartbeat arrives: it is
-  tracked first, then cancelled or retried. A buffered phone answer or cancel,
-  or an already-answered host form, wins over desktop suppression. A definitive
-  rejection also clears the desktop marker, so a phone cancel still settles the
-  inbox. A custom form answer is forwarded to the agent with the note instead of
-  being dismissed. Tests: 122.
+  activity in shared plugin storage. A session with desktop presence in the last
+  90 seconds does not get a new mobile form. Presence never cancels an existing
+  form and never touches the inbox note; an existing form is left for the person
+  to dismiss. A custom form answer is forwarded to the agent with the note
+  instead of being dismissed. Tests: 113.
 - PR: [#24](https://github.com/jdominick05/opencode-you-should-know/pull/24),
   awaiting review.
 
@@ -77,13 +72,10 @@
 - Mobile uses the local HTTP API, not the plugin RPC; no form without a push
   device.
 - The desktop GUI is the preferred surface: its presence heartbeat suppresses
-  the duplicate mobile form, and a desktop mount cancels an existing form but
-  keeps the inbox note. Presence is per session, held in shared plugin storage
-  so every loaded instance sees it, and lasts about 90 seconds. A desktop
-  cancellation also writes a short-lived form marker, so the instance that
-  receives `form.cancelled` does not mistake it for a phone-side dismiss. A
-  failed desktop DELETE keeps the form record for the next heartbeat; 404/410
-  means the host form is already gone and the record is removed.
+  new mobile forms. Presence is per session, held in shared plugin storage so
+  every loaded instance sees it, and lasts about 90 seconds. It does not cancel
+  an existing form or the inbox note; an existing form is left for the person to
+  dismiss.
 - Exact form answers `ask`, `know` and `dismiss` keep their meaning. Any other
   non-empty string is the person's custom answer and goes to the agent as an
   `ask` instruction; an empty answer dismisses.

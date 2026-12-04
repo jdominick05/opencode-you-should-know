@@ -315,16 +315,17 @@ try {
     await desktop.teardown()
   }
 
-  // Mobile-only: the form exists; a later desktop mount cancels it but keeps
-  // the inbox note, so the desktop card is still valid.
+  // Mobile-only: the form exists; a later desktop mount records presence but
+  // leaves the existing form and the inbox note for the person to dismiss.
   const mobile = await startPlugin()
   try {
     await mobile.hook({ sessionID: SESSION })
     await until(() => state.forms.length === 1, "the mobile-only form")
     await mobile.rpc.presence({ sessionID: SESSION })
-    await until(() => state.formCancels.length === 1, "the presence form cancel")
-    assert.equal(state.formCancels[0], state.forms[0].response.id)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.deepEqual(state.formCancels, [], "presence must leave an existing form alone")
     assert.deepEqual(state.inboxCancels, [], "presence must not cancel the inbox note")
+    assert.equal(state.forms.length, 1)
   } finally {
     await mobile.teardown()
   }
@@ -353,7 +354,7 @@ try {
 
   console.log(`push devices: ${push.devices.length}`)
   console.log(`form: ${created.id}, header=${created.fields[0].title}, answer=${formState.status}`)
-  console.log("desktop presence: suppressed form; presence cancelled an existing form, inbox kept")
+  console.log("desktop presence: suppressed a new form; an existing form and inbox were left alone")
   console.log("custom answer: note and instruction reached the agent prompt")
   console.log("RESULT mobile ok")
 } finally {

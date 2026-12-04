@@ -100,13 +100,11 @@ type Settings = ReturnType<typeof readSettings>
 const FORMS_MAX = 20
 const DESKTOP_PRESENCE_TTL_MS = 90_000
 const DESKTOP_PRESENCE_PRUNE_MS = 60_000
-const DESKTOP_CANCEL_TTL_MS = 60_000
 const STATE_KEY = "state"
 const STATE_VERSION = 2
 const SESSION_PREFIX = "session:"
 const FORM_PREFIX = "form:"
 const PRESENCE_PREFIX = "presence:"
-const PRESENCE_CANCEL_PREFIX = "presence-cancel:"
 const SETTINGS_WRITE_TTL_MS = 5_000
 const SETTINGS_WRITE_ATTEMPTS = 8
 const SETTINGS_WRITE_RETRY_MS = 25
@@ -260,10 +258,6 @@ function formStorageKey(formID: string): string {
 
 function presenceStorageKey(sessionID: string): string {
   return `${PRESENCE_PREFIX}${encodeURIComponent(sessionID)}`
-}
-
-function presenceCancelStorageKey(formID: string): string {
-  return `${PRESENCE_CANCEL_PREFIX}${encodeURIComponent(formID)}`
 }
 
 function readPresenceAt(value: any): number | null {
@@ -828,7 +822,6 @@ export default Plugin.define({
     let mobileFailedAt = 0
     let mobileDeviceCheck: { at: number; available: boolean } | undefined
     let lastPresencePruneAt = 0
-    let lastPresenceCancelPruneAt = 0
 
     function inboxKey(sessionID: string, inboxID: string): string {
       return `${sessionID}\u0000${inboxID}`
@@ -900,65 +893,6 @@ export default Plugin.define({
       }
     }
 
-    async function prunePresenceCancels(now: number): Promise<void> {
-      if (now - lastPresenceCancelPruneAt < DESKTOP_PRESENCE_PRUNE_MS) return
-      lastPresenceCancelPruneAt = now
-      let entries: Array<{ key: string; value: any }>
-      try {
-        entries = await scanStorage(ctx, PRESENCE_CANCEL_PREFIX)
-      } catch (error) {
-        log(`presence cancel prune failed: ${safeError(error)}`)
-        return
-      }
-      for (const entry of entries) {
-        const at = readPresenceAt(entry.value)
-        if (at !== null && now - at <= DESKTOP_CANCEL_TTL_MS) continue
-        try {
-          await ctx.storage.remove(entry.key)
-        } catch (error) {
-          log(`presence cancel remove failed: ${safeError(error)}`)
-        }
-      }
-    }
-
-    async function rememberPresenceCancel(formID: string): Promise<boolean> {
-      const key = presenceCancelStorageKey(formID)
-      let previous: number | null = null
-      try {
-        previous = readPresenceAt(await ctx.storage.get(key))
-      } catch {
-        // A missing or unreadable marker is replaced below.
-      }
-      const now = Date.now()
-      const at = previous !== null && previous > now ? previous : now
-      try {
-        await ctx.storage.set(key, { at })
-      } catch (error) {
-        log(`presence cancel write failed: ${safeError(error)}`)
-        return false
-      }
-      await prunePresenceCancels(now)
-      return true
-    }
-
-    async function presenceCancelled(formID: string): Promise<boolean> {
-      try {
-        const at = readPresenceAt(await ctx.storage.get(presenceCancelStorageKey(formID)))
-        return at !== null && Date.now() - at <= DESKTOP_CANCEL_TTL_MS
-      } catch (error) {
-        log(`presence cancel read failed: ${safeError(error)}`)
-        return false
-      }
-    }
-
-    async function forgetPresenceCancel(formID: string): Promise<void> {
-      try {
-        await ctx.storage.remove(presenceCancelStorageKey(formID))
-      } catch (error) {
-        log(`presence cancel remove failed: ${safeError(error)}`)
-      }
-    }
-
     function rememberEarlyFormEvent(id: string, sessionID: string, type: string, answer?: unknown): void {
       const now = Date.now()
       for (const [key, event] of earlyFormEvents) {
@@ -1001,12 +935,6 @@ export default Plugin.define({
       }
       state.forms = [...state.forms.filter((item) => item.formID !== formID), form].slice(-FORMS_MAX)
       await persistForm(form)
-    }
-
-    async function trackMobileForm(formID: string, pending: MobileForm): Promise<void> {
-      mobileByForm.set(formID, pending)
-      mobileByInbox.set(inboxKey(pending.sessionID, pending.inboxID), formID)
-      await rememberStoredForm(formID, pending)
     }
 
     async function forgetStoredForm(formID: string): Promise<void> {
@@ -1063,9 +991,10 @@ export default Plugin.define({
         }
 
         // Register before reading early events or the form state so an answer
-        // that arrived during the create call cannot be lost, even if the
-        // desktop mounted while the create request was in flight.
-        await trackMobileForm(formID, { sessionID, note, inboxID })
+        // that arrived during the create call cannot be lost.
+        mobileByForm.set(formID, { sessionID, note, inboxID })
+        mobileByInbox.set(inboxKey(sessionID, inboxID), formID)
+        await rememberStoredForm(formID, { sessionID, note, inboxID })
 
         const early = takeEarlyFormEvent(formID, sessionID)
         if (early) {
@@ -1075,10 +1004,8 @@ export default Plugin.define({
         }
 
         let formState: any
-        let stateKnown = false
         try {
           formState = await client.getForm(sessionID, formID)
-          stateKnown = true
         } catch (error) {
           log(`mobile form state check failed in ${sessionID}: ${safeError(error)}`)
         }
@@ -1090,33 +1017,6 @@ export default Plugin.define({
         }
         if (formState?.status === "cancelled") {
           await handleFormCancelled(formID, sessionID)
-          return
-        }
-
-        // A phone answer or cancel wins over desktop suppression. Only a
-        // still-pending form is cancelled because the desktop mounted while it
-        // was being created. Keep the record until the DELETE succeeds so a
-        // later heartbeat can retry.
-        if (await desktopPresent(sessionID)) {
-          if (!stateKnown) {
-            log(`late mobile form cancel deferred in ${sessionID}: state unavailable`)
-            return
-          }
-          if (!(await rememberPresenceCancel(formID))) {
-            log(`late mobile form cancel deferred in ${sessionID}: marker unavailable`)
-            return
-          }
-          try {
-            await client.cancelForm(sessionID, formID)
-          } catch (error) {
-            if (typeof (error as any)?.status === "number") await forgetPresenceCancel(formID)
-            log(`late mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
-            return
-          }
-          mobileByForm.delete(formID)
-          mobileByInbox.delete(inboxKey(sessionID, inboxID))
-          await forgetStoredForm(formID)
-          log(`mobile form discarded in ${sessionID}: desktop present`)
           return
         }
 
@@ -1179,55 +1079,6 @@ export default Plugin.define({
         } catch (error) {
           log(`mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
         }
-      }
-    }
-
-    async function cancelDesktopFormsForSession(sessionID: string): Promise<void> {
-      // Include local tracking and the shared records so a retry after a reload
-      // can still find a form this instance did not create.
-      const forms = new Map<string, MobileForm>()
-      for (const [formID, pending] of mobileByForm) {
-        if (pending.sessionID === sessionID) forms.set(formID, pending)
-      }
-      try {
-        const entries = await scanStorage(ctx, FORM_PREFIX)
-        for (const entry of entries) {
-          const stored = readStoredForm(entry.value)
-          if (!stored || stored.sessionID !== sessionID || forms.has(stored.formID)) continue
-          forms.set(stored.formID, { sessionID, note: stored.note, inboxID: stored.inboxID })
-        }
-      } catch (error) {
-        log(`stored form scan failed in ${sessionID}: ${safeError(error)}`)
-      }
-      if (forms.size === 0) return
-
-      const client = await mobile()
-      if (!client) {
-        log(`desktop form cancel deferred in ${sessionID}: service unavailable`)
-        return
-      }
-
-      for (const [formID, pending] of forms) {
-        // Refresh the marker on every retry. It must exist before the DELETE
-        // so any instance receiving form.cancelled keeps the inbox note.
-        if (!(await rememberPresenceCancel(formID))) {
-          log(`desktop form cancel deferred in ${sessionID}: marker unavailable`)
-          continue
-        }
-        try {
-          await client.cancelForm(sessionID, formID)
-        } catch (error) {
-          // A definitive rejection means no desktop cancellation event will
-          // follow, so the marker must not misclassify a phone-side cancel.
-          // Keep the form record for the next heartbeat and retry.
-          if (typeof (error as any)?.status === "number") await forgetPresenceCancel(formID)
-          log(`desktop form cancel failed in ${sessionID}: ${safeError(error)}`)
-          continue
-        }
-        mobileByForm.delete(formID)
-        mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
-        await forgetStoredForm(formID)
-        log(`mobile form discarded in ${sessionID}: desktop present`)
       }
     }
 
@@ -1322,12 +1173,6 @@ export default Plugin.define({
     async function handleFormCancelled(formID: string, sessionID: string): Promise<void> {
       const pending = await forgetMobileForm(formID)
       if (!pending) return
-      if (await presenceCancelled(formID)) {
-        // The desktop caused this cancel; its pill/card still needs the inbox
-        // note. A phone-side X has no marker and settles both as before.
-        log(`mobile form cancelled by desktop in ${sessionID}; keeping the inbox note`)
-        return
-      }
       await cancelInboxNote(sessionID, pending.inboxID)
     }
 
@@ -1767,13 +1612,7 @@ export default Plugin.define({
           status: async (input: any) => checking.status(input?.sessionID),
           presence: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
-            if (sessionID) {
-              await rememberDesktopPresence(sessionID)
-              // Cancel the duplicate mobile forms this session owns, including
-              // ones created by another plugin instance. The inbox note stays,
-              // so the desktop pill/card remains the surface for it.
-              await cancelDesktopFormsForSession(sessionID)
-            }
+            if (sessionID) await rememberDesktopPresence(sessionID)
             return { ok: true }
           },
         }),

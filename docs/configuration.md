@@ -98,16 +98,9 @@ forms and push a notification for them. With `mobileForms` left at its default
 The desktop GUI also renders the note. While a session is mounted there, the
 GUI sends a presence heartbeat on mount, on session change and about every 30
 seconds. If that session had desktop presence in the last 90 seconds, the plugin
-does not create a mobile form, and a desktop mount cancels a form that already
-exists. The inbox note is not cancelled: the desktop pill/card is still the
-surface for that note. If the host DELETE fails or the phone service is
-temporarily unavailable, the form record is kept and the next heartbeat retries;
-a 404 or 410 means the host form is already gone. A form that arrives after a
-desktop heartbeat during creation is tracked first, so a failed DELETE is also
-retried. A buffered phone answer or cancel, or an already-answered form, is
-processed before desktop suppression; only a still-pending form is cancelled.
-An explicit rejection clears the desktop cancellation marker, so closing the
-form on the phone still settles the inbox note.
+does not create a new mobile form. Presence does not cancel or otherwise touch a
+form that already exists, and it never touches the inbox note; an existing form
+is left for the person to dismiss on the phone.
 
 The plugin asks the local OpenCode service for registered push devices before
 it creates a form. If there is no device, it sends nothing extra and mobile keeps

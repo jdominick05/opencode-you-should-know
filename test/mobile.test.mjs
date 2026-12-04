@@ -150,10 +150,6 @@ function storedForms(storage) {
     .map(([, value]) => value)
 }
 
-function presenceCancelMarker(storage, formID) {
-  return storage.values.get(`presence-cancel:${encodeURIComponent(formID)}`)
-}
-
 function sessionRecord(storage, sessionID) {
   return storage.values.get(`session:${encodeURIComponent(sessionID)}`)
 }
@@ -184,8 +180,6 @@ async function startFakeApi(options = {}) {
     formRequests: [],
     forms: [],
     formCancels: [],
-    formCancelFailures: 0,
-    formCancelStatus: 0,
     inboxCancels: [],
     requests: [],
   }
@@ -236,20 +230,7 @@ async function startFakeApi(options = {}) {
       return
     }
     if (request.method === "DELETE" && form) {
-      const sessionID = decodeURIComponent(form[1])
-      const formID = decodeURIComponent(form[2])
-      if (state.formCancelFailures > 0) {
-        state.formCancelFailures -= 1
-        sendJSON(response, 503, { error: "form cancel unavailable" })
-        return
-      }
-      if (state.formCancelStatus) {
-        const status = state.formCancelStatus
-        state.formCancelStatus = 0
-        sendJSON(response, status, { error: "form cancel status" })
-        return
-      }
-      state.formCancels.push({ sessionID, formID })
+      state.formCancels.push({ sessionID: decodeURIComponent(form[1]), formID: decodeURIComponent(form[2]) })
       sendEmpty(response)
       return
     }
@@ -447,7 +428,7 @@ async function withRestartableMobilePlugin(run, options = {}) {
   const fake = await startFakeApi({ devices: options.devices, inbox: options.inbox })
   const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ysk-mobile-"))
   const channelName = "testch"
-  const serviceFile = await writeServiceRegistration(root, channelName, fake.url)
+  await writeServiceRegistration(root, channelName, fake.url)
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = root
   const storage = memoryStorage(options.initialStorage)
@@ -471,7 +452,7 @@ async function withRestartableMobilePlugin(run, options = {}) {
   }
 
   try {
-    await run({ fake, start, storage, serviceFile })
+    await run({ fake, start, storage })
   } finally {
     for (const instance of instances.reverse()) await instance.teardown()
     if (previous === undefined) delete process.env.XDG_STATE_HOME
@@ -795,19 +776,20 @@ test("a desktop presence suppresses the form; a mobile-only session still gets o
   })
 })
 
-test("desktop presence cancels an existing form but keeps the inbox note", async () => {
+test("desktop presence leaves an existing form and the inbox note alone", async () => {
   await withMobilePlugin(async ({ fake, state, storage }) => {
     await state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the mobile form")
     const formID = fake.state.forms[0].response.id
 
     await state.rpc.presence({ sessionID: SESSION })
+    await new Promise((resolve) => setTimeout(resolve, 50))
 
-    await until(() => fake.state.formCancels.length === 1, "the form cancel")
-    assert.equal(fake.state.formCancels[0].formID, formID)
+    assert.equal(fake.state.formCancels.length, 0, "presence must not cancel an existing form")
+    assert.equal(fake.state.inboxCancels.length, 0, "presence must not cancel the inbox note")
     assert.deepEqual(fake.state.inbox, [{ id: "item_1" }])
-    assert.equal(fake.state.inboxCancels.length, 0, "the desktop card's inbox note must stay")
-    await until(() => storedForms(storage).length === 0, "the forgotten form")
+    assert.equal(storedForms(storage).length, 1)
+    assert.equal(storedForms(storage)[0].formID, formID)
   })
 })
 
@@ -823,156 +805,6 @@ test("desktop presence from one instance suppresses a form created by another", 
     assert.equal(fake.state.forms.length, 0, "the shared presence must suppress the form")
     assert.equal(storedForms(storage).length, 0)
   })
-})
-
-test("desktop presence from one instance cancels another instance's form and keeps the inbox note", async () => {
-  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
-    const first = await start()
-    const second = await start()
-
-    await second.state.hook({ sessionID: SESSION })
-    await until(() => storedForms(storage).length === 1, "the second instance's stored form")
-    const formID = storedForms(storage)[0].formID
-
-    await first.state.rpc.presence({ sessionID: SESSION })
-
-    await until(() => fake.state.formCancels.length === 1, "the cross-instance form cancel")
-    assert.equal(fake.state.formCancels[0].formID, formID)
-
-    // The creating instance receives the host's form.cancelled event. The
-    // shared marker tells it this was the desktop, so the inbox note stays and
-    // a late reply to the forgotten form cannot prompt.
-    second.state.events.push({
-      type: "form.cancelled",
-      data: { id: formID, sessionID: SESSION },
-    })
-    second.state.events.push({
-      type: "form.replied",
-      data: { id: formID, sessionID: SESSION, answer: { action: "ask" } },
-    })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-
-    assert.equal(storedForms(storage).length, 0, "the shared form record is removed")
-    assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
-    assert.deepEqual(fake.state.inbox, [{ id: "item_1" }])
-    assert.equal(second.state.prompts.length, 0, "the second instance forgot the form")
-  })
-})
-
-test("a failed desktop form cancel keeps the stored form and retries", async () => {
-  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
-    const first = await start()
-    const second = await start()
-
-    await second.state.hook({ sessionID: SESSION })
-    await until(() => storedForms(storage).length === 1, "the second instance's stored form")
-    const formID = storedForms(storage)[0].formID
-
-    fake.state.formCancelFailures = 1
-    await first.state.rpc.presence({ sessionID: SESSION })
-
-    assert.equal(fake.state.formCancels.length, 0, "the first DELETE failed")
-    assert.equal(storedForms(storage).length, 1, "the stored form survives for retry")
-    assert.equal(storedForms(storage)[0].formID, formID)
-    assert.equal(
-      presenceCancelMarker(storage, formID),
-      undefined,
-      "a rejected DELETE clears the stale marker",
-    )
-
-    // The next heartbeat writes a fresh marker, retries the DELETE and only
-    // then forgets the form.
-    await first.state.rpc.presence({ sessionID: SESSION })
-    await until(() => fake.state.formCancels.length === 1, "the retried form cancel")
-    await until(() => storedForms(storage).length === 0, "the retried form removal")
-    assert.equal(fake.state.formCancels[0].formID, formID)
-    assert.equal(typeof presenceCancelMarker(storage, formID)?.at, "number", "the retry keeps a fresh marker")
-    assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
-  })
-})
-
-test("a phone cancel after a rejected desktop cancel still removes the inbox note", async () => {
-  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
-    const first = await start()
-    const second = await start()
-
-    await second.state.hook({ sessionID: SESSION })
-    await until(() => storedForms(storage).length === 1, "the second instance's stored form")
-    const formID = storedForms(storage)[0].formID
-
-    fake.state.formCancelFailures = 1
-    await first.state.rpc.presence({ sessionID: SESSION })
-    assert.equal(storedForms(storage).length, 1, "the rejected form stays for retry")
-    assert.equal(
-      presenceCancelMarker(storage, formID),
-      undefined,
-      "the failed DELETE must not leave a desktop marker",
-    )
-
-    // The person closes the duplicate form on the phone before a retry. With
-    // the marker gone this is a normal phone cancel and settles the inbox.
-    second.state.events.push({
-      type: "form.cancelled",
-      data: { id: formID, sessionID: SESSION },
-    })
-
-    await until(() => fake.state.inboxCancels.length === 1, "the phone inbox cancel")
-    await until(() => storedForms(storage).length === 0, "the phone form removal")
-    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
-    assert.equal(presenceCancelMarker(storage, formID), undefined)
-  })
-})
-
-test("a heartbeat with no mobile client keeps the form for a later retry", async () => {
-  const stored = {
-    formID: "form_saved",
-    sessionID: SESSION,
-    inboxID: "item_1",
-    note: NOTE,
-    at: Date.now(),
-  }
-  await withRestartableMobilePlugin(
-    async ({ fake, start, storage, serviceFile }) => {
-      await fs.promises.rm(serviceFile)
-      const first = await start()
-      await first.state.rpc.presence({ sessionID: SESSION })
-
-      assert.equal(fake.state.formCancels.length, 0)
-      assert.equal(storedForms(storage).length, 1, "no client must not drop the form")
-      assert.equal(storedForms(storage)[0].formID, stored.formID)
-
-      await fs.promises.writeFile(
-        serviceFile,
-        JSON.stringify({ url: fake.url, password: PASSWORD }),
-        "utf8",
-      )
-      const second = await start()
-      await second.state.rpc.presence({ sessionID: SESSION })
-
-      await until(() => fake.state.formCancels.length === 1, "the later heartbeat cancel")
-      await until(() => storedForms(storage).length === 0, "the later form removal")
-      assert.equal(fake.state.formCancels[0].formID, stored.formID)
-      assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
-    },
-    { initialStorage: { "form:form_saved": stored } },
-  )
-})
-
-test("a 404 or 410 from the host still clears the stored form", async () => {
-  for (const status of [404, 410]) {
-    await withMobilePlugin(async ({ fake, state, storage }) => {
-      await state.hook({ sessionID: SESSION })
-      await until(() => storedForms(storage).length === 1, "the mobile form")
-      const formID = storedForms(storage)[0].formID
-      fake.state.formCancelStatus = status
-
-      await state.rpc.presence({ sessionID: SESSION })
-
-      await until(() => storedForms(storage).length === 0, `the ${status} form removal`)
-      assert.equal(typeof presenceCancelMarker(storage, formID)?.at, "number", "the marker stays for a late event")
-      assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
-    })
-  }
 })
 
 test("form.cancelled cancels the queued inbox note", async () => {
@@ -1028,124 +860,6 @@ test("a form that arrives after the inbox note settled is cancelled", async () =
     await until(() => fake.state.formCancels.length === 1, "the late form cancel")
     assert.equal(fake.state.formCancels[0].formID, "form_1")
     assert.equal(state.prompts.length, 0)
-  })
-})
-
-test("a late form is tracked and retried when the desktop cancel is rejected", async () => {
-  let releaseForm
-  const gate = new Promise((resolve) => {
-    releaseForm = resolve
-  })
-
-  await withMobilePlugin(async ({ fake, state, storage }) => {
-    fake.state.formGate = gate
-    await state.hook({ sessionID: SESSION })
-    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
-
-    await state.rpc.presence({ sessionID: SESSION })
-    fake.state.formCancelFailures = 1
-    releaseForm()
-
-    await until(() => storedForms(storage).length === 1, "the late form record")
-    await until(() => fake.state.formCancelFailures === 0, "the rejected late DELETE")
-    const formID = storedForms(storage)[0].formID
-    assert.equal(formID, "form_1")
-    assert.equal(fake.state.formCancels.length, 0, "the late DELETE was rejected")
-    assert.equal(
-      presenceCancelMarker(storage, formID),
-      undefined,
-      "the rejected late DELETE clears the marker",
-    )
-    assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
-
-    // The next heartbeat finds the tracked record, writes a fresh marker and
-    // finishes the cancellation.
-    await state.rpc.presence({ sessionID: SESSION })
-    await until(() => fake.state.formCancels.length === 1, "the retried late form cancel")
-    await until(() => storedForms(storage).length === 0, "the retried late form removal")
-    assert.equal(fake.state.formCancels[0].formID, formID)
-    assert.equal(typeof presenceCancelMarker(storage, formID)?.at, "number")
-    assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive the retry")
-  })
-})
-
-test("a buffered phone answer wins over late desktop presence", async () => {
-  let releaseForm
-  const gate = new Promise((resolve) => {
-    releaseForm = resolve
-  })
-
-  await withMobilePlugin(async ({ fake, state, storage }) => {
-    fake.state.formGate = gate
-    await state.hook({ sessionID: SESSION })
-    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
-
-    state.events.push({
-      type: "form.replied",
-      data: {
-        id: "form_1",
-        sessionID: SESSION,
-        answer: { action: "Check the release order before rerunning the gate." },
-      },
-    })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    await state.rpc.presence({ sessionID: SESSION })
-    releaseForm()
-
-    await until(() => state.prompts.length === 1, "the buffered ask prompt")
-    assert.match(state.prompts[0].text, /The build writes to the release directory/)
-    assert.match(state.prompts[0].text, /Check the release order before rerunning the gate\./)
-    await until(() => fake.state.inboxCancels.length === 1, "the buffered reply inbox cancel")
-    assert.equal(storedForms(storage).length, 0)
-    assert.equal(fake.state.formCancels.length, 0, "the answer must not be replaced by a desktop cancel")
-  })
-})
-
-test("a buffered phone cancel wins over late desktop presence", async () => {
-  let releaseForm
-  const gate = new Promise((resolve) => {
-    releaseForm = resolve
-  })
-
-  await withMobilePlugin(async ({ fake, state, storage }) => {
-    fake.state.formGate = gate
-    await state.hook({ sessionID: SESSION })
-    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
-
-    state.events.push({
-      type: "form.cancelled",
-      data: { id: "form_1", sessionID: SESSION },
-    })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    await state.rpc.presence({ sessionID: SESSION })
-    releaseForm()
-
-    await until(() => fake.state.inboxCancels.length === 1, "the buffered cancel inbox cancel")
-    assert.equal(storedForms(storage).length, 0)
-    assert.equal(fake.state.formCancels.length, 0)
-    assert.equal(state.prompts.length, 0)
-  })
-})
-
-test("an already-answered late form is settled before desktop cancellation", async () => {
-  let releaseForm
-  const gate = new Promise((resolve) => {
-    releaseForm = resolve
-  })
-
-  await withMobilePlugin(async ({ fake, state, storage }) => {
-    fake.state.formGate = gate
-    fake.state.formState = { status: "answered", answer: { action: "know" } }
-    await state.hook({ sessionID: SESSION })
-    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
-
-    await state.rpc.presence({ sessionID: SESSION })
-    releaseForm()
-
-    await until(() => state.saved?.known?.includes(NOTE.line) === true, "the answered form")
-    await until(() => fake.state.inboxCancels.length === 1, "the answered form inbox cancel")
-    assert.equal(storedForms(storage).length, 0)
-    assert.equal(fake.state.formCancels.length, 0)
   })
 })
 

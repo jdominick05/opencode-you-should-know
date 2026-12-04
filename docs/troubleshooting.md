@@ -60,26 +60,26 @@ uses a server form instead, but only when all of these are true:
 
 1. `mobileForms` is not `false` (the default is `true`).
 2. The phone has registered as a push device with this OpenCode service.
-3. The session is not mounted in the desktop GUI.
+3. The session has not had desktop presence in the last 90 seconds.
 
 Check **Settings → Notifications** (or the app’s push-device screen) and make
 sure notifications are enabled for the phone. The plugin checks the local
 `/api/experimental/push` endpoint before every note and caches the answer for
 about a minute. If there is no device, it intentionally sends no form and the
 host keeps the synthetic session-update card. The desktop GUI sends a presence
-heartbeat about every 30 seconds; presence in the last 90 seconds suppresses the
-duplicate form, so close the desktop session (or let the heartbeat lapse) before
+heartbeat about every 30 seconds; presence in the last 90 seconds suppresses a
+new form, so close the desktop session (or let the heartbeat lapse) before
 expecting a phone form for the same session.
 
 ## The mobile form did not go away
 
-The plugin cancels the form when the desktop GUI mounts the session, when the
-desktop card is dismissed, marked known or asked, when the inbox note is
-delivered, or when the form is closed on the phone. A desktop mount cancels only
-the duplicate form; the inbox note and desktop card stay. If a form is left
-behind, it is host UI state; closing it sends `form.cancelled`, which also
-cancels the queued inbox note. A free-text answer is sent to the agent with the
-note; an empty answer dismisses the note.
+The plugin cancels the form when the desktop card is dismissed, marked known or
+asked, when the inbox note is delivered, or when the form is closed on the
+phone. It does not cancel an existing form just because the desktop GUI mounts:
+presence suppresses new forms, and a form that already exists is left for you to
+close on the phone. Closing it sends `form.cancelled`, which also cancels the
+queued inbox note. A free-text answer is sent to the agent with the note; an
+empty answer dismisses the note.
 
 ## Mobile form actions seem slow
 
