@@ -1069,6 +1069,86 @@ test("a late form is tracked and retried when the desktop cancel is rejected", a
   })
 })
 
+test("a buffered phone answer wins over late desktop presence", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state, storage }) => {
+    fake.state.formGate = gate
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    state.events.push({
+      type: "form.replied",
+      data: {
+        id: "form_1",
+        sessionID: SESSION,
+        answer: { action: "Check the release order before rerunning the gate." },
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await state.rpc.presence({ sessionID: SESSION })
+    releaseForm()
+
+    await until(() => state.prompts.length === 1, "the buffered ask prompt")
+    assert.match(state.prompts[0].text, /The build writes to the release directory/)
+    assert.match(state.prompts[0].text, /Check the release order before rerunning the gate\./)
+    await until(() => fake.state.inboxCancels.length === 1, "the buffered reply inbox cancel")
+    assert.equal(storedForms(storage).length, 0)
+    assert.equal(fake.state.formCancels.length, 0, "the answer must not be replaced by a desktop cancel")
+  })
+})
+
+test("a buffered phone cancel wins over late desktop presence", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state, storage }) => {
+    fake.state.formGate = gate
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    state.events.push({
+      type: "form.cancelled",
+      data: { id: "form_1", sessionID: SESSION },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await state.rpc.presence({ sessionID: SESSION })
+    releaseForm()
+
+    await until(() => fake.state.inboxCancels.length === 1, "the buffered cancel inbox cancel")
+    assert.equal(storedForms(storage).length, 0)
+    assert.equal(fake.state.formCancels.length, 0)
+    assert.equal(state.prompts.length, 0)
+  })
+})
+
+test("an already-answered late form is settled before desktop cancellation", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state, storage }) => {
+    fake.state.formGate = gate
+    fake.state.formState = { status: "answered", answer: { action: "know" } }
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    await state.rpc.presence({ sessionID: SESSION })
+    releaseForm()
+
+    await until(() => state.saved?.known?.includes(NOTE.line) === true, "the answered form")
+    await until(() => fake.state.inboxCancels.length === 1, "the answered form inbox cancel")
+    assert.equal(storedForms(storage).length, 0)
+    assert.equal(fake.state.formCancels.length, 0)
+  })
+})
+
 test("a form answer received before creation returns is replayed", async () => {
   let releaseForm
   const gate = new Promise((resolve) => {

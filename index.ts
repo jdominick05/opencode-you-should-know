@@ -1062,12 +1062,46 @@ export default Plugin.define({
           return
         }
 
-        // The desktop may have mounted while the create request was in flight.
-        // Register the form first so a failed cancel is still retryable from
-        // the next heartbeat; otherwise the host form would be orphaned.
+        // Register before reading early events or the form state so an answer
+        // that arrived during the create call cannot be lost, even if the
+        // desktop mounted while the create request was in flight.
+        await trackMobileForm(formID, { sessionID, note, inboxID })
+
+        const early = takeEarlyFormEvent(formID, sessionID)
+        if (early) {
+          if (early.type === "form.replied") await handleFormReply(formID, sessionID, early.answer)
+          else if (early.type === "form.cancelled") await handleFormCancelled(formID, sessionID)
+          return
+        }
+
+        let formState: any
+        let stateKnown = false
+        try {
+          formState = await client.getForm(sessionID, formID)
+          stateKnown = true
+        } catch (error) {
+          log(`mobile form state check failed in ${sessionID}: ${safeError(error)}`)
+        }
+        if (!mobileByForm.has(formID)) return
+
+        if (formState?.status === "answered") {
+          await handleFormReply(formID, sessionID, formState.answer)
+          return
+        }
+        if (formState?.status === "cancelled") {
+          await handleFormCancelled(formID, sessionID)
+          return
+        }
+
+        // A phone answer or cancel wins over desktop suppression. Only a
+        // still-pending form is cancelled because the desktop mounted while it
+        // was being created. Keep the record until the DELETE succeeds so a
+        // later heartbeat can retry.
         if (await desktopPresent(sessionID)) {
-          const pending = { sessionID, note, inboxID }
-          await trackMobileForm(formID, pending)
+          if (!stateKnown) {
+            log(`late mobile form cancel deferred in ${sessionID}: state unavailable`)
+            return
+          }
           if (!(await rememberPresenceCancel(formID))) {
             log(`late mobile form cancel deferred in ${sessionID}: marker unavailable`)
             return
@@ -1083,34 +1117,6 @@ export default Plugin.define({
           mobileByInbox.delete(inboxKey(sessionID, inboxID))
           await forgetStoredForm(formID)
           log(`mobile form discarded in ${sessionID}: desktop present`)
-          return
-        }
-
-        // Register before reading early events or the form state so an answer
-        // that arrived during the create call cannot be lost.
-        await trackMobileForm(formID, { sessionID, note, inboxID })
-
-        const early = takeEarlyFormEvent(formID, sessionID)
-        if (early) {
-          if (early.type === "form.replied") await handleFormReply(formID, sessionID, early.answer)
-          else if (early.type === "form.cancelled") await handleFormCancelled(formID, sessionID)
-          return
-        }
-
-        let formState: any
-        try {
-          formState = await client.getForm(sessionID, formID)
-        } catch (error) {
-          log(`mobile form state check failed in ${sessionID}: ${safeError(error)}`)
-        }
-        if (!mobileByForm.has(formID)) return
-
-        if (formState?.status === "answered") {
-          await handleFormReply(formID, sessionID, formState.answer)
-          return
-        }
-        if (formState?.status === "cancelled") {
-          await handleFormCancelled(formID, sessionID)
           return
         }
 
