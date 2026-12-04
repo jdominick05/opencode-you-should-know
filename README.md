@@ -1,6 +1,6 @@
 # You should know, for OpenCode
 
-[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm&v=0.1.2)](https://www.npmjs.com/package/opencode-you-should-know)
+[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm&v=0.1.3)](https://www.npmjs.com/package/opencode-you-should-know)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![CI](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml/badge.svg)](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml)
 
@@ -41,7 +41,7 @@ The observer is most useful when it is scoped and capped:
       "options": {
         "projects": ["/absolute/path/to/your/repo"],
         "maxTranscriptChars": 20000,
-        "maxChecks": 10
+        "maxChecks": 20
       }
     }
   ]
@@ -120,13 +120,13 @@ the full cadence.
 The observer uses the **session's selected model**, so cost depends on the
 model you are already using. It makes one paid request per eligible check.
 
-With the recommended `maxTranscriptChars: 20000` and `maxChecks: 10`:
+With the recommended `maxTranscriptChars: 20000` and `maxChecks: 20`:
 
-| Model | Per check | 10-check session |
+| Model | Per check | 20-check session |
 |---|---:|---:|
-| DeepSeek V4.1 Flash (opencode-go) | ~$0.0012 | ~$0.012 |
-| MiniMax M4 (opencode-go) | ~$0.0061 | ~$0.061 |
-| Premium model (frontier pricing) | ~$0.016 | ~$0.16 |
+| DeepSeek V4.1 Flash (opencode-go) | ~$0.0012 | ~$0.023 |
+| MiniMax M4 (opencode-go) | ~$0.0061 | ~$0.123 |
+| Premium model (frontier pricing) | ~$0.016 | ~$0.32 |
 | A local model | $0 | $0 |
 
 A session with fewer than 8 assistant messages costs nothing. At the default

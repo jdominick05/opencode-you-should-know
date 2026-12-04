@@ -114,7 +114,7 @@ This is the cost/privacy balance the project uses:
       "options": {
         "projects": ["/absolute/path/to/your/repo"],
         "maxTranscriptChars": 20000,
-        "maxChecks": 10
+        "maxChecks": 20
       }
     }
   ]

@@ -2,15 +2,14 @@
 
 ## State
 
-- Package version: `0.1.2`.
-- `0.1.2` is live on npm and the OIDC trusted publisher for
-  `jdominick05/opencode-you-should-know` is active.
+- Package version: `0.1.3`.
+- `0.1.2` is live on npm. `0.1.3` is the release prepared in issue #4; after
+  merge, `publish.yml` publishes it and `latest` moves to `0.1.3`. The OIDC
+  trusted publisher for `jdominick05/opencode-you-should-know` is active.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
-- Issue #1 (native mobile fallback) is in review on
-  `feat/1-mobile-fallback`; PR #2 is
-  https://github.com/jdominick05/opencode-you-should-know/pull/2. Do not push
-  to `main`.
+- Issue #1 / PR #2 merged to `main` as `d184b81`. Issue #3 (early access) is
+  next on `docs/3-early-access`. Do not push to `main`.
 
 ## What landed
 
@@ -33,14 +32,14 @@
 
 ## Next step
 
-1. Review and merge issue #1 after CI and `node tools/pr-ready.mjs <n> --wait`.
+1. Merge the 0.1.3 release PR (issue #4), run `publish.yml` on `main`, then
+   verify `npm view opencode-you-should-know version` is `0.1.3` and provenance
+   is present.
 2. Issue #3, "Early access: label pre-1.0 and state the feature gaps"
    (https://github.com/jdominick05/opencode-you-should-know/issues/3), branch
-   `docs/3-early-access`. It depends on PR #2 because both touch `README.md` and
-   `HANDOFF.md`.
-3. For the next release: bump `package.json` and the lock, update the README
-   badge `&v=<version>`, update this handoff, run `node tools/docs-check.mjs`,
-   then publish through the OIDC workflow.
+   `docs/3-early-access`.
+3. Before 1.0.0: decide what to do with the old npm versions; keep the release
+   docs pass for every release.
 
 ## Decisions not to relitigate
 
