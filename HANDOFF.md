@@ -47,12 +47,13 @@
 - Proving demo: `node scripts/demo-afk.mjs` -> `RESULT afk ok`.
 - Verification: `npm test` (108 tests), every demo, docs check, privacy scan
   and `npm run build:gui`.
-- PR: pending.
+- PR: [#18](https://github.com/jdominick05/opencode-you-should-know/pull/18),
+  awaiting review.
 
 ## Next step
 
-1. Open the PR for issue #17, request review, and stop for the agent-review
-   marker or owner approval.
+1. Review PR [#18](https://github.com/jdominick05/opencode-you-should-know/pull/18)
+   for issue #17, then merge when the head-bound gate passes.
 
 ## Decisions not to relitigate
 
