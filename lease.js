@@ -44,31 +44,25 @@ function parseContender(text) {
     const value = JSON.parse(text)
     if (!value || typeof value !== "object" || Array.isArray(value)) return null
     const owner = typeof value.owner === "string" ? value.owner.trim() : ""
-    const createdAt =
-      typeof value.createdAt === "string"
-        ? value.createdAt.trim()
-        : typeof value.createdAt === "number" && Number.isFinite(value.createdAt)
-          ? String(value.createdAt)
-          : ""
     const expiresAt =
       typeof value.expiresAt === "number" && Number.isFinite(value.expiresAt) ? value.expiresAt : 0
-    if (!owner || !createdAt || !expiresAt) return null
-    try {
-      BigInt(createdAt)
-    } catch {
-      return null
-    }
-    return { owner, createdAt, expiresAt }
+    if (!owner || !expiresAt) return null
+    return { owner, expiresAt }
   } catch {
     return null
   }
 }
 
+function writeTimeOf(stat) {
+  if (typeof stat.mtimeNs === "bigint" && stat.mtimeNs > 0n) return stat.mtimeNs
+  const ms =
+    typeof stat.mtimeMs === "bigint" ? stat.mtimeMs : BigInt(Math.round(Number(stat.mtimeMs)))
+  return ms * 1_000_000n
+}
+
 function compareContenders(a, b) {
-  const aCreated = BigInt(a.createdAt)
-  const bCreated = BigInt(b.createdAt)
-  if (aCreated < bCreated) return -1
-  if (aCreated > bCreated) return 1
+  if (a.writeTime < b.writeTime) return -1
+  if (a.writeTime > b.writeTime) return 1
   if (a.owner < b.owner) return -1
   if (a.owner > b.owner) return 1
   return 0
@@ -96,24 +90,33 @@ async function readContenders(directory, now) {
       return { error: true }
     }
 
+    let stat
+    try {
+      stat = await fs.promises.stat(file, { bigint: true })
+    } catch (error) {
+      if (error?.code === "ENOENT") continue
+      return { error: true }
+    }
+
     const value = parseContender(text)
     if (value) {
-      if (value.expiresAt > now) live.push({ ...value, file })
-      else expired.push({ file, expiredAt: value.expiresAt })
+      if (value.expiresAt > now) {
+        // The actual filesystem write time decides the election. A contender
+        // that assigned a timestamp earlier and then stalled before writing
+        // still has a later mtime, so it cannot displace an acquired lease.
+        live.push({ ...value, file, writeTime: writeTimeOf(stat) })
+      } else {
+        expired.push({ file, expiredAt: value.expiresAt })
+      }
       continue
     }
 
     // A contender can be seen between create and write. Once the settle
     // window has passed, an unreadable file is a crashed writer, not a live
     // contender; ignore it and prune it after the grace period.
-    try {
-      const stat = await fs.promises.stat(file)
-      if (stat.mtimeMs + LEASE_SETTLE_MS > now) return { error: true }
-      expired.push({ file, expiredAt: stat.mtimeMs })
-    } catch (error) {
-      if (error?.code === "ENOENT") continue
-      return { error: true }
-    }
+    const mtimeMs = Number(stat.mtimeMs)
+    if (mtimeMs + LEASE_SETTLE_MS > now) return { error: true }
+    expired.push({ file, expiredAt: mtimeMs })
   }
 
   return { live, expired }
@@ -142,7 +145,7 @@ async function pruneExpired(entries, now) {
  * ignored, and only files past the prune grace are removed.
  *
  * @param {string} sessionID
- * @param {{ root?: string, directory?: string, owner?: string, createdAt?: string, ttlMs?: number }} [options]
+ * @param {{ root?: string, directory?: string, owner?: string, ttlMs?: number }} [options]
  */
 export async function acquireCheckLease(sessionID, options = {}) {
   const ttl =
@@ -150,19 +153,16 @@ export async function acquireCheckLease(sessionID, options = {}) {
   const directory = options.directory ?? leaseDirectory(sessionID, options)
   const owner =
     typeof options.owner === "string" && options.owner ? options.owner : crypto.randomUUID()
-  const createdAt =
-    typeof options.createdAt === "string" && options.createdAt
-      ? options.createdAt
-      : process.hrtime.bigint().toString()
   const expiresAt = Date.now() + ttl
   const file = path.join(directory, `${owner}.lease`)
 
   try {
     await fs.promises.mkdir(directory, { recursive: true })
-    await fs.promises.writeFile(file, JSON.stringify({ owner, createdAt, expiresAt }), {
-      flag: "wx",
-      mode: 0o600,
-    })
+    await fs.promises.writeFile(
+      file,
+      JSON.stringify({ owner, createdAt: Date.now(), expiresAt }),
+      { flag: "wx", mode: 0o600 },
+    )
   } catch {
     return null
   }
@@ -174,18 +174,25 @@ export async function acquireCheckLease(sessionID, options = {}) {
     return null
   }
 
+  let writeTime
   try {
-    // Let contenders that started together finish creating their files, then
-    // elect the smallest (createdAt, owner). A later contender has a later
-    // timestamp, so it cannot beat an established winner.
+    writeTime = writeTimeOf(await fs.promises.stat(file, { bigint: true }))
+  } catch {
+    return await lose()
+  }
+
+  try {
+    // Let contenders that started together finish writing their files, then
+    // elect the oldest filesystem write time. A contender that was delayed
+    // before its write has a later mtime and cannot displace an acquired lease.
     await delay(LEASE_SETTLE_MS)
     const first = await readContenders(directory, Date.now())
     if (first.error) return await lose()
     const firstWinner = winnerOf(first.live)
     if (!firstWinner || firstWinner.owner !== owner) return await lose()
 
-    // Confirm after a short window so a file that landed late but was created
-    // earlier cannot be missed by the first read.
+    // Confirm after a short window so a file that landed late cannot be
+    // missed by the first read.
     await delay(LEASE_CONFIRM_MS)
     const second = await readContenders(directory, Date.now())
     if (second.error) return await lose()
@@ -193,7 +200,7 @@ export async function acquireCheckLease(sessionID, options = {}) {
     if (!winner || winner.owner !== owner) return await lose()
 
     await pruneExpired(second.expired, Date.now())
-    return { directory, path: file, owner, createdAt, expiresAt, ttlMs: ttl }
+    return { directory, path: file, owner, writeTime, expiresAt, ttlMs: ttl }
   } catch {
     return await lose()
   }

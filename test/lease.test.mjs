@@ -10,7 +10,9 @@ import {
   LEASE_PRUNE_GRACE_MS,
   LEASE_TTL_MS,
   SIDE_CALL_TIMEOUT_MS,
+  SideCallTimeout,
   acquireCheckLease,
+  callWithTimeout,
   leaseDirectory,
   releaseCheckLease,
 } from "../lease.js"
@@ -107,4 +109,107 @@ test("release deletes only the owner's contender file", async () => {
   } finally {
     await fs.promises.rm(root, { recursive: true, force: true })
   }
+})
+
+test("a delayed writer cannot displace an acquired lease", async () => {
+  const root = await makeRoot()
+  const sessionID = "ses_lease_delayed"
+  const original = fs.promises.writeFile
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  let reached
+  const atGate = new Promise((resolve) => {
+    reached = resolve
+  })
+
+  try {
+    fs.promises.writeFile = async (file, data, options) => {
+      if (String(file).endsWith("paused.lease")) {
+        reached()
+        await gate
+        const value = JSON.parse(String(data))
+        value.createdAt = "1"
+        data = JSON.stringify(value)
+      }
+      return original.call(fs.promises, file, data, options)
+    }
+
+    const paused = acquireCheckLease(sessionID, { root, owner: "paused" })
+    await atGate
+    const held = await acquireCheckLease(sessionID, { root, owner: "holder" })
+    assert.ok(held, "the first completed contender must win")
+
+    release()
+    const late = await paused
+    assert.equal(late, null, "the delayed writer must lose despite its older createdAt")
+    assert.deepEqual(leaseFiles(leaseDirectory(sessionID, { root })), ["holder.lease"])
+    await releaseCheckLease(held)
+  } finally {
+    fs.promises.writeFile = original
+    release()
+    await fs.promises.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a contender that wrote first wins even when it reads second", async () => {
+  const root = await makeRoot()
+  const sessionID = "ses_lease_write_first"
+  const original = fs.promises.readdir
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  let firstRead
+  const reading = new Promise((resolve) => {
+    firstRead = resolve
+  })
+  let calls = 0
+
+  try {
+    fs.promises.readdir = async (...args) => {
+      calls += 1
+      if (calls === 1) {
+        firstRead()
+        await gate
+      }
+      return original.apply(fs.promises, args)
+    }
+
+    const first = acquireCheckLease(sessionID, { root, owner: "first" })
+    await reading
+    const second = await acquireCheckLease(sessionID, { root, owner: "second" })
+    assert.equal(second, null, "the later writer must lose")
+
+    release()
+    const winner = await first
+    assert.ok(winner, "the earlier writer must win")
+    assert.equal(winner.owner, "first")
+    assert.deepEqual(leaseFiles(leaseDirectory(sessionID, { root })), ["first.lease"])
+    await releaseCheckLease(winner)
+  } finally {
+    fs.promises.readdir = original
+    release()
+    await fs.promises.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("callWithTimeout aborts its signal when the deadline fires", async () => {
+  let signal
+  let aborted = false
+
+  await assert.rejects(
+    callWithTimeout((current) => {
+      signal = current
+      current.addEventListener("abort", () => {
+        aborted = true
+      })
+      return new Promise(() => {})
+    }, 20),
+    SideCallTimeout,
+  )
+
+  assert.equal(aborted, true)
+  assert.equal(signal.aborted, true)
 })
