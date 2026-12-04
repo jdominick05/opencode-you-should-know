@@ -8,9 +8,9 @@
   `jdominick05/opencode-you-should-know` is active.
 - Issue #1 / PR #2 merged to `main` as `d184b81`; the 0.1.3 release landed as
   `2a131f9`.
-- Issue #3, "Early access: label pre-1.0 and state the feature gaps", is this
-  PR on `docs/3-early-access`. The early-access wording lands in the next
-  release. Do not push to `main`.
+- Issue #3, "Early access: label pre-1.0 and state the feature gaps", is PR #6
+  on `docs/3-early-access`. The early-access wording lands in the next release.
+  Do not push to `main`.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
 
