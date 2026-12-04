@@ -3,10 +3,10 @@
 
 // Cross-instance per-session check lease. OpenCode can load a plugin more than
 // once in one project, and `ctx.storage` is get/set only, so a read-then-write
-// lease would let two instances both see it missing. `open(..., "wx")` is the
-// atomic create; the file carries an owner token and an expiry so a crashed
-// check can be reclaimed. Nothing session-specific is written: the path is a
-// hash of the session id.
+// lease would let two instances both see it missing. Each contender creates a
+// uniquely named file in a per-session directory and the smallest
+// `(createdAt, owner)` wins, so no contender ever deletes another's file. The
+// path is a hash of the session id; no session id is written to disk.
 
 import crypto from "node:crypto"
 import fs from "node:fs"
@@ -14,135 +14,243 @@ import os from "node:os"
 import path from "node:path"
 
 export const LEASE_TTL_MS = 120_000
+export const SIDE_CALL_TIMEOUT_MS = 90_000
+export const LEASE_SETTLE_MS = 50
+export const LEASE_CONFIRM_MS = 25
+export const LEASE_PRUNE_GRACE_MS = 10_000
 
 function leaseRoot() {
   return path.join(os.tmpdir(), "opencode-you-should-know-leases")
 }
 
 /**
- * Stable lock path for a session, keyed by a hash so the id is not on disk.
+ * Per-session contender directory, keyed by a hash so the id is not on disk.
  *
  * @param {string} sessionID
  * @param {{ root?: string }} [options]
  */
-export function leasePath(sessionID, options = {}) {
+export function leaseDirectory(sessionID, options = {}) {
   const root = options.root ?? leaseRoot()
   const digest = crypto.createHash("sha256").update(String(sessionID ?? ""), "utf8").digest("hex")
-  return path.join(root, `${digest.slice(0, 32)}.lease`)
+  return path.join(root, digest.slice(0, 32))
 }
 
-async function readLease(lockPath, ttl) {
-  let text
-  try {
-    text = await fs.promises.readFile(lockPath, "utf8")
-  } catch (error) {
-    if (error?.code === "ENOENT") return { missing: true }
-    return { unreadable: true }
-  }
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
+function parseContender(text) {
   try {
     const value = JSON.parse(text)
-    if (
-      value &&
-      typeof value === "object" &&
-      typeof value.expiresAt === "number" &&
-      Number.isFinite(value.expiresAt)
-    ) {
-      return { live: value.expiresAt > Date.now(), expiresAt: value.expiresAt }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null
+    const owner = typeof value.owner === "string" ? value.owner.trim() : ""
+    const createdAt =
+      typeof value.createdAt === "string"
+        ? value.createdAt.trim()
+        : typeof value.createdAt === "number" && Number.isFinite(value.createdAt)
+          ? String(value.createdAt)
+          : ""
+    const expiresAt =
+      typeof value.expiresAt === "number" && Number.isFinite(value.expiresAt) ? value.expiresAt : 0
+    if (!owner || !createdAt || !expiresAt) return null
+    try {
+      BigInt(createdAt)
+    } catch {
+      return null
     }
-  } catch {}
+    return { owner, createdAt, expiresAt }
+  } catch {
+    return null
+  }
+}
 
-  // Another writer can be observed between its create and its write. A fresh
-  // file still blocks; an old unparseable file is treated as stale.
+function compareContenders(a, b) {
+  const aCreated = BigInt(a.createdAt)
+  const bCreated = BigInt(b.createdAt)
+  if (aCreated < bCreated) return -1
+  if (aCreated > bCreated) return 1
+  if (a.owner < b.owner) return -1
+  if (a.owner > b.owner) return 1
+  return 0
+}
+
+async function readContenders(directory, now) {
+  let names
   try {
-    const stat = await fs.promises.stat(lockPath)
-    return { live: stat.mtimeMs + ttl > Date.now() }
+    names = await fs.promises.readdir(directory)
   } catch (error) {
-    if (error?.code === "ENOENT") return { missing: true }
-    return { unreadable: true }
+    if (error?.code === "ENOENT") return { live: [], expired: [] }
+    return { error: true }
+  }
+
+  const live = []
+  const expired = []
+  for (const name of names) {
+    if (!name.endsWith(".lease")) continue
+    const file = path.join(directory, name)
+    let text
+    try {
+      text = await fs.promises.readFile(file, "utf8")
+    } catch (error) {
+      if (error?.code === "ENOENT") continue
+      return { error: true }
+    }
+
+    const value = parseContender(text)
+    if (value) {
+      if (value.expiresAt > now) live.push({ ...value, file })
+      else expired.push({ file, expiredAt: value.expiresAt })
+      continue
+    }
+
+    // A contender can be seen between create and write. Once the settle
+    // window has passed, an unreadable file is a crashed writer, not a live
+    // contender; ignore it and prune it after the grace period.
+    try {
+      const stat = await fs.promises.stat(file)
+      if (stat.mtimeMs + LEASE_SETTLE_MS > now) return { error: true }
+      expired.push({ file, expiredAt: stat.mtimeMs })
+    } catch (error) {
+      if (error?.code === "ENOENT") continue
+      return { error: true }
+    }
+  }
+
+  return { live, expired }
+}
+
+function winnerOf(contenders) {
+  let winner = null
+  for (const contender of contenders) {
+    if (!winner || compareContenders(contender, winner) < 0) winner = contender
+  }
+  return winner
+}
+
+async function pruneExpired(entries, now) {
+  for (const entry of entries) {
+    if (entry.expiredAt > now - LEASE_PRUNE_GRACE_MS) continue
+    try {
+      await fs.promises.unlink(entry.file)
+    } catch {}
   }
 }
 
 /**
- * Try to take the per-session lease. Returns null when another live lease
- * holds it or the lock cannot be read or written. An expired lease is removed
- * once and the create is retried once.
+ * Try to take the per-session lease. Returns null when another live contender
+ * wins or the directory cannot be read or written. Expired contenders are
+ * ignored, and only files past the prune grace are removed.
  *
  * @param {string} sessionID
- * @param {{ root?: string, path?: string, owner?: string, ttlMs?: number }} [options]
+ * @param {{ root?: string, directory?: string, owner?: string, createdAt?: string, ttlMs?: number }} [options]
  */
 export async function acquireCheckLease(sessionID, options = {}) {
   const ttl =
     Number.isFinite(options.ttlMs) && options.ttlMs > 0 ? Number(options.ttlMs) : LEASE_TTL_MS
-  const lockPath = options.path ?? leasePath(sessionID, options)
+  const directory = options.directory ?? leaseDirectory(sessionID, options)
   const owner =
     typeof options.owner === "string" && options.owner ? options.owner : crypto.randomUUID()
+  const createdAt =
+    typeof options.createdAt === "string" && options.createdAt
+      ? options.createdAt
+      : process.hrtime.bigint().toString()
+  const expiresAt = Date.now() + ttl
+  const file = path.join(directory, `${owner}.lease`)
 
   try {
-    await fs.promises.mkdir(path.dirname(lockPath), { recursive: true })
+    await fs.promises.mkdir(directory, { recursive: true })
+    await fs.promises.writeFile(file, JSON.stringify({ owner, createdAt, expiresAt }), {
+      flag: "wx",
+      mode: 0o600,
+    })
   } catch {
     return null
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const expiresAt = Date.now() + ttl
-    let handle = null
+  const lose = async () => {
     try {
-      handle = await fs.promises.open(lockPath, "wx", 0o600)
-    } catch (error) {
-      if (error?.code !== "EEXIST") return null
-    }
-
-    if (handle) {
-      try {
-        await handle.writeFile(JSON.stringify({ owner, expiresAt }), "utf8")
-        return { path: lockPath, owner, expiresAt, ttlMs: ttl }
-      } catch {
-        try {
-          await fs.promises.unlink(lockPath)
-        } catch {}
-        return null
-      } finally {
-        try {
-          await handle.close()
-        } catch {}
-      }
-    }
-
-    const current = await readLease(lockPath, ttl)
-    if (current.missing) continue
-    if (current.unreadable || current.live) return null
-
-    // The previous owner never released (crash or a hung check). Remove the
-    // stale file and retry the atomic create once.
-    try {
-      await fs.promises.unlink(lockPath)
-    } catch (error) {
-      if (error?.code !== "ENOENT") return null
-    }
+      await fs.promises.unlink(file)
+    } catch {}
+    return null
   }
 
-  return null
+  try {
+    // Let contenders that started together finish creating their files, then
+    // elect the smallest (createdAt, owner). A later contender has a later
+    // timestamp, so it cannot beat an established winner.
+    await delay(LEASE_SETTLE_MS)
+    const first = await readContenders(directory, Date.now())
+    if (first.error) return await lose()
+    const firstWinner = winnerOf(first.live)
+    if (!firstWinner || firstWinner.owner !== owner) return await lose()
+
+    // Confirm after a short window so a file that landed late but was created
+    // earlier cannot be missed by the first read.
+    await delay(LEASE_CONFIRM_MS)
+    const second = await readContenders(directory, Date.now())
+    if (second.error) return await lose()
+    const winner = winnerOf(second.live)
+    if (!winner || winner.owner !== owner) return await lose()
+
+    await pruneExpired(second.expired, Date.now())
+    return { directory, path: file, owner, createdAt, expiresAt, ttlMs: ttl }
+  } catch {
+    return await lose()
+  }
 }
 
 /**
- * Release a lease only when the file still names this owner, so a reclaimed
- * lease is never deleted by its old instance.
+ * Release a lease by deleting only this owner's contender file.
  *
  * @param {{ path?: string, owner?: string } | null | undefined} lease
  */
 export async function releaseCheckLease(lease) {
-  const lockPath = typeof lease?.path === "string" ? lease.path : ""
+  const file = typeof lease?.path === "string" ? lease.path : ""
   const owner = typeof lease?.owner === "string" ? lease.owner : ""
-  if (!lockPath || !owner) return false
+  if (!file || !owner) return false
 
   try {
-    const text = await fs.promises.readFile(lockPath, "utf8")
-    const value = JSON.parse(text)
+    const text = await fs.promises.readFile(file, "utf8")
+    const value = parseContender(text)
     if (value?.owner !== owner) return false
-    await fs.promises.unlink(lockPath)
+    await fs.promises.unlink(file)
     return true
   } catch {
     return false
+  }
+}
+
+export class SideCallTimeout extends Error {
+  constructor() {
+    super("side call timed out")
+    this.name = "SideCallTimeout"
+  }
+}
+
+/**
+ * Bound a side-model call. When the API accepts a signal it is aborted; either
+ * way a late result is ignored because the race has already settled.
+ *
+ * @template T
+ * @param {(signal: AbortSignal) => Promise<T> | T} start
+ * @param {number} [timeoutMs]
+ * @returns {Promise<T>}
+ */
+export async function callWithTimeout(start, timeoutMs = SIDE_CALL_TIMEOUT_MS) {
+  const timeout =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Number(timeoutMs) : SIDE_CALL_TIMEOUT_MS
+  const controller = new AbortController()
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new SideCallTimeout())
+    }, timeout)
+  })
+
+  try {
+    return await Promise.race([Promise.resolve().then(() => start(controller.signal)), deadline])
+  } finally {
+    clearTimeout(timer)
   }
 }

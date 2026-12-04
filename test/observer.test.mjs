@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import plugin from "../index.ts"
-import { acquireCheckLease, leasePath, releaseCheckLease } from "../lease.js"
+import { acquireCheckLease, leaseDirectory, releaseCheckLease } from "../lease.js"
 
 // Keep the inbox pre-check away from a real local OpenCode service while the
 // suite runs. The plugin still exercises the "service unavailable" path.
@@ -226,14 +226,45 @@ async function until(predicate, label, attempts = 200) {
 }
 
 async function writeLease(sessionID, expiresAt, owner = "stale-owner") {
-  const file = leasePath(sessionID)
-  await fs.promises.mkdir(path.dirname(file), { recursive: true })
-  await fs.promises.writeFile(file, JSON.stringify({ owner, expiresAt }), "utf8")
+  const directory = leaseDirectory(sessionID)
+  await fs.promises.mkdir(directory, { recursive: true })
+  const file = path.join(directory, `${owner}.lease`)
+  await fs.promises.writeFile(
+    file,
+    JSON.stringify({
+      owner,
+      createdAt: process.hrtime.bigint().toString(),
+      expiresAt,
+    }),
+    "utf8",
+  )
   return file
 }
 
+function leaseFiles(sessionID) {
+  try {
+    return fs
+      .readdirSync(leaseDirectory(sessionID))
+      .filter((name) => name.endsWith(".lease"))
+  } catch {
+    return []
+  }
+}
+
+function hasLiveLease(sessionID) {
+  const directory = leaseDirectory(sessionID)
+  const now = Date.now()
+  for (const name of leaseFiles(sessionID)) {
+    try {
+      const value = JSON.parse(fs.readFileSync(path.join(directory, name), "utf8"))
+      if (value?.expiresAt > now) return true
+    } catch {}
+  }
+  return false
+}
+
 async function removeLease(sessionID) {
-  await fs.promises.rm(leasePath(sessionID), { force: true })
+  await fs.promises.rm(leaseDirectory(sessionID), { recursive: true, force: true })
 }
 
 test("an idle check runs in the background and status reports it", async () => {
@@ -494,7 +525,7 @@ test("a live lease makes a second instance skip the check", async () => {
       "the skipped check",
     )
     assert.equal(calls, 0, "a live lease must stop the side call")
-    assert.equal(fs.existsSync(leasePath(sessionID)), true, "the other lease must survive")
+    assert.equal(hasLiveLease(sessionID), true, "the other lease must survive")
   } finally {
     await teardown()
     await releaseCheckLease(live)
@@ -517,7 +548,7 @@ test("an expired lease is reclaimed and released", async () => {
   try {
     await state.hook({ sessionID })
     await until(() => calls === 1, "the reclaimed check")
-    await until(() => !fs.existsSync(leasePath(sessionID)), "the released reclaimed lease")
+    await until(() => leaseFiles(sessionID).length === 0, "the released reclaimed lease")
     assert.equal(calls, 1)
   } finally {
     await teardown()
@@ -543,7 +574,7 @@ test("the lease is released when the side model fails", async () => {
       "the failed check",
     )
     assert.equal(calls, 1)
-    assert.equal(fs.existsSync(leasePath(sessionID)), false, "a failure must release the lease")
+    assert.equal(hasLiveLease(sessionID), false, "a failure must release the lease")
     const again = await acquireCheckLease(sessionID)
     assert.ok(again, "the next check must be able to take the lease")
     await releaseCheckLease(again)
@@ -577,7 +608,7 @@ test("the lease is released after an early cap return", async () => {
       "the capped check",
     )
     assert.equal(calls, 1)
-    assert.equal(fs.existsSync(leasePath(sessionID)), false, "a cap return must release the lease")
+    assert.equal(hasLiveLease(sessionID), false, "a cap return must release the lease")
   } finally {
     await teardown()
     await removeLease(sessionID)
@@ -603,7 +634,7 @@ test("the lease is released after an early cadence return", async () => {
     )
     assert.equal(calls, 0)
     assert.equal(
-      fs.existsSync(leasePath(sessionID)),
+      hasLiveLease(sessionID),
       false,
       "a cadence return must release the lease",
     )

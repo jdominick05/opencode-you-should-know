@@ -27,7 +27,14 @@ import {
   listInbox,
   safeError,
 } from "./mobile.js"
-import { acquireCheckLease, releaseCheckLease } from "./lease.js"
+import {
+  LEASE_TTL_MS,
+  SIDE_CALL_TIMEOUT_MS,
+  SideCallTimeout,
+  acquireCheckLease,
+  callWithTimeout,
+  releaseCheckLease,
+} from "./lease.js"
 
 /**
  * A side observer for OpenCode. It watches a session, and every few assistant
@@ -83,6 +90,7 @@ type Options = {
   minMessages: number
   maxChecks: number
   maxTranscriptChars: number
+  sideCallTimeoutMs: number
   projects: string[]
   exclude: string[]
 }
@@ -94,6 +102,7 @@ const DEFAULT_OPTIONS: Options = {
   minMessages: 8,
   maxChecks: 20,
   maxTranscriptChars: 60_000,
+  sideCallTimeoutMs: SIDE_CALL_TIMEOUT_MS,
   projects: [],
   exclude: [],
 }
@@ -170,6 +179,12 @@ function readOptions(raw: any): Options {
     minMessages: boundedInt(raw?.minMessages, DEFAULT_OPTIONS.minMessages, 2, 100),
     maxChecks: boundedInt(raw?.maxChecks, DEFAULT_OPTIONS.maxChecks, 1, 200),
     maxTranscriptChars: boundedInt(raw?.maxTranscriptChars, DEFAULT_OPTIONS.maxTranscriptChars, 8_000, 200_000),
+    sideCallTimeoutMs: boundedInt(
+      raw?.sideCallTimeoutMs,
+      DEFAULT_OPTIONS.sideCallTimeoutMs,
+      10,
+      LEASE_TTL_MS - 1_000,
+    ),
     projects: stringList(raw?.projects),
     exclude: stringList(raw?.exclude),
   }
@@ -938,12 +953,20 @@ export default Plugin.define({
       ].join("\n")
 
       let result: any
-      if (ctx.experimental?.generate?.text) {
-        result = await ctx.experimental.generate.text({ model, prompt })
-      } else if (ctx.generate?.text) {
-        result = await ctx.generate.text({ model, prompt })
-      } else {
+      const start = (signal: AbortSignal) => {
+        const input = { model, prompt, signal }
+        if (ctx.experimental?.generate?.text) return ctx.experimental.generate.text(input)
+        if (ctx.generate?.text) return ctx.generate.text(input)
         throw new Error("no text generation API is available")
+      }
+      try {
+        result = await callWithTimeout(start, options.sideCallTimeoutMs)
+      } catch (error) {
+        if (error instanceof SideCallTimeout) {
+          log(`side call timed out in ${sessionID} after ${options.sideCallTimeoutMs}ms`)
+          return null
+        }
+        throw error
       }
 
       const text = typeof result === "string" ? result : result?.text
