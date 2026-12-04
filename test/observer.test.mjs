@@ -134,6 +134,7 @@ function makeContext({
   options = {},
   initialMessages = messages,
   storage = memoryStorage(),
+  prompt,
 } = {}) {
   const state = {
     hook: undefined,
@@ -144,6 +145,7 @@ function makeContext({
     tools: {},
     modelDefaultCalls: 0,
     syntheticCalls: 0,
+    prompts: [],
   }
   let currentMessages = initialMessages
   const ctx = {
@@ -179,6 +181,11 @@ function makeContext({
       async synthetic() {
         state.syntheticCalls += 1
         return { id: "item-1" }
+      },
+      async prompt(input) {
+        if (typeof prompt === "function") return prompt(input)
+        state.prompts.push(clone(input))
+        return { id: `message_${state.prompts.length}` }
       },
     },
     model: {
@@ -760,6 +767,117 @@ test("the lease is released after an early cadence return", async () => {
       hasLiveLease(sessionID),
       false,
       "a cadence return must release the lease",
+    )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("AFK on sends one main-agent prompt and no synthetic note", async () => {
+  const sessionID = "ses_afk_on"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the AFK check to finish",
+    )
+
+    assert.equal(state.prompts.length, 1, "AFK must send exactly one prompt")
+    assert.equal(state.prompts[0].sessionID, sessionID)
+    const text = state.prompts[0].text
+    assert.match(text, /Heads up/)
+    assert.ok(text.includes(NOTE_LINE), "the note line must be in the prompt")
+    assert.match(text, /old key stops working/)
+    assert.match(text, /you_should_know_mark_known/)
+    assert.equal(state.syntheticCalls, 0, "AFK must not post a synthetic inbox note")
+    await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the persisted seen line")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("AFK off keeps the synthetic note path unchanged", async () => {
+  const sessionID = "ses_afk_off"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: false },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.syntheticCalls === 1, "the synthetic note")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the standard check to finish",
+    )
+    assert.equal(state.prompts.length, 0, "AFK off must not prompt the main agent")
+    assert.equal(state.syntheticCalls, 1)
+    await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the persisted seen line")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a failed AFK prompt falls back to the synthetic note", async () => {
+  const sessionID = "ses_afk_fallback"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+    prompt: async () => {
+      throw new Error("prompt unavailable")
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.syntheticCalls === 1, "the synthetic fallback")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the fallback check to finish",
+    )
+    assert.equal(state.prompts.length, 0)
+    assert.equal(state.syntheticCalls, 1, "a failed prompt must not lose the note")
+    await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the persisted seen line")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("mark_known after an AFK prompt moves the line from seen to known", async () => {
+  const sessionID = "ses_afk_known"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the seen line")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the AFK check to finish",
+    )
+
+    const tool = state.tools.you_should_know_mark_known
+    assert.ok(tool, "the main agent must have the mark-known tool")
+    await tool.execute({ line: NOTE_LINE }, { sessionID })
+
+    await until(() => storedLines(storage, "known").includes(NOTE_LINE), "the known line")
+    assert.equal(
+      storedLines(storage, "seen").some((line) => line === NOTE_LINE),
+      false,
+      "mark_known must remove the line from seen",
     )
   } finally {
     await teardown()

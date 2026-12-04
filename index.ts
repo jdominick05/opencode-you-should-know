@@ -20,6 +20,7 @@ import {
   syntheticText,
 } from "./lib.js"
 import {
+  afkPrompt,
   answerAction,
   askPrompt,
   discoverService,
@@ -55,9 +56,10 @@ import {
 /**
  * A side observer for OpenCode. It watches a session, and every few assistant
  * messages asks a separate stateless model call for at most one thing the
- * person is likely to miss. The note is posted as a synthetic message with
- * `resume: false`, so it waits for the next real prompt instead of waking the
- * main agent.
+ * person is likely to miss. By default the note is posted as a synthetic
+ * message with `resume: false`, so it waits for the next real prompt instead of
+ * waking the main agent. With `afk` on, the note is instead handed to the main
+ * agent as a prompt to triage.
  */
 
 type Note = {
@@ -107,6 +109,7 @@ const SETTINGS_WRITE_RETRY_MS = 25
 type Options = {
   enabled: boolean
   mobileForms: boolean
+  afk: boolean
   observerModel?: { providerID: string; id: string; variant?: string }
   every: number
   minMessages: number
@@ -120,6 +123,7 @@ type Options = {
 const DEFAULT_OPTIONS: Options = {
   enabled: true,
   mobileForms: true,
+  afk: false,
   every: 6,
   minMessages: 8,
   maxChecks: 20,
@@ -205,6 +209,7 @@ function readOptions(raw: any): Options {
   return {
     enabled: raw?.enabled !== false,
     mobileForms: raw?.mobileForms !== false,
+    afk: raw?.afk === true,
     ...(observerModel ? { observerModel } : {}),
     every: boundedInt(raw?.every, DEFAULT_OPTIONS.every, SETTING_LIMITS.every.min, SETTING_LIMITS.every.max),
     minMessages: boundedInt(
@@ -752,6 +757,7 @@ export default Plugin.define({
               ? {
                   enabled: null,
                   mobileForms: null,
+                  afk: null,
                   observerModel: null,
                   every: null,
                   minMessages: null,
@@ -1289,6 +1295,23 @@ export default Plugin.define({
           return null
         }
 
+        // AFK mode hands the note to the main agent instead of waiting for the
+        // person. It uses the session's own model, context and tools; the
+        // observer model still applies only to the side call above.
+        if (options.afk) {
+          try {
+            await ctx.session.prompt({ sessionID, text: afkPrompt(note) })
+            state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
+            await persistGlobal()
+            log(`check ${record.checks} in ${sessionID}: AFK delivery (${note.tag})`)
+            return note
+          } catch (error) {
+            // The prompt is the delivery. If it cannot be sent, fall through to
+            // the synthetic note and mobile form so the note is not lost.
+            log(`AFK delivery failed in ${sessionID}: ${safeError(error)}; using the inbox note`)
+          }
+        }
+
         const item = await ctx.session.synthetic({
           sessionID,
           text: syntheticText(note),
@@ -1517,7 +1540,7 @@ export default Plugin.define({
     }
 
     log(
-      `loaded (every=${options.every}, minMessages=${options.minMessages}, maxChecks=${options.maxChecks}, projects=${options.projects.length}, exclude=${options.exclude.length}, enabled=${state.enabled})`,
+      `loaded (every=${options.every}, minMessages=${options.minMessages}, maxChecks=${options.maxChecks}, projects=${options.projects.length}, exclude=${options.exclude.length}, enabled=${state.enabled}, afk=${options.afk})`,
     )
 
     return async () => {

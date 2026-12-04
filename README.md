@@ -146,6 +146,7 @@ result, dedupes it against `seen`/`known`, and posts it with
 |---|---:|---|
 | `enabled` | `true` | Turn the observer off without removing the plugin. |
 | `mobileForms` | `true` | Send a server form to the native mobile app when a push device is registered. |
+| `afk` | `false` | Hand each new note to the main agent to triage with its own tools instead of leaving a card to answer. |
 | `observerModel` | unset | `"provider/model"` or `{ "providerID", "id", "variant" }` for the side call. Unset uses the session model. |
 | `projects` | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
 | `exclude` | `[]` | Absolute prefixes to skip even when allowed. |
@@ -166,6 +167,7 @@ result, dedupes it against `seen`/`known`, and posts it with
 /ysk help                         the accepted forms
 /ysk enabled on|off
 /ysk mobileForms on|off
+/ysk afk on|off
 /ysk observerModel <provider/model>
 /ysk every <2-100>
 /ysk minMessages <2-100>
@@ -185,6 +187,11 @@ machine path.
 
 See [configuration](docs/configuration.md) for scope semantics, examples and
 the full cadence.
+
+With `afk` on, each new note starts one main-agent turn on the session's model.
+That turn uses the agent's own context and tools, can change files or run
+commands, and costs more than the side call. Turn it off with `/ysk afk off`
+when you are back.
 
 ## Cost
 
@@ -264,7 +271,8 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
 | Mobile shows a session update card, not a question | No push device is registered, or `mobileForms` is `false`. The desktop pill/card is a GUI part; mobile uses server forms when push is available. |
-| Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, set `observerModel` to a cheaper model, or switch the session to a cheaper model. |
+| The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
+| Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. |
 
 More in [troubleshooting](docs/troubleshooting.md).
@@ -277,6 +285,7 @@ node scripts/demo.mjs
 node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
 node scripts/demo-settings.mjs
+node scripts/demo-afk.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

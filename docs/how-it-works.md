@@ -10,6 +10,7 @@
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
+| AFK demo | `scripts/demo-afk.mjs` | `/ysk afk on` → prompt → mark known → reset |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -36,10 +37,16 @@ single GUI file. Rebuild it with `npm run build:gui`.
 6. It dedupes the note against `seen` and `known` (case, whitespace and trailing
    punctuation are ignored).
 7. It posts the note as a synthetic message with `resume: false` and stores its
-   structured metadata on the item.
+   structured metadata on the item. With `afk` on, this step is replaced: the
+   plugin sends one prompt to the session with the note and triage
+   instructions, records the line in `seen`, and returns. The main agent uses
+   its own model, context and tools; no synthetic item, mobile form or waiting
+   marker is created. If that prompt fails, the check falls through to the
+   synthetic-note path so the note is not lost.
 8. If `mobileForms` is on, it discovers the local service, checks for a
    registered push device (cached for about 60 seconds), and creates one
-   `question` form in the same session. No device means no form.
+   `question` form in the same session. No device means no form. AFK-delivered
+   notes skip this step.
 9. A form reply is mapped without trusting the text: `ask` cancels the inbox
    note and prompts the agent, `know` records the line in `known`, and every
    other answer is a dismiss. `form.cancelled` and inbox delivery/cancellation
@@ -54,13 +61,17 @@ cannot reintroduce the stall.
 
 ## Why `resume: false`
 
-A normal synthetic message wakes the session and can start a model turn. The
-observer must not interrupt the agent. `resume: false` leaves the note in the
-session inbox until the next real prompt, a dismissal, or a “knew this” action.
+A normal synthetic message wakes the session and can start a model turn. In the
+default mode the observer must not interrupt the agent. `resume: false` leaves
+the note in the session inbox until the next real prompt, a dismissal, or a
+“knew this” action.
 
 The desktop GUI reads the pending inbox item and shows a composer pill. The
 note is not a fake user message and does not change the agent loop until the
 person sends their next prompt.
+
+With `afk` on, this is intentionally different: the note is a real prompt, so it
+starts one main-agent turn. That turn is the delivery and the triage.
 
 ## The checking pill
 
@@ -135,6 +146,9 @@ password from every log and error.
 ## Limits
 
 - The side call has no tools and does not edit files or run commands.
+- AFK mode is the exception: it adds one main-agent turn per note, and that turn
+  has the session's tools and can change files or run commands while the person
+  is away.
 - It is a single stateless request, not a forked session with prompt caching.
 - It uses the session's current model unless `observerModel` selects a separate
   model for the side call.

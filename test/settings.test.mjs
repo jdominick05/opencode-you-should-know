@@ -189,6 +189,7 @@ function makeContext({
   generate,
   messages = assistantMessages(8),
   synthetic,
+  prompt,
   appChannel = "settings-test",
 } = {}) {
   const state = {
@@ -196,6 +197,7 @@ function makeContext({
     rpc: undefined,
     cards: [],
     generateCalls: 0,
+    prompts: [],
     tools: {},
   }
   let currentMessages = messages
@@ -239,7 +241,9 @@ function makeContext({
         if (typeof synthetic === "function") return synthetic(input)
         return { id: `item_${state.cards.length}` }
       },
-      async prompt() {
+      async prompt(input) {
+        if (typeof prompt === "function") return prompt(input)
+        state.prompts.push(clone(input))
         return { id: "message_1" }
       },
     },
@@ -342,6 +346,8 @@ test("command parsing handles status, help, sets, lists and resets", () => {
     key: "mobileForms",
     value: false,
   })
+  assert.deepEqual(parseCommand("afk on"), { kind: "set", key: "afk", value: true })
+  assert.deepEqual(parseCommand("afk off"), { kind: "set", key: "afk", value: false })
   assert.deepEqual(parseCommand("observerModel demo/observer"), {
     kind: "set",
     key: "observerModel",
@@ -399,6 +405,11 @@ test("command parsing handles status, help, sets, lists and resets", () => {
     all: false,
     key: "observerModel",
   })
+  assert.deepEqual(parseCommand("reset afk"), {
+    kind: "reset",
+    all: false,
+    key: "afk",
+  })
 })
 
 test("invalid values are refused with the accepted range and no action", () => {
@@ -412,6 +423,7 @@ test("invalid values are refused with the accepted range and no action", () => {
     ["every 1", "2 to 100"],
     ["minMessages 101", "2 to 100"],
     ["mobileForms maybe", "on or off"],
+    ["afk maybe", "on or off"],
     ["enabled 1", "on or off"],
     ["observerModel", "provider/model"],
     ["observerModel demo", "provider/model"],
@@ -440,6 +452,7 @@ test("status and help never print a path and mark overrides", () => {
   const options = {
     enabled: true,
     mobileForms: true,
+    afk: true,
     observerModel: { providerID: "demo", id: "observer", variant: "fast" },
     every: 6,
     minMessages: 8,
@@ -451,6 +464,7 @@ test("status and help never print a path and mark overrides", () => {
   const overrides = {
     maxChecks: 10,
     mobileForms: true,
+    afk: true,
     observerModel: { providerID: "demo", id: "observer", variant: "fast" },
     projects: ["/work/other"],
   }
@@ -461,10 +475,11 @@ test("status and help never print a path and mark overrides", () => {
   assert.match(status, /cadence: first at 8, then every 6/)
   assert.match(status, /transcript: 60000 characters/)
   assert.match(status, /mobile forms: on \(override\)/)
+  assert.match(status, /afk: on \(override\)/)
   assert.match(status, /observer model: demo\/observer#fast \(override\)/)
   assert.match(status, /projects allowlist: 1 entry \(override\)/)
   assert.match(status, /exclude: 1 entry/)
-  assert.match(status, /overrides: mobile forms, observer model, maxChecks, projects allowlist/)
+  assert.match(status, /overrides: mobile forms, afk, observer model, maxChecks, projects allowlist/)
   assert.equal(status.includes("/work/"), false, "status must not print machine paths")
 
   const same = formatStatus({
@@ -478,6 +493,7 @@ test("status and help never print a path and mark overrides", () => {
   for (const form of [
     "/ysk enabled on|off",
     "/ysk mobileForms on|off",
+    "/ysk afk on|off",
     "/ysk observerModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
@@ -813,6 +829,37 @@ test("settings persist across a plugin reload", async () => {
   }
 })
 
+test("afk sets, shows, resets and survives a plugin reload", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    const set = await runCommand(first, "afk on")
+    assert.equal(set.text, "afk on (override).")
+    const status = await runCommand(first, "")
+    assert.match(status.text, /afk: on \(override\)/)
+    assert.equal(storageOverrides(storage).afk, true)
+  } finally {
+    await teardownFirst()
+  }
+
+  const second = makeContext({ storage, options })
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const status = await runCommand(second, "")
+    assert.match(status.text, /afk: on \(override\)/)
+    const reset = await runCommand(second, "reset afk")
+    assert.equal(reset.text, "afk reset to config: off.")
+    const cleared = await runCommand(second, "")
+    assert.match(cleared.text, /afk: off/)
+    assert.doesNotMatch(cleared.text, /afk: off \(override\)/)
+    assert.equal(storageOverrides(storage).afk, undefined)
+  } finally {
+    await teardownSecond()
+  }
+})
+
 test("two instances see a newer write and a stale instance does not clobber it", async () => {
   const storage = memoryStorage()
   const options = { every: 2, minMessages: 2, maxChecks: 20 }
@@ -988,19 +1035,22 @@ test("reset falls back to config and reset all clears every override", async () 
     await runCommand(context, "maxChecks 7")
     await runCommand(context, "projects add /work/other")
     await runCommand(context, "observerModel demo/observer")
-    assert.equal(settingsWrites(context.storage), 3)
+    await runCommand(context, "afk on")
+    assert.equal(settingsWrites(context.storage), 4)
 
     const reset = await runCommand(context, "reset maxChecks")
     assert.match(reset.text, /maxChecks reset to config: 20/)
     const status = await runCommand(context, "")
     assert.match(status.text, /checks: 0 \/ 20/)
     assert.match(status.text, /observer model: demo\/observer \(override\)/)
-    assert.match(status.text, /overrides: observer model, projects allowlist/)
+    assert.match(status.text, /afk: on \(override\)/)
+    assert.match(status.text, /overrides: afk, observer model, projects allowlist/)
 
     const all = await runCommand(context, "reset all")
     assert.match(all.text, /All overrides cleared/)
     const cleared = await runCommand(context, "")
     assert.match(cleared.text, /overrides: none/)
+    assert.match(cleared.text, /afk: off/)
     assert.match(cleared.text, /projects allowlist: 1 entry/)
     assert.deepEqual(storageOverrides(context.storage), {})
   } finally {
@@ -1087,6 +1137,75 @@ test("mobileForms off stops a new form and reset restores the mobile path", asyn
     await runIdle(context, "ses_mobile_on")
     await until(() => context.state.generateCalls === 2, "the on check")
     await until(() => forms.length === 1, "the restored mobile form")
+  } finally {
+    await teardown()
+    await fs.promises.rm(serviceFile, { force: true })
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test("a failed AFK prompt falls back to the synthetic note and mobile form", async () => {
+  const forms = []
+  const server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname
+    if (request.method === "GET" && pathname === "/api/experimental/push") {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ data: { settings: { paused: false }, devices: [{ id: "device-afk" }] } }))
+      return
+    }
+    if (request.method === "POST" && /^\/api\/session\/[^/]+\/form$/.test(pathname)) {
+      request.resume()
+      const id = `form_${forms.length + 1}`
+      forms.push(id)
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ id }))
+      return
+    }
+    if (request.method === "GET" && /^\/api\/session\/[^/]+\/form\/[^/]+$/.test(pathname)) {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ data: { id: "form_1", state: { status: "pending" } } }))
+      return
+    }
+    if (request.method === "GET" && /^\/api\/session\/[^/]+\/inbox$/.test(pathname)) {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ data: [{ id: "item_1" }] }))
+      return
+    }
+    if (request.method === "DELETE") {
+      response.writeHead(204)
+      response.end()
+      return
+    }
+    response.writeHead(404, { "content-type": "application/json" })
+    response.end(JSON.stringify({ error: "not found" }))
+  })
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  const serviceFile = path.join(STATE_HOME, "opencode", "service-settings-afk-fallback.json")
+  await fs.promises.mkdir(path.dirname(serviceFile), { recursive: true })
+  await fs.promises.writeFile(
+    serviceFile,
+    JSON.stringify({ url: `http://127.0.0.1:${address.port}`, password: ["demo", "afk", "pass"].join("-") }),
+    "utf8",
+  )
+
+  const context = makeContext({
+    options: { every: 2, minMessages: 2, afk: true, mobileForms: true },
+    appChannel: "settings-afk-fallback",
+    generate: () => "learn: The AFK prompt could not be sent.",
+    prompt: async () => {
+      throw new Error("prompt unavailable")
+    },
+  })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await runIdle(context, "ses_afk_fallback_form")
+    await until(() => forms.length === 1, "the fallback mobile form")
+    assert.equal(context.state.prompts.length, 0)
+    assert.equal(context.state.cards.length, 1, "the fallback must post one synthetic note")
+    assert.match(context.state.cards[0].text, /The AFK prompt could not be sent/)
   } finally {
     await teardown()
     await fs.promises.rm(serviceFile, { force: true })

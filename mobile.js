@@ -334,6 +334,31 @@ export function askPrompt(note) {
 }
 
 /**
+ * The prompt used by AFK mode. The note is handed to the main agent, which
+ * triages it with its own model, session context and tools while the person is
+ * away. The exact tool name is included so the agent can mark a known topic.
+ *
+ * @param {{ line: string, tag: string, explanation?: string }} note
+ */
+export function afkPrompt(note) {
+  const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+  const line = String(note?.line ?? "").trim()
+  const explanation = String(note?.explanation ?? "").trim()
+  return [
+    "The side observer left this note while I am away. Triage it now:",
+    "",
+    `**${tag}** \u00b7 ${line}`,
+    ...(explanation ? ["", explanation] : []),
+    "",
+    "Decide and act on your own; do not wait for me.",
+    "",
+    `- If you already knew this, call the you_should_know_mark_known tool with this exact note line: ${JSON.stringify(line)}. Then briefly say it was already known.`,
+    "- Otherwise, if it is valid and actionable, act on it now. Do not ask the user; they are away.",
+    "- If it is noise or not actionable, say so and do nothing.",
+  ].join("\n")
+}
+
+/**
  * Short, credential-free text for logs.
  *
  * @param {unknown} error

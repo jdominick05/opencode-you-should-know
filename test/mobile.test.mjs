@@ -10,6 +10,7 @@ import { test } from "node:test"
 import plugin from "../index.ts"
 import {
   ACTION_OPTIONS,
+  afkPrompt,
   answerAction,
   askPrompt,
   basicAuth,
@@ -560,6 +561,21 @@ test("the ask prompt carries the note line and the explanation", () => {
   assert.match(prompt, /The build writes to the release directory/)
   assert.match(prompt, /artifact is written before the test gate/)
   assert.match(prompt, /Please explain/)
+})
+
+test("the AFK prompt carries the note and the three triage instructions", () => {
+  const prompt = afkPrompt(NOTE)
+  assert.match(prompt, /Heads up/)
+  assert.match(prompt, /The build writes to the release directory/)
+  assert.match(prompt, /artifact is written before the test gate/)
+  assert.match(prompt, /you_should_know_mark_known/)
+  assert.match(prompt, /already knew this/)
+  assert.match(prompt, /act on it now\. Do not ask the user; they are away\./)
+  assert.match(prompt, /noise or not actionable/)
+
+  const plain = afkPrompt({ line: "A plain line.", tag: "You should know" })
+  assert.match(plain, /\*\*You should know\*\* \u00b7 A plain line\./)
+  assert.equal(plain.includes("undefined"), false)
 })
 
 test("HTTP calls create, read, cancel and check push devices", async () => {
