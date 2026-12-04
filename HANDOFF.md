@@ -35,8 +35,9 @@
   independently" in `test/lease.test.mjs`, "a side call past the timeout posts
   nothing and releases the lease" in `test/mobile.test.mjs`, and "a live lease
   makes a second instance skip the check" in `test/observer.test.mjs`.
-- Issue #10, "Add /ysk to view and change observer settings", is branch
-  `feat/10-ysk-command` (PR: pending). `/ysk` is a real plugin command registered
+- Issue #10, "Add /ysk to view and change observer settings", is PR #12 on
+  `feat/10-ysk-command` (https://github.com/jdominick05/opencode-you-should-know/pull/12).
+  `/ysk` is a real plugin command registered
   with `ctx.command.transform`; it shows status/help, sets bounded integers and
   booleans, adds/removes/sets absolute project paths, and resets one key or all.
   Overrides live under one versioned `settings` storage key and are applied over
