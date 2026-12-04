@@ -1255,6 +1255,7 @@ test("the inbox pre-check blocks a check when another instance queued the note",
 
       await first.state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
+      await until(() => storedForms(storage).length === 1, "the first stored form")
       assert.equal(first.state.generateCount, 1)
       assert.equal(storedForms(storage)[0].inboxID, "item_1")
       await untilIdle(first.state)
