@@ -94,6 +94,16 @@ async function until(predicate, label, attempts = 300) {
   assert.fail(`timed out waiting for ${label}`)
 }
 
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 }
@@ -130,6 +140,10 @@ function storedForms(storage) {
   return [...storage.values.entries()]
     .filter(([key]) => key.startsWith("form:"))
     .map(([, value]) => value)
+}
+
+function sessionRecord(storage, sessionID) {
+  return storage.values.get(`session:${encodeURIComponent(sessionID)}`)
 }
 
 async function readBody(request) {
@@ -308,7 +322,8 @@ function makePluginContext(state, channelName, options = {}) {
       async context() {
         return { data: state.messages }
       },
-      async synthetic() {
+      async synthetic(input) {
+        if (typeof options.synthetic === "function") return options.synthetic(input)
         return { id: `item_${state.inboxSeq++}` }
       },
       async prompt(input) {
@@ -323,7 +338,8 @@ function makePluginContext(state, channelName, options = {}) {
     },
     experimental: {
       generate: {
-        text: async () => {
+        text: async (...args) => {
+          if (typeof options.generate === "function") return options.generate(...args)
           const note = state.notes[Math.min(state.generateCount, state.notes.length - 1)]
           state.generateCount += 1
           return note
@@ -975,6 +991,108 @@ test("a stale waiting note is reconciled against the real inbox", async () => {
       messages: 20,
       options: { every: 2, minMessages: 2 },
       notes: [NOTE_RAW, NOTE_RAW_2],
+    },
+  )
+})
+
+test("two instances starting together run one check, one note and one form", async () => {
+  let generateCalls = 0
+  let syntheticCalls = 0
+  const side = deferred()
+
+  await withRestartableMobilePlugin(
+    async ({ fake, start, storage }) => {
+      const first = await start()
+      const second = await start()
+
+      // Both idle hooks fire before either check can acquire the lease.
+      await Promise.all([
+        first.state.hook({ sessionID: SESSION }),
+        second.state.hook({ sessionID: SESSION }),
+      ])
+
+      await until(() => generateCalls === 1, "the single side call")
+      await until(async () => {
+        const a = await first.state.rpc.status({ sessionID: SESSION })
+        const b = await second.state.rpc.status({ sessionID: SESSION })
+        return !a.checking || !b.checking
+      }, "the losing instance to skip")
+
+      assert.equal(generateCalls, 1, "only one instance may call the side model")
+      assert.equal(syntheticCalls, 0)
+      assert.equal(fake.state.forms.length, 0)
+
+      side.resolve(NOTE_RAW)
+      await until(() => fake.state.forms.length === 1, "the single mobile form")
+      await until(async () => {
+        const a = await first.state.rpc.status({ sessionID: SESSION })
+        const b = await second.state.rpc.status({ sessionID: SESSION })
+        return !a.checking && !b.checking
+      }, "both checks to settle")
+
+      assert.equal(generateCalls, 1)
+      assert.equal(syntheticCalls, 1, "exactly one note may be queued")
+      assert.equal(fake.state.forms.length, 1)
+      assert.equal(storedForms(storage).length, 1)
+      assert.equal(storedForms(storage)[0].inboxID, "item_1")
+      assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
+    },
+    {
+      options: { every: 2, minMessages: 2, maxChecks: 20 },
+      generate: () => {
+        generateCalls += 1
+        return side.promise
+      },
+      synthetic: async () => {
+        syntheticCalls += 1
+        return { id: "item_1" }
+      },
+    },
+  )
+})
+
+test("the inbox pre-check blocks a check when another instance queued the note", async () => {
+  await withRestartableMobilePlugin(
+    async ({ fake, start, storage }) => {
+      // This instance loads before the note exists, so its waiting map is empty.
+      const second = await start()
+      const first = await start()
+
+      await first.state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      assert.equal(first.state.generateCount, 1)
+      assert.equal(storedForms(storage)[0].inboxID, "item_1")
+
+      // The host has the synthetic note queued; this instance never saw it.
+      fake.state.inbox = [
+        {
+          id: "item_1",
+          type: "synthetic",
+          payload: { metadata: { source: "you-should-know" } },
+        },
+      ]
+      second.state.messages.push(...assistantMessages(2))
+      await second.state.hook({ sessionID: SESSION })
+      await until(
+        async () => (await second.state.rpc.status({ sessionID: SESSION })).checking === false,
+        "the inbox pre-check skip",
+      )
+
+      assert.equal(second.state.generateCount, 0, "the queued note must stop the side call")
+      assert.equal(fake.state.forms.length, 1)
+
+      // `waiting` now holds the foreign item, so a later idle still skips.
+      second.state.messages.push(...assistantMessages(2))
+      await second.state.hook({ sessionID: SESSION })
+      await until(
+        async () => (await second.state.rpc.status({ sessionID: SESSION })).checking === false,
+        "the waiting skip",
+      )
+      assert.equal(second.state.generateCount, 0)
+      assert.equal(fake.state.forms.length, 1)
+    },
+    {
+      options: { every: 2, minMessages: 2, maxChecks: 20 },
     },
   )
 })

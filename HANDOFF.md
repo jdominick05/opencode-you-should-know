@@ -11,10 +11,21 @@
 - Issue #3, "Early access: label pre-1.0 and state the feature gaps", merged as
   `ca156b5`.
 - Issue #7, "Observer state is clobbered when the plugin loads multiple
-  instances", is PR #8 on `fix/7-state-race`. Session records and mobile forms
-  now live under their own storage keys, so a stale instance cannot overwrite
+  instances", merged as `8987b24` (PR #8). Session records and mobile forms now
+  live under their own storage keys, so a stale instance cannot overwrite
   another instance's progress. `known`/`seen` stay in the global key and are
   merged on every write. No version bump; `0.1.3` remains live.
+- Issue #9, "Add a per-session check lease across plugin instances", is branch
+  `fix/9-check-lease`. A non-forced check takes an atomic filesystem lease in
+  the OS temp directory (hashed session id, owner, 120-second expiry) before it
+  reads the session record, so only one plugin copy can spend a side call or
+  post a note and form. A live lease skips, an expired one is reclaimed once,
+  and the lease is released on every exit. The inbox pre-check also adopts a
+  plugin note another instance queued even when this instance's `waiting` map
+  was empty. The proving tests are "two instances starting together run one
+  check, one note and one form" in `test/mobile.test.mjs` and "a live lease
+  makes a second instance skip the check" in `test/observer.test.mjs`, plus
+  expired-reclaim and release-on-failure/cadence/cap regressions.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
 
@@ -37,10 +48,15 @@
   back `checks`, drop another session, duplicate a budget, resurrect a removed
   form, or drop `known`/`seen`. A shrunk context resets the cadence high-water
   mark, and a waiting note is reconciled against
-  `GET /api/session/:id/inbox`.
-- The proving regression is "a stale instance cannot roll back session progress
-  or reset the budget" in `test/observer.test.mjs`, plus "a form removed by one
-  instance is not resurrected by a stale instance" in `test/mobile.test.mjs`.
+  `GET /api/session/:id/inbox`. Non-forced checks also take a cross-instance
+  `lease.js` file lease before the record load, and the same inbox read adopts a
+  synthetic note another instance queued while this instance's `waiting` was
+  empty.
+- The proving regressions are "a stale instance cannot roll back session
+  progress or reset the budget" in `test/observer.test.mjs`, "a form removed by
+  one instance is not resurrected by a stale instance" in `test/mobile.test.mjs`,
+  and "two instances starting together run one check, one note and one form" in
+  `test/mobile.test.mjs` for the lease.
 - `scripts/demo-mobile.mjs` and `tools/docs-check.mjs`, both wired into CI.
 - Release docs pass: README npm badge cache-buster and the HANDOFF version line
   are bound to `package.json`.
@@ -50,8 +66,8 @@
 
 ## Next step
 
-1. Review and merge the issue #7 fix in PR #8 (`fix/7-state-race`); the
-   session/form per-key storage and stale-write regressions are the proof.
+1. Review and merge the issue #9 fix on `fix/9-check-lease`; the two-instance
+   lease regression and the expired/release tests are the proof.
 2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
    the early-access marker to stable wording, and decide what to do with the
    old npm versions.
@@ -70,6 +86,10 @@
 - Unknown and free-text form answers mean dismiss; they never throw.
 - `0.0.0-stage`, `0.1.0` and `0.1.1` stay on npm until 1.0.0; the package is not
   being promoted yet, so there is no unpublish now.
+- The cross-instance check lease is an atomic `open(..., "wx")` file under the
+  OS temp directory, not `ctx.storage`; storage has no compare-and-swap, so a
+  get-then-set lease can be taken twice. The lock stores only a hash of the
+  session id, an owner token and an expiry.
 - The GUI bundle is committed; rebuild it when `gui.tsx` changes.
 - License is AGPL-3.0-or-later.
 - Releases use npm trusted publishing; no token is stored in CI.

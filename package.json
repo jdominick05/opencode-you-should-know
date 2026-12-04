@@ -28,6 +28,7 @@
   "files": [
     "index.ts",
     "lib.js",
+    "lease.js",
     "mobile.js",
     "rpc.ts",
     "gui.tsx",

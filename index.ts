@@ -27,6 +27,7 @@ import {
   listInbox,
   safeError,
 } from "./mobile.js"
+import { acquireCheckLease, releaseCheckLease } from "./lease.js"
 
 /**
  * A side observer for OpenCode. It watches a session, and every few assistant
@@ -810,6 +811,25 @@ export default Plugin.define({
       }
     }
 
+    async function queuedPluginNote(sessionID: string): Promise<string | false | undefined> {
+      const client = await mobile()
+      if (!client) return false
+      try {
+        const items = await listInbox(client, sessionID)
+        const item = items.find(
+          (entry: any) =>
+            entry?.type === "synthetic" &&
+            entry?.payload?.metadata?.source === PLUGIN_NAME &&
+            typeof entry?.id === "string" &&
+            entry.id.length > 0,
+        )
+        return item ? item.id : false
+      } catch (error) {
+        log(`inbox pre-check failed in ${sessionID}: ${safeError(error)}`)
+        return undefined
+      }
+    }
+
     async function forgetMobileForm(formID: string): Promise<MobileForm | undefined> {
       const pending = mobileByForm.get(formID)
       if (!pending) return undefined
@@ -933,19 +953,31 @@ export default Plugin.define({
     async function maybeCheck(sessionID: string, force = false): Promise<Note | null> {
       if (!force && !state.enabled) return null
       if (!checking.begin(sessionID)) return null
+      let lease: { path: string; owner: string } | null = null
 
       try {
         const session = unwrap(await ctx.session.get({ sessionID }))
         if (session?.parentID) return null
         if (!inScope(session?.location?.directory ?? ctx.location?.directory, options)) return null
 
+        // `checking` only covers this instance. Take the shared file lease so
+        // the other plugin copies cannot run the same session's check.
+        if (!force) {
+          lease = await acquireCheckLease(sessionID)
+          if (!lease) {
+            log(`skip check in ${sessionID}: lease held by another instance`)
+            return null
+          }
+        }
+
         const messages = unwrap(await ctx.session.context({ sessionID })) ?? []
         const assistantCount = Array.isArray(messages)
           ? messages.filter((message: any) => message?.type === "assistant").length
           : 0
 
-        // Reload the per-session record before deciding. A plugin instance that
-        // loaded before another check must not act on its stale snapshot.
+        // Reload the per-session record while holding the lease before deciding.
+        // A plugin instance that loaded before another check must not act on its
+        // stale snapshot, and maxChecks must see the latest record.
         const record = await loadSessionRecord(sessionID)
         state.sessions[sessionID] = record
 
@@ -967,6 +999,16 @@ export default Plugin.define({
           if (assistantCount < options.minMessages) return null
           if (assistantCount - record.lastAssistant < options.every) return null
           if (record.checks >= options.maxChecks) return null
+          if (!waiting.has(sessionID)) {
+            // Defense in depth for a note another instance queued after this
+            // instance loaded its waiting map (or after it saw an empty one).
+            const queued = await queuedPluginNote(sessionID)
+            if (queued) {
+              waiting.set(sessionID, queued)
+              log(`skip check in ${sessionID}: note already queued in the inbox`)
+              return null
+            }
+          }
         }
 
         if (noteWasIgnored(messages)) record.ignored += 1
@@ -1029,7 +1071,13 @@ export default Plugin.define({
         log(`check failed in ${sessionID}: ${String(error)}`)
         return null
       } finally {
-        checking.end(sessionID)
+        try {
+          if (lease) await releaseCheckLease(lease)
+        } catch (error) {
+          log(`lease release failed in ${sessionID}: ${safeError(error)}`)
+        } finally {
+          checking.end(sessionID)
+        }
       }
     }
 
