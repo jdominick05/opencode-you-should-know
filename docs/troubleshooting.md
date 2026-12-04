@@ -17,9 +17,10 @@
 In order:
 
 1. The session has fewer than `minMessages` assistant messages (8 by default).
-2. A note is already waiting in that session; dismiss or deliver it first.
-   The plugin reconciles that marker against the real inbox on the next idle,
-   so a missed delivery event does not block checks forever.
+2. A note is already waiting in that session's inbox, or a desktop note is
+   pending for it; dismiss, mark it known or ask it first. The plugin reconciles
+   an inbox marker against the real inbox on the next idle, so a missed delivery
+   event does not block checks forever.
 3. The session is outside `projects`, or inside `exclude`.
 4. The plugin is disabled.
 5. The session hit `maxChecks` (20 by default).
@@ -28,6 +29,32 @@ In order:
 
 The `you_should_know_check` tool can force a check in an in-scope session; it
 returns the note or says nothing cleared the bar.
+
+## The pill stays after I close the card
+
+That is the desktop note contract. The close button hides the card; it does not
+dismiss the note. Use **Dismiss** to clear it, **Knew this** to clear it and stop
+offering the topic, or **Ask agent** to copy it into the composer and clear it.
+The pill stays until one of those actions, across prompts, image pastes and
+plugin reloads.
+
+## The desktop note disappeared when I sent a prompt
+
+That was the old inbox delivery path. A desktop note is now plugin-local: it is
+stored under a shared `desktop-note:<sessionID>` key and read through the RPC,
+not queued as a synthetic session message, so a normal prompt cannot deliver or
+clear it. Update the plugin and reload the desktop GUI. If the note still
+disappears, check the server and renderer logs for `desktop note` and confirm
+the GUI bundle is the current `dist/gui-experimental.cjs`.
+
+## A note was queued before I opened the desktop
+
+The presence heartbeat adopts the latest queued plugin note from the session
+inbox into the desktop pending store, cancels the inbox item, clears its waiting
+marker and cancels its paired mobile form. The note then behaves like any other
+desktop note: it survives prompts and is cleared by **Ask agent**, **Knew this**
+or **Dismiss**. If the inbox cancel fails, the sticky copy is withdrawn and the
+next heartbeat retries, so the note is not both sticky and queued.
 
 ## Checks stop after a long session or a compaction
 
@@ -74,12 +101,16 @@ expecting a phone form for the same session.
 ## The mobile form did not go away
 
 The plugin cancels the form when the desktop card is dismissed, marked known or
-asked, when the inbox note is delivered, or when the form is closed on the
-phone. It does not cancel an existing form just because the desktop GUI mounts:
-presence suppresses new forms, and a form that already exists is left for you to
-close on the phone. Closing it sends `form.cancelled`, which also cancels the
-queued inbox note. A free-text answer is sent to the agent with the note; an
-empty answer dismisses the note.
+asked, when the inbox note is delivered, when its queued note is adopted into the
+desktop pending store as the session mounts, or when the form is closed on the
+phone. Presence alone leaves a form for another note for you to close on the
+phone. Closing it sends `form.cancelled`, which also cancels the queued inbox
+note. A free-text answer is sent to the agent with the note; an empty answer
+dismisses the note.
+
+A desktop note never creates a mobile form, even if desktop presence expires
+while it is pending. It stays plugin-local on the desktop for you to answer when
+you return.
 
 ## Mobile form actions seem slow
 
@@ -91,9 +122,14 @@ falls back to the existing desktop and synthetic-note behavior.
 
 ## The note did not interrupt the agent
 
-That is intentional by default. Notes are posted with `resume: false` and wait
-for the next prompt. Use `Ask agent` to attach the note to the composer, then
-type your question and send it.
+That is intentional by default. On clients without a desktop GUI, notes are
+posted with `resume: false` and wait for the next prompt. Use **Ask agent** to
+attach the note to the composer, then type your question and send it.
+
+On desktop the note is not a queued session message at all. It is plugin-local
+and visible in the pill/card until you ask, mark it known or dismiss it. It still
+does not interrupt the agent; **Ask agent** is the only action that puts it in
+the composer, and the agent sees it when you send.
 
 With `afk` on, the note is a real prompt and does start a main-agent turn. That
 is the delivery mechanism, not an interruption bug.
@@ -121,6 +157,10 @@ plugin falls back to the normal synthetic note/form path, so check the log for
 
 It attaches the note as a composer note; it does not send the prompt. Type your
 question and press send. The attached note and your question go together.
+
+On desktop, **Ask agent** also clears the pending plugin note, so the pill goes
+away immediately. The composer copy is the only delivery, and the agent sees it
+when you send.
 
 ## Cost is higher than expected
 

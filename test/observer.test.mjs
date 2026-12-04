@@ -80,6 +80,10 @@ function sessionRecord(storage, sessionID) {
   return storage.values.get(`session:${encodeURIComponent(sessionID)}`)
 }
 
+function desktopRecord(storage, sessionID) {
+  return storage.values.get(`desktop-note:${encodeURIComponent(sessionID)}`)
+}
+
 function storedLines(storage, field) {
   return storage.values.get("state")?.[field] ?? []
 }
@@ -879,6 +883,376 @@ test("mark_known after an AFK prompt moves the line from seen to known", async (
       false,
       "mark_known must remove the line from seen",
     )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a desktop note is stored in plugin storage with no synthetic note or form", async () => {
+  const sessionID = "ses_desktop_store"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the stored desktop note")
+
+    const status = await state.rpc.status({ sessionID })
+    assert.deepEqual(status.note, {
+      line: NOTE_LINE,
+      tag: "Heads up",
+      explanation: "**Rotate before release**\n- The old key stops working at the cutover.",
+    })
+    assert.equal(state.syntheticCalls, 0, "a desktop note is not a synthetic inbox item")
+    assert.equal(state.prompts.length, 0)
+    assert.equal(desktopRecord(storage, sessionID)?.note?.line, NOTE_LINE)
+    assert.equal(desktopRecord(storage, sessionID)?.note?.tag, "Heads up")
+    assert.equal(
+      [...storage.values.keys()].some((key) => key.startsWith("form:")),
+      false,
+      "no mobile form may be stored",
+    )
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a prompt does not clear a pending desktop note and the next check is blocked", async () => {
+  const sessionID = "ses_desktop_prompt"
+  let calls = 0
+  const { ctx, state, storage, setMessages } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return NOTE_RAW
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the first desktop note")
+    assert.equal(calls, 1)
+
+    // A normal prompt adds user and assistant messages. The note is not an
+    // inbox item, so nothing delivers or clears it, and the pending note stops
+    // the next non-forced check.
+    setMessages([
+      ...messages,
+      { type: "user", text: "Please continue with the release." },
+      ...messages.slice(0, 2),
+    ])
+    await state.hook({ sessionID })
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the blocked check",
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    assert.equal(calls, 1, "a pending desktop note must block the next check")
+    assert.equal(state.syntheticCalls, 0)
+    assert.equal((await state.rpc.status({ sessionID })).note?.line, NOTE_LINE)
+    assert.equal(desktopRecord(storage, sessionID)?.note?.line, NOTE_LINE)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("dismiss clears a desktop note and keeps the line in seen", async () => {
+  const sessionID = "ses_desktop_dismiss"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: NOTE_LINE }), { ok: true })
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), false)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("markKnown clears only a matching desktop note and moves the line to known", async () => {
+  const sessionID = "ses_desktop_known"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    await state.rpc.markKnown({ sessionID, line: "A different line." })
+    assert.equal(
+      (await state.rpc.status({ sessionID })).note?.line,
+      NOTE_LINE,
+      "a non-matching known line must not clear the note",
+    )
+
+    assert.deepEqual(await state.rpc.markKnown({ sessionID, line: NOTE_LINE }), { ok: true })
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), true)
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), false)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the mark-known tool clears a matching desktop note for its session", async () => {
+  const sessionID = "ses_desktop_tool_known"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    const tool = state.tools.you_should_know_mark_known
+    assert.ok(tool, "the main agent must have the mark-known tool")
+    await tool.execute({ line: NOTE_LINE }, { sessionID })
+
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), true)
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), false)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("Ask keeps the note in the composer and dismiss clears the plugin note", async () => {
+  const sessionID = "ses_desktop_ask"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    // This is the GUI's Ask path: copy the note into the composer first, then
+    // dismiss the plugin-owned note. The composer attachment is the delivery.
+    const composer = []
+    const current = (await state.rpc.status({ sessionID })).note
+    assert.ok(current)
+    composer.push({
+      label: current.tag,
+      title: current.line,
+      subject: `${current.tag}: ${current.line}\n\n${current.explanation ?? ""}`.trim(),
+    })
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: current.line }), { ok: true })
+
+    assert.equal(composer[0].title, NOTE_LINE)
+    assert.match(composer[0].subject, /old key stops working/)
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("dismissing a displayed note leaves a newer desktop note pending", async () => {
+  const sessionID = "ses_desktop_stale_dismiss"
+  let calls = 0
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return calls === 1 ? NOTE_RAW : NOTE_RAW_2
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the displayed desktop note")
+    const displayed = (await state.rpc.status({ sessionID })).note
+    assert.ok(displayed)
+
+    // A forced check replaces the store while the GUI still shows the old
+    // cached note. Dismissing the old note must not delete the new one.
+    await state.tools.you_should_know_check.execute({}, { sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE_2 && status.checking === false
+    }, "the newer desktop note")
+    assert.equal(calls, 2)
+
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: displayed.line }), { ok: true })
+    assert.equal((await state.rpc.status({ sessionID })).note?.line, NOTE_LINE_2)
+    assert.equal(desktopRecord(storage, sessionID)?.note?.line, NOTE_LINE_2)
+
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: NOTE_LINE_2 }), { ok: true })
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a desktop note is visible from a second instance and blocks its check", async () => {
+  const sessionID = "ses_desktop_shared"
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  let calls = 0
+  const generate = async () => {
+    calls += 1
+    return NOTE_RAW
+  }
+  const first = makeContext({ storage, options, generate })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await first.state.rpc.presence({ sessionID })
+    await first.state.hook({ sessionID })
+    await until(
+      async () => (await first.state.rpc.status({ sessionID })).note?.line === NOTE_LINE,
+      "the first instance's desktop note",
+    )
+    await until(
+      async () => (await first.state.rpc.status({ sessionID })).checking === false,
+      "the first check to finish",
+    )
+
+    const second = makeContext({ storage, options, generate })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      assert.equal((await second.state.rpc.status({ sessionID })).note?.line, NOTE_LINE)
+      second.setMessages([...messages, ...messages.slice(0, 2)])
+      await second.state.hook({ sessionID })
+      await until(
+        async () => (await second.state.rpc.status({ sessionID })).checking === false,
+        "the second instance's blocked check",
+      )
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.equal(calls, 1, "the shared pending note must block the second check")
+      assert.equal(second.state.syntheticCalls, 0)
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
+test("a desktop note survives a plugin reload", async () => {
+  const sessionID = "ses_desktop_reload"
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options, generate: async () => NOTE_RAW })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await first.state.rpc.presence({ sessionID })
+    await first.state.hook({ sessionID })
+    await until(
+      async () => (await first.state.rpc.status({ sessionID })).note?.line === NOTE_LINE,
+      "the first desktop note",
+    )
+  } finally {
+    await teardownFirst()
+  }
+
+  const second = makeContext({ storage, options, generate: async () => NOTE_RAW_2 })
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    assert.equal((await second.state.rpc.status({ sessionID })).note?.line, NOTE_LINE)
+    assert.equal(desktopRecord(storage, sessionID)?.note?.line, NOTE_LINE)
+  } finally {
+    await teardownSecond()
+    await removeLease(sessionID)
+  }
+})
+
+test("without desktop presence the synthetic note path is unchanged", async () => {
+  const sessionID = "ses_desktop_absent"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.syntheticCalls === 1, "the synthetic note")
+    await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the seen line")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the synthetic check to finish",
+    )
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.deepEqual(await state.rpc.status({ sessionID }), { checking: false })
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("AFK with desktop presence prompts the agent and stores no desktop note", async () => {
+  const sessionID = "ses_desktop_afk"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the AFK check to finish",
+    )
+
+    assert.equal(state.syntheticCalls, 0)
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
   } finally {
     await teardown()
     await removeLease(sessionID)

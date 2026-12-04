@@ -3,34 +3,13 @@
 
 import { ComposerPill, Plugin, createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Show, createSignal, onCleanup } from "solid-js"
-import { pillFor } from "./lib.js"
+import { noteKey, pillFor } from "./lib.js"
 import { YskRpc } from "./rpc.ts"
 
-const SOURCE = "you-should-know"
-
-type YskMeta = {
-  source?: string
-  tag?: string
-  line?: string
+type YskNote = {
+  tag: string
+  line: string
   explanation?: string
-}
-
-type FoundNote = {
-  item: any
-  meta: YskMeta
-}
-
-function noteOf(session: any): FoundNote | undefined {
-  const items = session?.server?.data?.session?.pending?.list(session.id) ?? []
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]
-    if (item?.type !== "synthetic") continue
-    const meta = item.payload?.metadata as YskMeta | undefined
-    if (meta?.source === SOURCE && typeof meta.line === "string" && meta.line) {
-      return { item, meta }
-    }
-  }
-  return undefined
 }
 
 function newID(): string {
@@ -41,25 +20,29 @@ function newID(): string {
   }
 }
 
-function NoteCard(props: { session: any; close: () => void }) {
+function NoteCard(props: {
+  session: any
+  note: YskNote | undefined
+  close: () => void
+  cleared: (line: string) => void
+}) {
   const ctx = usePlugin()
-  const found = () => noteOf(props.session)
-  const meta = () => found()?.meta
+  const note = () => props.note
   const [busy, setBusy] = createSignal(false)
 
-  const cancel = async () => {
-    const note = found()
-    if (!note) return
-    await props.session.server.client.session.inbox.cancel({
-      sessionID: props.session.id,
-      inboxID: note.item.id,
-    })
-  }
-
   const dismiss = async () => {
+    const current = note()
+    if (!current?.line) {
+      props.close()
+      return
+    }
     setBusy(true)
     try {
-      await cancel()
+      await (props.session.server.client as any).rpc(YskRpc).dismiss({
+        sessionID: props.session.id,
+        line: current.line,
+      })
+      props.cleared(current.line)
     } catch (error) {
       ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
     } finally {
@@ -69,15 +52,17 @@ function NoteCard(props: { session: any; close: () => void }) {
   }
 
   const known = async () => {
-    const note = found()
-    if (!note) return
+    const current = note()
+    if (!current?.line) return
     setBusy(true)
     try {
-      await (props.session.server.client as any).rpc(YskRpc).markKnown({
+      const client = (props.session.server.client as any).rpc(YskRpc)
+      await client.markKnown({
         sessionID: props.session.id,
-        line: note.meta.line!,
+        line: current.line,
       })
-      await cancel()
+      await client.dismiss({ sessionID: props.session.id, line: current.line })
+      props.cleared(current.line)
     } catch (error) {
       ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
     } finally {
@@ -87,30 +72,34 @@ function NoteCard(props: { session: any; close: () => void }) {
   }
 
   const ask = () => {
-    const note = found()
+    const current = note()
     const screen = ctx.screen.current()
-    if (!note || !screen) return
+    if (!current?.line || !screen) return
 
-    const tag = note.meta.tag ?? "You should know"
+    const tag = current.tag ?? "You should know"
     screen.composer.attach({
       type: "note",
       origin: ctx.id,
       commentID: newID(),
       label: tag,
-      title: note.meta.line,
+      title: current.line,
       subtitle: "Side observer",
       icon: "info",
-      subject: `${tag}: ${note.meta.line}\n\n${note.meta.explanation ?? ""}`.trim(),
+      subject: `${tag}: ${current.line}\n\n${current.explanation ?? ""}`.trim(),
       comment: "",
     })
     screen.composer.focus()
-    void cancel().catch(() => {})
+    void (props.session.server.client as any)
+      .rpc(YskRpc)
+      .dismiss({ sessionID: props.session.id, line: current.line })
+      .then(() => props.cleared(current.line))
+      .catch(() => {})
     props.close()
   }
 
   return (
     <Show
-      when={meta()}
+      when={note()}
       fallback={
         <div style={{ display: "flex", "align-items": "flex-start", gap: "9px", padding: "2px 0" }}>
           <ctx.ui.Icon name="info" size="normal" />
@@ -120,7 +109,7 @@ function NoteCard(props: { session: any; close: () => void }) {
         </div>
       }
     >
-      {(m) => (
+      {(current) => (
         <div
           style={{
             display: "flex",
@@ -130,7 +119,7 @@ function NoteCard(props: { session: any; close: () => void }) {
           }}
         >
           <div style={{ display: "flex", "align-items": "flex-start", gap: "9px" }}>
-            <ctx.ui.Icon name={m().tag === "Heads up" ? "warning" : "info"} size="normal" />
+            <ctx.ui.Icon name={current().tag === "Heads up" ? "warning" : "info"} size="normal" />
             <div style={{ flex: 1, "min-width": 0 }}>
               <div
                 style={{
@@ -141,7 +130,7 @@ function NoteCard(props: { session: any; close: () => void }) {
                   opacity: 0.6,
                 }}
               >
-                {m().tag ?? "You should know"}
+                {current().tag ?? "You should know"}
               </div>
               <div
                 style={{
@@ -151,14 +140,14 @@ function NoteCard(props: { session: any; close: () => void }) {
                   "margin-top": "3px",
                 }}
               >
-                {m().line}
+                {current().line}
               </div>
             </div>
             <ctx.ui.IconButton icon="close" label="Close" size="small" onClick={props.close} />
           </div>
 
-          <Show when={m().explanation}>
-            <ctx.ui.Markdown text={m().explanation!} />
+          <Show when={current().explanation}>
+            <ctx.ui.Markdown text={current().explanation!} />
           </Show>
 
           <div
@@ -188,6 +177,22 @@ function NoteCard(props: { session: any; close: () => void }) {
 export default Plugin.define({
   setup(ctx) {
     const [checking, setChecking] = createSignal<Record<string, boolean>>({})
+    const [notes, setNotes] = createSignal<Record<string, YskNote>>({})
+    const generations = new Map<string, number>()
+
+    const clearKey = (key: string, line?: string) => {
+      generations.set(key, (generations.get(key) ?? 0) + 1)
+      const current = notes()[key]
+      // A newer note may have arrived while the card showed an older one. Only
+      // remove the cached note the person actually acted on.
+      if (line && current && noteKey(current.line) !== noteKey(line)) return
+      setNotes((previous) => {
+        if (!(key in previous)) return previous
+        const next = { ...previous }
+        delete next[key]
+        return next
+      })
+    }
 
     createKeyed(
       () => ctx.sessions.current(),
@@ -199,13 +204,26 @@ export default Plugin.define({
         const tick = async () => {
           if (!alive || inFlight) return
           inFlight = true
+          const generation = generations.get(key) ?? 0
           try {
             // Ask the session's own server; a mounted session can live on a
             // different server than the desktop app's built-in one.
             const result = await session.server.client.rpc(YskRpc).status({ sessionID: session.id })
-            if (alive) {
-              setChecking((previous) => ({ ...previous, [key]: Boolean(result?.checking) }))
-            }
+            if (!alive) return
+            setChecking((previous) => ({ ...previous, [key]: Boolean(result?.checking) }))
+            // A status response that started before Ask/Knew/Dismiss must not
+            // put the cleared note back. The next tick reads the new state.
+            if ((generations.get(key) ?? 0) !== generation) return
+            setNotes((previous) => {
+              const next = { ...previous }
+              const note = result?.note
+              if (note && typeof note.line === "string" && note.line) {
+                next[key] = note
+              } else {
+                delete next[key]
+              }
+              return next
+            })
           } catch {
             // The server may be restarting; the next tick retries.
           } finally {
@@ -217,7 +235,8 @@ export default Plugin.define({
         const timer = setInterval(tick, 1500)
 
         // Tell the server this session is mounted on the desktop. It suppresses
-        // the duplicate mobile form and keeps the desktop pill/card instead.
+        // a new mobile form and makes the observer store the note here instead
+        // of in the session inbox.
         const presence = async () => {
           if (!alive) return
           try {
@@ -233,6 +252,7 @@ export default Plugin.define({
           alive = false
           clearInterval(timer)
           clearInterval(presenceTimer)
+          clearKey(key)
         })
       },
       { equals: (previous, next) => previous.key === next.key },
@@ -241,8 +261,15 @@ export default Plugin.define({
     ctx.add(ComposerPill, {
       id: "note",
       order: -10,
-      show: (input) => pillFor(noteOf(input.session)?.meta, checking()[input.session.key]),
-      menu: (input) => <NoteCard session={input.session} close={input.close} />,
+      show: (input) => pillFor(notes()[input.session.key], checking()[input.session.key]),
+      menu: (input) => (
+        <NoteCard
+          session={input.session}
+          note={notes()[input.session.key]}
+          close={input.close}
+          cleared={(line) => clearKey(input.session.key, line)}
+        />
+      ),
     })
   },
 })

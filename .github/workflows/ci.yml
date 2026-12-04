@@ -32,6 +32,7 @@ jobs:
       - run: node scripts/demo-mobile.mjs
       - run: node scripts/demo-settings.mjs
       - run: node scripts/demo-afk.mjs
+      - run: node scripts/demo-note.mjs
       - run: node tools/docs-check.mjs
       - run: node tools/docs-check.mjs --self-test
       - run: node tools/pr-ready.mjs --self-test

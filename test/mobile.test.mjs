@@ -288,6 +288,7 @@ function makePluginState() {
     messages: [],
     notes: [NOTE_RAW],
     generateCount: 0,
+    syntheticCalls: 0,
     inboxSeq: 1,
     prompts: [],
     saved: undefined,
@@ -332,6 +333,7 @@ function makePluginContext(state, channelName, options = {}) {
         return { data: state.messages }
       },
       async synthetic(input) {
+        state.syntheticCalls += 1
         if (typeof options.synthetic === "function") return options.synthetic(input)
         return { id: `item_${state.inboxSeq++}` }
       },
@@ -807,6 +809,162 @@ test("desktop presence from one instance suppresses a form created by another", 
   })
 })
 
+test("a desktop note skips the inbox and form, survives a prompt and clears on ask", async () => {
+  await withMobilePlugin(
+    async ({ fake, state, storage }) => {
+      await state.rpc.presence({ sessionID: SESSION })
+      await state.hook({ sessionID: SESSION })
+      await until(() => state.saved?.seen?.includes(NOTE.line) === true, "the desktop note")
+      await untilIdle(state)
+
+      const status = await state.rpc.status({ sessionID: SESSION })
+      assert.equal(status.note?.line, NOTE.line)
+      assert.equal(state.syntheticCalls, 0, "no synthetic inbox item")
+      assert.equal(storedForms(storage).length, 0)
+      assert.equal(fake.state.forms.length, 0, "no mobile form")
+      assert.deepEqual(fake.state.inbox, [{ id: "item_1" }], "the inbox was not touched")
+      assert.equal(fake.state.inboxCancels.length, 0)
+      assert.equal(
+        fake.state.requests.some((entry) => String(entry.url).includes("/form")),
+        false,
+        "no mobile form request",
+      )
+
+      // Presence can expire while the note is pending. The note must stay
+      // visible and must not turn into a mobile form.
+      storage.values.set(`presence:${encodeURIComponent(SESSION)}`, { at: Date.now() - 120_000 })
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
+
+      // A normal prompt adds assistant messages but does not deliver or clear
+      // the plugin note; the next idle is blocked instead of stacking a note.
+      state.messages.push({ type: "user", text: "Please continue." }, ...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await untilIdle(state)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      assert.equal(state.generateCount, 1, "the pending desktop note must block the check")
+      assert.equal(state.syntheticCalls, 0)
+      assert.equal(fake.state.forms.length, 0)
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
+
+      // Ask keeps the note in the composer and dismisses the plugin copy.
+      const composer = status.note
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: NOTE.line }), { ok: true })
+      assert.equal(composer?.line, NOTE.line)
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+      assert.equal(state.saved?.seen?.includes(NOTE.line), true)
+
+      // The next idle runs, proving the desktop note never set `waiting`.
+      state.messages.push(...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await until(() => state.generateCount === 2, "the check after dismiss")
+      await untilIdle(state)
+      assert.equal(fake.state.forms.length, 0)
+    },
+    { options: { every: 2, minMessages: 2 } },
+  )
+})
+
+test("presence adopts a queued inbox note and the sticky note keeps its actions", async () => {
+  await withMobilePlugin(
+    async ({ fake, state, storage }) => {
+      // Without desktop presence the note is the normal synthetic inbox item
+      // and a mobile form is created for it.
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the queued mobile form")
+      await untilIdle(state)
+      assert.equal(state.syntheticCalls, 1)
+      assert.equal(storedForms(storage).length, 1)
+
+      // The host now holds the plugin's synthetic note in the inbox.
+      fake.state.inbox = [
+        {
+          id: "item_1",
+          type: "synthetic",
+          payload: {
+            metadata: {
+              source: "you-should-know",
+              tag: NOTE.tag,
+              line: NOTE.line,
+              explanation: NOTE.explanation,
+            },
+          },
+        },
+      ]
+
+      await state.rpc.presence({ sessionID: SESSION })
+      await until(() => fake.state.inboxCancels.length === 1, "the adopted inbox cancel")
+      assert.deepEqual(fake.state.inboxCancels[0], { sessionID: SESSION, inboxID: "item_1" })
+      await until(() => fake.state.formCancels.length === 1, "the paired form cancel")
+      assert.equal(fake.state.formCancels[0].formID, "form_1")
+      await until(
+        async () => (await state.rpc.status({ sessionID: SESSION })).note?.line === NOTE.line,
+        "the adopted sticky note",
+      )
+      assert.equal(storedForms(storage).length, 0)
+      fake.state.inbox = []
+
+      // A prompt does not deliver or clear the adopted note.
+      state.messages.push({ type: "user", text: "Please continue." }, ...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await untilIdle(state)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      assert.equal(state.generateCount, 1, "the adopted note must block the next check")
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
+
+      // Dismiss clears it with the displayed line and leaves the line in seen.
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: NOTE.line }), { ok: true })
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+      assert.equal(state.saved?.seen?.includes(NOTE.line), true)
+
+      // The adopted note's waiting marker is gone, so the cadence can run.
+      state.messages.push(...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await until(() => state.generateCount === 2, "the check after adoption dismiss")
+      await untilIdle(state)
+
+      const queue = async (id, line) => {
+        fake.state.inbox = [
+          {
+            id,
+            type: "synthetic",
+            payload: {
+              metadata: { source: "you-should-know", tag: "You should know", line, explanation: "" },
+            },
+          },
+        ]
+        await state.rpc.presence({ sessionID: SESSION })
+        await until(
+          async () => (await state.rpc.status({ sessionID: SESSION })).note?.line === line,
+          `the adopted note ${id}`,
+        )
+      }
+
+      // Knew this marks known and clears the adopted note.
+      const knownLine = "A note known after desktop adoption."
+      await queue("item_2", knownLine)
+      await state.rpc.markKnown({ sessionID: SESSION, line: knownLine })
+      await state.rpc.dismiss({ sessionID: SESSION, line: knownLine })
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+      assert.equal(state.saved?.known?.includes(knownLine), true)
+
+      // Ask keeps the composer copy and clears only the adopted note.
+      const askLine = "A note asked after desktop adoption."
+      await queue("item_3", askLine)
+      const composer = (await state.rpc.status({ sessionID: SESSION })).note
+      assert.ok(composer)
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: askLine }), { ok: true })
+      assert.equal(composer.line, askLine)
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+
+      assert.deepEqual(
+        fake.state.inboxCancels.map((entry) => entry.inboxID),
+        ["item_1", "item_2", "item_3"],
+      )
+    },
+    { options: { every: 2, minMessages: 2 } },
+  )
+})
+
 test("form.cancelled cancels the queued inbox note", async () => {
   await withMobilePlugin(async ({ fake, state }) => {
     await state.hook({ sessionID: SESSION })
@@ -823,9 +981,10 @@ test("form.cancelled cancels the queued inbox note", async () => {
 })
 
 test("delivering the inbox note cancels the mobile form", async () => {
-  await withMobilePlugin(async ({ fake, state }) => {
+  await withMobilePlugin(async ({ fake, state, storage }) => {
     await state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the mobile form")
+    await until(() => storedForms(storage).length === 1, "the stored mobile form")
 
     state.events.push({
       type: "session.inbox.delivered",
@@ -1198,6 +1357,7 @@ test("the inbox pre-check blocks a check when another instance queued the note",
 
       await first.state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
+      await until(() => storedForms(storage).length === 1, "the first stored form")
       assert.equal(first.state.generateCount, 1)
       assert.equal(storedForms(storage)[0].inboxID, "item_1")
       await untilIdle(first.state)

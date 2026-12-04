@@ -84,6 +84,11 @@ type StoredForm = {
   at?: number
 }
 
+type DesktopPending = {
+  note: Note
+  at: number
+}
+
 type GlobalState = {
   enabled: boolean
   known: string[]
@@ -105,6 +110,7 @@ const STATE_VERSION = 2
 const SESSION_PREFIX = "session:"
 const FORM_PREFIX = "form:"
 const PRESENCE_PREFIX = "presence:"
+const DESKTOP_NOTE_PREFIX = "desktop-note:"
 const SETTINGS_WRITE_TTL_MS = 5_000
 const SETTINGS_WRITE_ATTEMPTS = 8
 const SETTINGS_WRITE_RETRY_MS = 25
@@ -258,6 +264,37 @@ function formStorageKey(formID: string): string {
 
 function presenceStorageKey(sessionID: string): string {
   return `${PRESENCE_PREFIX}${encodeURIComponent(sessionID)}`
+}
+
+function desktopNoteStorageKey(sessionID: string): string {
+  return `${DESKTOP_NOTE_PREFIX}${encodeURIComponent(sessionID)}`
+}
+
+function readDesktopPending(value: any): DesktopPending | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const line = typeof value.note?.line === "string" ? value.note.line.trim() : ""
+  if (!line) return null
+  const tag =
+    typeof value.note?.tag === "string" && value.note.tag.trim()
+      ? value.note.tag.trim()
+      : TAG_YOU_SHOULD_KNOW
+  const explanation = typeof value.note?.explanation === "string" ? value.note.explanation : ""
+  const at = typeof value.at === "number" && Number.isFinite(value.at) ? value.at : 0
+  return {
+    note: { line, tag, ...(explanation ? { explanation } : {}) },
+    at,
+  }
+}
+
+function noteFromInboxItem(value: any): Note | null {
+  const meta = value?.payload?.metadata
+  if (meta?.source !== PLUGIN_NAME || meta?.kind === "settings") return null
+  const line = typeof meta.line === "string" ? meta.line.trim() : ""
+  if (!line) return null
+  const tag =
+    typeof meta.tag === "string" && meta.tag.trim() ? meta.tag.trim() : TAG_YOU_SHOULD_KNOW
+  const explanation = typeof meta.explanation === "string" ? meta.explanation : ""
+  return { line, tag, ...(explanation ? { explanation } : {}) }
 }
 
 function readPresenceAt(value: any): number | null {
@@ -717,7 +754,7 @@ export default Plugin.define({
     const checking = createChecking()
     const waiting = new Map<string, string>()
 
-    async function markKnownLine(raw: string): Promise<void> {
+    async function markKnownLine(raw: string, sessionID?: string): Promise<void> {
       const line = String(raw ?? "").trim()
       if (!line) return
       await refreshGlobal()
@@ -727,6 +764,9 @@ export default Plugin.define({
       }
       state.seen = state.seen.filter((item) => noteKey(item) !== key)
       await persistGlobal()
+      if (sessionID && (await clearDesktopNote(sessionID, line))) {
+        log(`desktop note cleared as known in ${sessionID}`)
+      }
     }
 
     // `/ysk` is registered by every loaded instance because the host keys
@@ -889,6 +929,38 @@ export default Plugin.define({
         return at !== null && Date.now() - at <= DESKTOP_PRESENCE_TTL_MS
       } catch (error) {
         log(`presence read failed in ${sessionID}: ${safeError(error)}`)
+        return false
+      }
+    }
+
+    // A desktop note is plugin state, not a queued session message. It stays
+    // under its own shared key until the person asks, knews or dismisses it, so
+    // a prompt, a file paste or a reload cannot consume it.
+    async function readDesktopNote(sessionID: string): Promise<Note | null> {
+      try {
+        const pending = readDesktopPending(await ctx.storage.get(desktopNoteStorageKey(sessionID)))
+        return pending?.note ?? null
+      } catch (error) {
+        log(`desktop note read failed in ${sessionID}: ${safeError(error)}`)
+        return null
+      }
+    }
+
+    async function storeDesktopNote(sessionID: string, note: Note): Promise<void> {
+      await ctx.storage.set(desktopNoteStorageKey(sessionID), { note, at: Date.now() })
+    }
+
+    async function clearDesktopNote(sessionID: string, line?: string): Promise<boolean> {
+      if (!sessionID) return false
+      try {
+        const key = desktopNoteStorageKey(sessionID)
+        const pending = readDesktopPending(await ctx.storage.get(key))
+        if (!pending) return false
+        if (line && noteKey(pending.note.line) !== noteKey(line)) return false
+        await ctx.storage.remove(key)
+        return true
+      } catch (error) {
+        log(`desktop note clear failed in ${sessionID}: ${safeError(error)}`)
         return false
       }
     }
@@ -1082,6 +1154,66 @@ export default Plugin.define({
       }
     }
 
+    const adopting = new Set<string>()
+
+    // A note produced before the desktop GUI mounted is sitting in the session
+    // inbox. Adopt the latest one into the same plugin-owned store so the
+    // pill/card can read it, then cancel the queued item so the next prompt
+    // cannot deliver it a second time.
+    async function adoptQueuedInboxNote(sessionID: string): Promise<void> {
+      if (!sessionID || adopting.has(sessionID)) return
+      adopting.add(sessionID)
+      try {
+        if (await readDesktopNote(sessionID)) return
+        const client = await mobile()
+        if (!client) return
+
+        let items: any[]
+        try {
+          items = await listInbox(client, sessionID)
+        } catch (error) {
+          log(`inbox adoption read failed in ${sessionID}: ${safeError(error)}`)
+          return
+        }
+
+        let selected: { item: any; note: Note } | undefined
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          const item = items[index]
+          const note = noteFromInboxItem(item)
+          if (note && typeof item?.id === "string" && item.id) {
+            selected = { item, note }
+            break
+          }
+        }
+        if (!selected) return
+
+        // A check could have stored a newer desktop note while the inbox was
+        // being read. Never replace it with an older queued note.
+        if (await readDesktopNote(sessionID)) return
+
+        const inboxID = selected.item.id
+        const note = selected.note
+        await storeDesktopNote(sessionID, note)
+        try {
+          await client.cancelInbox(sessionID, inboxID)
+        } catch (error) {
+          // Do not leave the note both sticky and queued: withdraw the sticky
+          // copy and let the next heartbeat retry the adoption.
+          log(`queued note adoption deferred in ${sessionID}: ${safeError(error)}`)
+          await clearDesktopNote(sessionID, note.line)
+          return
+        }
+
+        if (waiting.get(sessionID) === inboxID) waiting.delete(sessionID)
+        await cancelMobileForms(sessionID, inboxID)
+        log(`adopted queued inbox note in ${sessionID}`)
+      } catch (error) {
+        log(`queued note adoption failed in ${sessionID}: ${safeError(error)}`)
+      } finally {
+        adopting.delete(sessionID)
+      }
+    }
+
     async function cancelInboxNote(sessionID: string, inboxID: string): Promise<void> {
       if (!inboxID) return
       // Clear the local block first. A form answer must never leave `waiting`
@@ -1163,7 +1295,7 @@ export default Plugin.define({
       }
       if (action === "know") {
         try {
-          await markKnownLine(pending.note.line)
+          await markKnownLine(pending.note.line, sessionID)
         } catch (error) {
           log(`mobile known save failed in ${sessionID}: ${safeError(error)}`)
         }
@@ -1325,6 +1457,10 @@ export default Plugin.define({
         }
 
         if (!force) {
+          if (await readDesktopNote(sessionID)) {
+            log(`skip check in ${sessionID}: desktop note pending`)
+            return null
+          }
           if (waiting.has(sessionID)) {
             const present = await inboxHasNote(sessionID)
             if (present !== false) return null
@@ -1394,6 +1530,15 @@ export default Plugin.define({
             // the synthetic note and mobile form so the note is not lost.
             log(`AFK delivery failed in ${sessionID}: ${safeError(error)}; using the inbox note`)
           }
+        } else if (await desktopPresent(sessionID)) {
+          // The desktop pill/card reads this plugin-owned note through the RPC.
+          // It is not a session-inbox item, so a prompt cannot deliver or clear
+          // it; only Ask, Knew this or Dismiss can.
+          state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
+          await persistGlobal()
+          await storeDesktopNote(sessionID, note)
+          log(`check ${record.checks} in ${sessionID}: desktop note (${note.tag})`)
+          return note
         }
 
         const item = await ctx.session.synthetic({
@@ -1575,10 +1720,10 @@ export default Plugin.define({
               required: ["line"],
               additionalProperties: false,
             },
-            execute: async (input: any) => {
+            execute: async (input: any, context: any) => {
               const line = String(input?.line ?? "").trim()
               if (!line) return { content: "Nothing to record." }
-              await markKnownLine(line)
+              await markKnownLine(line, context?.sessionID)
               return { content: `Noted as known: ${line}` }
             },
           })
@@ -1606,13 +1751,28 @@ export default Plugin.define({
       registrations.push(
         await ctx.rpc.register(YskRpc, {
           markKnown: async (input: any) => {
-            await markKnownLine(String(input?.line ?? ""))
+            const sessionID = String(input?.sessionID ?? "").trim()
+            await markKnownLine(String(input?.line ?? ""), sessionID)
             return { ok: true }
           },
-          status: async (input: any) => checking.status(input?.sessionID),
+          status: async (input: any) => {
+            const sessionID = String(input?.sessionID ?? "").trim()
+            const result = checking.status(sessionID)
+            const note = sessionID ? await readDesktopNote(sessionID) : null
+            return note ? { ...result, note } : result
+          },
+          dismiss: async (input: any) => {
+            const sessionID = String(input?.sessionID ?? "").trim()
+            const line = String(input?.line ?? "").trim()
+            if (sessionID && line) await clearDesktopNote(sessionID, line)
+            return { ok: true }
+          },
           presence: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
-            if (sessionID) await rememberDesktopPresence(sessionID)
+            if (sessionID) {
+              await rememberDesktopPresence(sessionID)
+              await adoptQueuedInboxNote(sessionID)
+            }
             return { ok: true }
           },
         }),
