@@ -102,7 +102,9 @@ does not create a mobile form, and a desktop mount cancels a form that already
 exists. The inbox note is not cancelled: the desktop pill/card is still the
 surface for that note. If the host DELETE fails or the phone service is
 temporarily unavailable, the form record is kept and the next heartbeat retries;
-a 404 or 410 means the host form is already gone.
+a 404 or 410 means the host form is already gone. An explicit rejection clears
+the desktop cancellation marker, so closing the form on the phone still settles
+the inbox note.
 
 The plugin asks the local OpenCode service for registered push devices before
 it creates a form. If there is no device, it sends nothing extra and mobile keeps

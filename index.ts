@@ -951,6 +951,14 @@ export default Plugin.define({
       }
     }
 
+    async function forgetPresenceCancel(formID: string): Promise<void> {
+      try {
+        await ctx.storage.remove(presenceCancelStorageKey(formID))
+      } catch (error) {
+        log(`presence cancel remove failed: ${safeError(error)}`)
+      }
+    }
+
     function rememberEarlyFormEvent(id: string, sessionID: string, type: string, answer?: unknown): void {
       const now = Date.now()
       for (const [key, event] of earlyFormEvents) {
@@ -1188,8 +1196,10 @@ export default Plugin.define({
         try {
           await client.cancelForm(sessionID, formID)
         } catch (error) {
-          // Keep both the shared record and local tracking so a later heartbeat
-          // can retry after a transient service failure.
+          // A definitive rejection means no desktop cancellation event will
+          // follow, so the marker must not misclassify a phone-side cancel.
+          // Keep the form record for the next heartbeat and retry.
+          if (typeof (error as any)?.status === "number") await forgetPresenceCancel(formID)
           log(`desktop form cancel failed in ${sessionID}: ${safeError(error)}`)
           continue
         }

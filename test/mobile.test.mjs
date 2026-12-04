@@ -150,6 +150,10 @@ function storedForms(storage) {
     .map(([, value]) => value)
 }
 
+function presenceCancelMarker(storage, formID) {
+  return storage.values.get(`presence-cancel:${encodeURIComponent(formID)}`)
+}
+
 function sessionRecord(storage, sessionID) {
   return storage.values.get(`session:${encodeURIComponent(sessionID)}`)
 }
@@ -870,13 +874,52 @@ test("a failed desktop form cancel keeps the stored form and retries", async () 
     assert.equal(fake.state.formCancels.length, 0, "the first DELETE failed")
     assert.equal(storedForms(storage).length, 1, "the stored form survives for retry")
     assert.equal(storedForms(storage)[0].formID, formID)
+    assert.equal(
+      presenceCancelMarker(storage, formID),
+      undefined,
+      "a rejected DELETE clears the stale marker",
+    )
 
-    // The next heartbeat retries the DELETE and only then forgets the form.
+    // The next heartbeat writes a fresh marker, retries the DELETE and only
+    // then forgets the form.
     await first.state.rpc.presence({ sessionID: SESSION })
     await until(() => fake.state.formCancels.length === 1, "the retried form cancel")
     await until(() => storedForms(storage).length === 0, "the retried form removal")
     assert.equal(fake.state.formCancels[0].formID, formID)
+    assert.equal(typeof presenceCancelMarker(storage, formID)?.at, "number", "the retry keeps a fresh marker")
     assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
+  })
+})
+
+test("a phone cancel after a rejected desktop cancel still removes the inbox note", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    const second = await start()
+
+    await second.state.hook({ sessionID: SESSION })
+    await until(() => storedForms(storage).length === 1, "the second instance's stored form")
+    const formID = storedForms(storage)[0].formID
+
+    fake.state.formCancelFailures = 1
+    await first.state.rpc.presence({ sessionID: SESSION })
+    assert.equal(storedForms(storage).length, 1, "the rejected form stays for retry")
+    assert.equal(
+      presenceCancelMarker(storage, formID),
+      undefined,
+      "the failed DELETE must not leave a desktop marker",
+    )
+
+    // The person closes the duplicate form on the phone before a retry. With
+    // the marker gone this is a normal phone cancel and settles the inbox.
+    second.state.events.push({
+      type: "form.cancelled",
+      data: { id: formID, sessionID: SESSION },
+    })
+
+    await until(() => fake.state.inboxCancels.length === 1, "the phone inbox cancel")
+    await until(() => storedForms(storage).length === 0, "the phone form removal")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(presenceCancelMarker(storage, formID), undefined)
   })
 })
 
@@ -920,11 +963,13 @@ test("a 404 or 410 from the host still clears the stored form", async () => {
     await withMobilePlugin(async ({ fake, state, storage }) => {
       await state.hook({ sessionID: SESSION })
       await until(() => storedForms(storage).length === 1, "the mobile form")
+      const formID = storedForms(storage)[0].formID
       fake.state.formCancelStatus = status
 
       await state.rpc.presence({ sessionID: SESSION })
 
       await until(() => storedForms(storage).length === 0, `the ${status} form removal`)
+      assert.equal(typeof presenceCancelMarker(storage, formID)?.at, "number", "the marker stays for a late event")
       assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
     })
   }
