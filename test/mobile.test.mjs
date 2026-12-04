@@ -543,13 +543,21 @@ test("the form payload uses the field title and description the phone shows", ()
   assert.equal(formPayload({ line: "A plain line.", tag: "You should know" }).fields[0].title, "You should know")
 })
 
-test("answers map to ask, know or dismiss and never throw", () => {
+test("answers map exact options and forward custom text as ask", () => {
   assert.equal(answerAction({ action: "ask" }), "ask")
   assert.equal(answerAction({ action: "know" }), "know")
   assert.equal(answerAction({ action: "dismiss" }), "dismiss")
   assert.equal(answerAction({ action: ["know"] }), "know")
-  assert.equal(answerAction({ action: "tell it what to do instead" }), "dismiss")
+  assert.deepEqual(answerAction({ action: "Ask about the release order" }), {
+    action: "ask",
+    text: "Ask about the release order",
+  })
+  assert.deepEqual(answerAction("Tell it what to do instead"), {
+    action: "ask",
+    text: "Tell it what to do instead",
+  })
   assert.equal(answerAction({ action: "" }), "dismiss")
+  assert.equal(answerAction({ action: "   " }), "dismiss")
   assert.equal(answerAction({}), "dismiss")
   assert.equal(answerAction(null), "dismiss")
   assert.equal(answerAction(undefined), "dismiss")
@@ -561,6 +569,15 @@ test("the ask prompt carries the note line and the explanation", () => {
   assert.match(prompt, /The build writes to the release directory/)
   assert.match(prompt, /artifact is written before the test gate/)
   assert.match(prompt, /Please explain/)
+})
+
+test("the ask prompt appends a custom answer as the person's instruction", () => {
+  const prompt = askPrompt(NOTE, "Check the release script before rerunning the gate.")
+  assert.match(prompt, /The build writes to the release directory/)
+  assert.match(prompt, /artifact is written before the test gate/)
+  assert.match(prompt, /The person added this instruction:/)
+  assert.match(prompt, /Check the release script before rerunning the gate\./)
+  assert.match(prompt, /Address the note with that instruction in mind\./)
 })
 
 test("the AFK prompt carries the note and the three triage instructions", () => {
@@ -698,7 +715,7 @@ test("a form reply of know records the line and cancels the inbox note", async (
   })
 })
 
-test("an unknown or free-text form answer dismisses the note without throwing", async () => {
+test("an empty form answer still dismisses the note", async () => {
   await withMobilePlugin(async ({ fake, state }) => {
     await state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the mobile form")
@@ -708,13 +725,85 @@ test("an unknown or free-text form answer dismisses the note without throwing", 
       data: {
         id: fake.state.forms[0].response.id,
         sessionID: SESSION,
-        answer: { action: "tell it what to do instead" },
+        answer: { action: "   " },
       },
     })
 
     await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
     assert.equal(state.prompts.length, 0)
     assert.equal(state.saved?.known?.length ?? 0, 0)
+  })
+})
+
+test("a custom form answer carries the note and the person's text to the agent", async () => {
+  const instruction = "Check the release script before rerunning the gate."
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+
+    state.events.push({
+      type: "form.replied",
+      data: {
+        id: fake.state.forms[0].response.id,
+        sessionID: SESSION,
+        answer: { action: instruction },
+      },
+    })
+
+    await until(() => state.prompts.length === 1, "the ask prompt")
+    assert.match(state.prompts[0].text, /The build writes to the release directory/)
+    assert.match(state.prompts[0].text, /artifact is written before the test gate/)
+    assert.match(state.prompts[0].text, /The person added this instruction:/)
+    assert.match(state.prompts[0].text, /Check the release script before rerunning the gate\./)
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(state.saved?.known?.length ?? 0, 0)
+  })
+})
+
+test("a desktop presence suppresses the form; a mobile-only session still gets one", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.rpc.presence({ sessionID: SESSION })
+    await state.hook({ sessionID: SESSION })
+    await until(() => state.saved?.seen?.length === 1, "the desktop check")
+    assert.equal(fake.state.forms.length, 0, "the desktop must not get a duplicate form")
+  })
+
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile-only form")
+    assert.equal(fake.state.forms[0].sessionID, SESSION)
+  })
+})
+
+test("desktop presence leaves an existing form and the inbox note alone", async () => {
+  await withMobilePlugin(async ({ fake, state, storage }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+    const formID = fake.state.forms[0].response.id
+
+    await state.rpc.presence({ sessionID: SESSION })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    assert.equal(fake.state.formCancels.length, 0, "presence must not cancel an existing form")
+    assert.equal(fake.state.inboxCancels.length, 0, "presence must not cancel the inbox note")
+    assert.deepEqual(fake.state.inbox, [{ id: "item_1" }])
+    assert.equal(storedForms(storage).length, 1)
+    assert.equal(storedForms(storage)[0].formID, formID)
+  })
+})
+
+test("desktop presence from one instance suppresses a form created by another", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    const second = await start()
+
+    await first.state.rpc.presence({ sessionID: SESSION })
+    await second.state.hook({ sessionID: SESSION })
+
+    await until(() => storage.values.get("state")?.seen?.length === 1, "the second instance's check")
+    assert.equal(fake.state.forms.length, 0, "the shared presence must suppress the form")
+    assert.equal(storedForms(storage).length, 0)
   })
 })
 

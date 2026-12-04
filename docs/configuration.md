@@ -92,13 +92,23 @@ forms and push a notification for them. With `mobileForms` left at its default
 - the card header is the note tag (`You should know` or `Heads up`);
 - the body is the note line;
 - the choices are `Ask agent`, `Knew this` and `Dismiss`;
-- free text or any unknown answer is treated as `Dismiss`.
+- a typed custom answer is sent with the note as an `Ask agent` instruction;
+  an empty answer is treated as `Dismiss`.
+
+The desktop GUI also renders the note. While a session is mounted there, the
+GUI sends a presence heartbeat on mount, on session change and about every 30
+seconds. If that session had desktop presence in the last 90 seconds, the plugin
+does not create a new mobile form. Presence does not cancel or otherwise touch a
+form that already exists, and it never touches the inbox note; an existing form
+is left for the person to dismiss on the phone.
 
 The plugin asks the local OpenCode service for registered push devices before
 it creates a form. If there is no device, it sends nothing extra and mobile keeps
 the host's synthetic session-update card. The device check is cached for about
 a minute. Dismissing the desktop card, delivering the inbox note, or closing the
 form on the phone cancels the other side; answering the form settles both.
+Answering with custom text queues a prompt that contains the note and the
+person's instruction.
 
 Set `"mobileForms": false` to keep all notes on the synthetic-message path.
 Discovery and API failures are logged without credentials and never block the

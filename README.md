@@ -16,6 +16,8 @@ what to do next.
 >
 > ![The You should know pill and card](docs/assets/card.svg)
 
+Add `"plugins": ["opencode-you-should-know"]` to your `opencode.json(c)`; OpenCode fetches it from [npm](https://www.npmjs.com/package/opencode-you-should-know). There is no separate npm install step.
+
 ## Early access (pre-1.0)
 
 > **Early access (pre-1.0).** This is pre-release software: options, persisted
@@ -77,13 +79,18 @@ it to keep a premium coding session while the observer runs on a cheaper model.
     send it.
 - The note waits for your next prompt. It does not interrupt the running agent.
 - On the native mobile app, the same note arrives as a server question form
-  with **Ask agent**, **Knew this** and **Dismiss**. This needs a registered
-  push device and the server part; the native app does not load GUI plugins.
+  with **Ask agent**, **Knew this** and **Dismiss**, plus a free-text answer.
+  This needs a registered push device and the server part; the native app does
+  not load GUI plugins.
+- When the desktop GUI has the session open, it suppresses new mobile forms for
+  that session; a form that already exists is left for you to dismiss. A typed
+  mobile answer is sent to the main agent together with the note.
 
 The pretty pill and card are a desktop GUI part. The mobile app renders the
 server form itself and shows "Needs your input" in the timeline; that layout
-belongs to the host client. When no push device is registered, mobile keeps the
-host’s synthetic session-update card and the plugin sends no form.
+belongs to the host client. When no push device is registered, or the session is
+mounted in the desktop GUI, mobile keeps the host’s synthetic session-update
+card instead of a new form.
 
 ## Not available until 1.0.0
 
@@ -145,7 +152,7 @@ result, dedupes it against `seen`/`known`, and posts it with
 | Option | Default | What it does |
 |---|---:|---|
 | `enabled` | `true` | Turn the observer off without removing the plugin. |
-| `mobileForms` | `true` | Send a server form to the native mobile app when a push device is registered. |
+| `mobileForms` | `true` | Send a server form to the native mobile app when a push device is registered and the desktop GUI has not been active on that session recently. |
 | `afk` | `false` | Hand each new note to the main agent to triage with its own tools instead of leaving a card to answer. |
 | `observerModel` | unset | `"provider/model"` or `{ "providerID", "id", "variant" }` for the side call. Unset uses the session model. |
 | `projects` | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
@@ -270,7 +277,7 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | No pill | Fewer than 8 assistant messages, a note already waiting, out of scope, disabled, or the session hit `maxChecks`. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
-| Mobile shows a session update card, not a question | No push device is registered, or `mobileForms` is `false`. The desktop pill/card is a GUI part; mobile uses server forms when push is available. |
+| Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
 | Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. |

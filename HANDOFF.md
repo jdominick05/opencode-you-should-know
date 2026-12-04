@@ -39,6 +39,18 @@
 - Early-access docs: README status and the "Not available until 1.0.0" list,
   plus the release docs gate (badge cache-buster and handoff version).
 
+## In flight (issue #21)
+
+- Branch `fix/21-form-ux` from `74b7dd9`. The desktop GUI sends a `presence`
+  heartbeat for the mounted session; the server stores the last desktop
+  activity in shared plugin storage. A session with desktop presence in the last
+  90 seconds does not get a new mobile form. Presence never cancels an existing
+  form and never touches the inbox note; an existing form is left for the person
+  to dismiss. A custom form answer is forwarded to the agent with the note
+  instead of being dismissed. Tests: 113.
+- PR: [#24](https://github.com/jdominick05/opencode-you-should-know/pull/24),
+  awaiting review.
+
 ## Next step
 
 1. 1.0.0: set the release criteria and flip the docs-check early-access marker
@@ -59,7 +71,14 @@
   and the native app uses server forms.
 - Mobile uses the local HTTP API, not the plugin RPC; no form without a push
   device.
-- Unknown/free-text form answers mean dismiss.
+- The desktop GUI is the preferred surface: its presence heartbeat suppresses
+  new mobile forms. Presence is per session, held in shared plugin storage so
+  every loaded instance sees it, and lasts about 90 seconds. It does not cancel
+  an existing form or the inbox note; an existing form is left for the person to
+  dismiss.
+- Exact form answers `ask`, `know` and `dismiss` keep their meaning. Any other
+  non-empty string is the person's custom answer and goes to the agent as an
+  `ask` instruction; an empty answer dismisses.
 - Session and form state are per-key; the cross-instance lease is a filesystem
   election because `ctx.storage` has no compare-and-swap.
 - `/ysk` registers in every instance; the host keys commands by name; a short
