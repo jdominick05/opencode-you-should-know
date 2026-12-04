@@ -336,6 +336,11 @@ test("a compacted context resets the cadence instead of blocking it", async () =
       () => calls === 1 && sessionRecord(storage, SESSION)?.lastAssistant === 8,
       "the first check and its high-water mark",
     )
+    // Let the first check release the lease before starting the next one.
+    await until(
+      async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+      "the first check to finish",
+    )
 
     // Compaction shrank the transcript from 8 assistant messages to 4. The
     // persisted mark is still 8, so the raw difference is negative.
@@ -402,6 +407,10 @@ test("a stale instance cannot roll back session progress or reset the budget", a
     await until(
       () => calls === 1 && sessionRecord(storage, SESSION)?.checks === 1,
       "the first session check",
+    )
+    await until(
+      async () => (await first.state.rpc.status({ sessionID: SESSION })).checking === false,
+      "the first session check to finish",
     )
 
     // This instance loaded `checks: 1` and keeps that snapshot in memory.
@@ -600,6 +609,10 @@ test("the lease is released after an early cap return", async () => {
     await until(
       () => calls === 1 && sessionRecord(storage, sessionID)?.checks === 1,
       "the first check",
+    )
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the first check to finish",
     )
     setMessages([...messages, ...messages.slice(0, 2)])
     await state.hook({ sessionID })
