@@ -98,6 +98,7 @@ type State = GlobalState & {
 type Settings = ReturnType<typeof readSettings>
 
 const FORMS_MAX = 20
+const DESKTOP_PRESENCE_TTL_MS = 90_000
 const STATE_KEY = "state"
 const STATE_VERSION = 2
 const SESSION_PREFIX = "session:"
@@ -804,6 +805,7 @@ export default Plugin.define({
     const mobileByForm = new Map<string, MobileForm>()
     const mobileByInbox = new Map<string, string>()
     const earlyFormEvents = new Map<string, EarlyFormEvent>()
+    const desktopPresence = new Map<string, number>()
     const EARLY_FORM_TTL_MS = 60_000
     const EARLY_FORM_MAX = 20
     let mobileClient: any | null | undefined
@@ -812,6 +814,25 @@ export default Plugin.define({
 
     function inboxKey(sessionID: string, inboxID: string): string {
       return `${sessionID}\u0000${inboxID}`
+    }
+
+    function rememberDesktopPresence(sessionID: string): void {
+      const now = Date.now()
+      desktopPresence.delete(sessionID)
+      desktopPresence.set(sessionID, now)
+      if (desktopPresence.size <= SESSIONS_MAX) return
+      const oldest = desktopPresence.keys().next().value
+      if (typeof oldest === "string") desktopPresence.delete(oldest)
+    }
+
+    function desktopPresent(sessionID: string): boolean {
+      const last = desktopPresence.get(sessionID)
+      if (last === undefined) return false
+      if (Date.now() - last > DESKTOP_PRESENCE_TTL_MS) {
+        desktopPresence.delete(sessionID)
+        return false
+      }
+      return true
     }
 
     function rememberEarlyFormEvent(id: string, sessionID: string, type: string, answer?: unknown): void {
@@ -896,6 +917,10 @@ export default Plugin.define({
 
     async function attachMobileForm(sessionID: string, note: Note, inboxID: string): Promise<void> {
       if (!options.mobileForms || !inboxID) return
+      if (desktopPresent(sessionID)) {
+        log(`mobile form skipped in ${sessionID}: desktop present`)
+        return
+      }
       const client = await mobile()
       if (!client || !(await hasPushDevice(client))) return
 
@@ -904,6 +929,19 @@ export default Plugin.define({
         const formID = typeof created?.id === "string" ? created.id : ""
         if (!formID) {
           log(`mobile form failed in ${sessionID}: no id returned`)
+          return
+        }
+
+        // The desktop may have mounted while the create request was in flight.
+        // Its presence cancel ran before this form had an id, so drop the form
+        // here rather than leaving a duplicate next to the desktop card.
+        if (desktopPresent(sessionID)) {
+          try {
+            await client.cancelForm(sessionID, formID)
+          } catch (error) {
+            log(`late mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+          }
+          log(`mobile form discarded in ${sessionID}: desktop present`)
           return
         }
 
@@ -1069,9 +1107,10 @@ export default Plugin.define({
       // Cancel the inbox item that belongs to this form, not whichever item
       // happens to be newest in `waiting` after a forced check.
       await cancelInboxNote(sessionID, pending.inboxID)
-      if (action === "ask") {
+      const instruction = typeof action === "object" ? action.text : ""
+      if (action === "ask" || instruction) {
         try {
-          await ctx.session.prompt({ sessionID, text: askPrompt(pending.note) })
+          await ctx.session.prompt({ sessionID, text: askPrompt(pending.note, instruction) })
         } catch (error) {
           log(`mobile ask failed in ${sessionID}: ${safeError(error)}`)
         }
@@ -1526,6 +1565,16 @@ export default Plugin.define({
             return { ok: true }
           },
           status: async (input: any) => checking.status(input?.sessionID),
+          presence: async (input: any) => {
+            const sessionID = String(input?.sessionID ?? "").trim()
+            if (sessionID) {
+              rememberDesktopPresence(sessionID)
+              // The desktop card is the better surface while it is mounted.
+              // Remove a duplicate mobile form, but keep the inbox note.
+              await cancelMobileForms(sessionID)
+            }
+            return { ok: true }
+          },
         }),
       )
     } catch (error) {

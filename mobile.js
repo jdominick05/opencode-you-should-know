@@ -299,37 +299,54 @@ export function formPayload(note) {
 }
 
 /**
- * Map an answer to one of the three actions. Free text, an unknown option, a
- * missing answer or a malformed payload all become `dismiss`.
+ * Map an answer to one of the three actions. Exact `ask`, `know` and `dismiss`
+ * keep their meaning. Any other non-empty string is the host's custom answer,
+ * so it becomes an `ask` with the person's text. Empty or malformed answers
+ * still become `dismiss`.
  *
  * @param {unknown} answer
+ * @returns {"ask" | "know" | "dismiss" | { action: "ask", text: string }}
  */
 export function answerAction(answer) {
   let value = answer
   if (value && typeof value === "object" && !Array.isArray(value)) value = value.action
   if (Array.isArray(value)) value = value[0]
-  const text = typeof value === "string" ? value.trim().toLowerCase() : ""
-  if (text === "ask") return "ask"
-  if (text === "know") return "know"
-  return "dismiss"
+  if (typeof value !== "string") return "dismiss"
+  const text = value.trim()
+  const action = text.toLowerCase()
+  if (action === "ask") return "ask"
+  if (action === "know") return "know"
+  if (action === "dismiss") return "dismiss"
+  return text ? { action: "ask", text } : "dismiss"
 }
 
 /**
- * The prompt sent when the person chooses `Ask agent` on the phone.
+ * The prompt sent when the person chooses `Ask agent` on the phone or types a
+ * custom answer. `extra` is the person's own instruction, kept verbatim.
  *
  * @param {{ line: string, tag: string, explanation?: string }} note
+ * @param {string} [extra]
  */
-export function askPrompt(note) {
+export function askPrompt(note, extra) {
   const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
   const line = String(note?.line ?? "").trim()
   const explanation = String(note?.explanation ?? "").trim()
+  const instruction = String(extra ?? "").trim()
   return [
     "The side observer left this note in my session:",
     "",
     `**${tag}** \u00b7 ${line}`,
     ...(explanation ? ["", explanation] : []),
     "",
-    "Please explain what it means for this session, why it matters, and what I should do about it.",
+    ...(instruction
+      ? [
+          "The person added this instruction:",
+          "",
+          instruction,
+          "",
+          "Address the note with that instruction in mind.",
+        ]
+      : ["Please explain what it means for this session, why it matters, and what I should do about it."]),
   ].join("\n")
 }
 

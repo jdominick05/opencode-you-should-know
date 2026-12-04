@@ -56,32 +56,38 @@ of scope, under the cadence, or already holding a pending note.
 ## Mobile shows a “Session update” card, not the note form
 
 The pill and popover are a desktop GUI part. On the native mobile app the plugin
-uses a server form instead, but only when both are true:
+uses a server form instead, but only when all of these are true:
 
 1. `mobileForms` is not `false` (the default is `true`).
 2. The phone has registered as a push device with this OpenCode service.
+3. The session is not mounted in the desktop GUI.
 
 Check **Settings → Notifications** (or the app’s push-device screen) and make
 sure notifications are enabled for the phone. The plugin checks the local
 `/api/experimental/push` endpoint before every note and caches the answer for
 about a minute. If there is no device, it intentionally sends no form and the
-host keeps the synthetic session-update card.
+host keeps the synthetic session-update card. The desktop GUI sends a presence
+heartbeat about every 30 seconds; presence in the last 90 seconds suppresses the
+duplicate form, so close the desktop session (or let the heartbeat lapse) before
+expecting a phone form for the same session.
 
 ## The mobile form did not go away
 
-The plugin cancels the form when the desktop card is dismissed, marked known or
-asked, when the inbox note is delivered, or when the form is closed on the
-phone. If a form is left behind, it is host UI state; closing it sends
-`form.cancelled`, which also cancels the queued inbox note. A free-text answer
-on the phone is treated as dismiss and never throws.
+The plugin cancels the form when the desktop GUI mounts the session, when the
+desktop card is dismissed, marked known or asked, when the inbox note is
+delivered, or when the form is closed on the phone. A desktop mount cancels only
+the duplicate form; the inbox note and desktop card stay. If a form is left
+behind, it is host UI state; closing it sends `form.cancelled`, which also
+cancels the queued inbox note. A free-text answer is sent to the agent with the
+note; an empty answer dismisses the note.
 
 ## Mobile form actions seem slow
 
-The phone talks to the local service, not to the model. `Ask agent` first
-cancels the queued note, then queues a normal prompt with the note line and
-explanation. The agent answers on its next turn. Discovery and API calls time
-out after about eight seconds, and a failure falls back to the existing desktop
-and synthetic-note behavior.
+The phone talks to the local service, not to the model. `Ask agent` and a typed
+custom answer first cancel the queued note, then queue a normal prompt with the
+note line, explanation and any custom instruction. The agent answers on its next
+turn. Discovery and API calls time out after about eight seconds, and a failure
+falls back to the existing desktop and synthetic-note behavior.
 
 ## The note did not interrupt the agent
 

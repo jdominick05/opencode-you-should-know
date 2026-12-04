@@ -39,6 +39,15 @@
 - Early-access docs: README status and the "Not available until 1.0.0" list,
   plus the release docs gate (badge cache-buster and handoff version).
 
+## In flight (issue #21)
+
+- Branch `fix/21-form-ux` from `74b7dd9`. The desktop GUI sends a `presence`
+  heartbeat for the mounted session; the server remembers the last desktop
+  activity and skips or cancels the duplicate mobile form, keeping the inbox
+  note. A custom form answer is forwarded to the agent with the note instead of
+  being dismissed. Tests: 112.
+- PR: pending review.
+
 ## Next step
 
 1. 1.0.0: set the release criteria and flip the docs-check early-access marker
@@ -59,7 +68,12 @@
   and the native app uses server forms.
 - Mobile uses the local HTTP API, not the plugin RPC; no form without a push
   device.
-- Unknown/free-text form answers mean dismiss.
+- The desktop GUI is the preferred surface: its presence heartbeat suppresses
+  the duplicate mobile form, and a desktop mount cancels an existing form but
+  keeps the inbox note. Presence is per session and lasts about 90 seconds.
+- Exact form answers `ask`, `know` and `dismiss` keep their meaning. Any other
+  non-empty string is the person's custom answer and goes to the agent as an
+  `ask` instruction; an empty answer dismisses.
 - Session and form state are per-key; the cross-instance lease is a filesystem
   election because `ctx.storage` has no compare-and-swap.
 - `/ysk` registers in every instance; the host keys commands by name; a short

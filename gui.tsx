@@ -215,9 +215,24 @@ export default Plugin.define({
 
         void tick()
         const timer = setInterval(tick, 1500)
+
+        // Tell the server this session is mounted on the desktop. It suppresses
+        // the duplicate mobile form and keeps the desktop pill/card instead.
+        const presence = async () => {
+          if (!alive) return
+          try {
+            await session.server.client.rpc(YskRpc).presence({ sessionID: session.id })
+          } catch {
+            // The server may be restarting; the next heartbeat retries.
+          }
+        }
+        void presence()
+        const presenceTimer = setInterval(presence, 30_000)
+
         onCleanup(() => {
           alive = false
           clearInterval(timer)
+          clearInterval(presenceTimer)
         })
       },
       { equals: (previous, next) => previous.key === next.key },
