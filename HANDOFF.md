@@ -43,7 +43,11 @@
   Overrides live under one versioned `settings` storage key and are applied over
   `ctx.options` at startup and before every check, without rewriting
   `opencode.json`. Each write re-reads and merges the latest record, so a stale
-  instance cannot drop a newer setting. The command posts a synthetic card with
+  instance cannot drop a newer setting. The entire read-merge-write holds a
+  `settings:write` mtime lease (5-second TTL, brief retry) so commands in
+  different sessions/instances cannot overwrite each other; a failed lock throws
+  and the command posts "could not be saved" without updating local settings.
+  The command posts a synthetic card with
   `metadata.kind = "settings"` and `resume: false`, which the observer skips.
   Concurrency: OpenCode's command registry is a map keyed by name, so all three
   loaded instances register `ysk` and one invocation runs one handler; the
@@ -64,7 +68,7 @@
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
 - Scope allowlist and `exclude`; parser/scope/observer/mobile/lease/settings
-  tests (92).
+  tests (94).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
@@ -139,7 +143,8 @@
   below the lease TTL.
 - Settings overrides live in one versioned `settings` plugin-storage key and are
   applied over the `opencode.json` options. The config file is never written;
-  `reset` returns to it. Every write merges into the latest record, so a stale
+  `reset` returns to it. Every write holds the `settings:write` mtime lease while
+  it reads, merges and writes the latest record, so a stale or concurrent
   instance cannot replace a newer write, and every check re-reads the record so
   another instance sees a change without a reload.
 - `/ysk` is registered by every plugin instance. OpenCode's command registry is

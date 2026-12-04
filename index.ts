@@ -39,6 +39,7 @@ import {
 } from "./lease.js"
 import {
   SETTINGS_KEY,
+  SETTINGS_WRITE_KEY,
   SETTING_LIMITS,
   applyListChange,
   applyOverrides,
@@ -98,6 +99,9 @@ const STATE_KEY = "state"
 const STATE_VERSION = 2
 const SESSION_PREFIX = "session:"
 const FORM_PREFIX = "form:"
+const SETTINGS_WRITE_TTL_MS = 5_000
+const SETTINGS_WRITE_ATTEMPTS = 8
+const SETTINGS_WRITE_RETRY_MS = 25
 
 type Options = {
   enabled: boolean
@@ -468,6 +472,17 @@ async function loadState(ctx: any): Promise<State> {
   return state
 }
 
+async function acquireSettingsWriteLease(): Promise<any> {
+  for (let attempt = 0; attempt < SETTINGS_WRITE_ATTEMPTS; attempt++) {
+    const lease = await acquireCheckLease(SETTINGS_WRITE_KEY, { ttlMs: SETTINGS_WRITE_TTL_MS })
+    if (lease) return lease
+    if (attempt + 1 < SETTINGS_WRITE_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, SETTINGS_WRITE_RETRY_MS))
+    }
+  }
+  throw new Error("settings write lease is held by another instance")
+}
+
 async function readStoredSettings(ctx: any): Promise<Settings | null> {
   try {
     return readSettings(await ctx.storage.get(SETTINGS_KEY))
@@ -547,24 +562,35 @@ export default Plugin.define({
 
     function persistSettings(patch: SettingsPatch): Promise<Settings> {
       const work = saveChain.then(async () => {
-        // Read the latest record immediately before the write. A stale instance
-        // therefore merges its patch into a newer write instead of replacing it.
-        // List edits are a function so they rebase on the latest list too.
-        let stored: unknown
+        // The settings record is shared by every session and instance, so the
+        // whole read-merge-write must hold a cross-instance lock. `saveChain`
+        // only orders work inside this instance. Update local state after the
+        // write succeeds so a failed lock cannot report an unacknowledged change.
+        let lease: any = null
         try {
-          stored = await ctx.storage.get(SETTINGS_KEY)
-        } catch (error) {
-          throw new Error(`settings read failed: ${String(error)}`)
+          lease = await acquireSettingsWriteLease()
+          let stored: unknown
+          try {
+            stored = await ctx.storage.get(SETTINGS_KEY)
+          } catch (error) {
+            throw new Error(`settings read failed: ${String(error)}`)
+          }
+          const latest = readSettings(stored)
+          const latestOptions = applyOverrides(baseOptions, latest.overrides)
+          const resolved = typeof patch === "function" ? patch(latest, latestOptions) : patch
+          const merged = mergeSettings(latest, resolved)
+          await ctx.storage.set(SETTINGS_KEY, merged)
+          settings = merged
+          options = applyOverrides(baseOptions, merged.overrides)
+          state.enabled = options.enabled
+          return merged
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`settings write lease release failed: ${String(error)}`)
+          }
         }
-        const latest = readSettings(stored)
-        const latestOptions = applyOverrides(baseOptions, latest.overrides)
-        const resolved = typeof patch === "function" ? patch(latest, latestOptions) : patch
-        const merged = mergeSettings(latest, resolved)
-        await ctx.storage.set(SETTINGS_KEY, merged)
-        settings = merged
-        options = applyOverrides(baseOptions, merged.overrides)
-        state.enabled = options.enabled
-        return merged
       })
       saveChain = work.then(
         () => undefined,

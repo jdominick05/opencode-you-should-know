@@ -8,10 +8,12 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import plugin from "../index.ts"
+import { acquireCheckLease, releaseCheckLease } from "../lease.js"
 import { PLUGIN_NAME, noteWasIgnored } from "../lib.js"
 import {
   SETTINGS_KEY,
   SETTINGS_VERSION,
+  SETTINGS_WRITE_KEY,
   applyListChange,
   applyOverrides,
   formatHelp,
@@ -687,6 +689,62 @@ test("two instances see a newer write and a stale instance does not clobber it",
   } finally {
     await teardownSecond()
     await teardownFirst()
+  }
+})
+
+test("concurrent settings writes from two instances keep both overrides", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2, maxChecks: 20 }
+  const first = makeContext({ storage, options })
+  const second = makeContext({ storage, options })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const firstCommand = first.commands.definitions.get("ysk")
+    const secondCommand = second.commands.definitions.get("ysk")
+    assert.ok(firstCommand)
+    assert.ok(secondCommand)
+
+    await Promise.all([
+      firstCommand.execute({
+        sessionID: "ses_settings_lock_a",
+        prompt: { text: "maxChecks 5" },
+        delivery: "queue",
+      }),
+      secondCommand.execute({
+        sessionID: "ses_settings_lock_b",
+        prompt: { text: "enabled off" },
+        delivery: "queue",
+      }),
+    ])
+
+    const stored = storage.values.get(SETTINGS_KEY)
+    assert.equal(stored.overrides.maxChecks, 5, "the budget override must survive")
+    assert.equal(stored.overrides.enabled, false, "the enabled override must survive")
+    assert.equal(settingsWrites(storage), 2)
+    assert.match(first.state.cards.at(-1).text, /maxChecks set to 5/)
+    assert.match(second.state.cards.at(-1).text, /enabled off/)
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+  }
+})
+
+test("a held settings lease fails cleanly without a success card or write", async () => {
+  const held = await acquireCheckLease(SETTINGS_WRITE_KEY, { ttlMs: 120_000 })
+  assert.ok(held, "the test must hold the settings write lease")
+  const storage = memoryStorage()
+  const context = makeContext({ options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    const card = await runCommand(context, "maxChecks 5")
+    assert.match(card.text, /could not be saved/i)
+    assert.doesNotMatch(card.text, /maxChecks set to 5/)
+    assert.equal(settingsWrites(storage), 0, "no write can be acknowledged")
+    assert.equal(storage.values.has(SETTINGS_KEY), false)
+  } finally {
+    await teardown()
+    await releaseCheckLease(held)
   }
 })
 

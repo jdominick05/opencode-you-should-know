@@ -6,6 +6,7 @@
 
 export const SETTINGS_KEY = "settings"
 export const SETTINGS_VERSION = 1
+export const SETTINGS_WRITE_KEY = "settings:write"
 
 /**
  * Same bounds as `readOptions` in index.ts. Integer overrides outside these
