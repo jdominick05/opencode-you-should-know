@@ -32,7 +32,11 @@
 ## Next step
 
 1. Review and merge issue #1 after CI and `node tools/pr-ready.mjs <n> --wait`.
-2. For the next release: bump `package.json` and the lock, update the README
+2. Issue #3, "Early access: label pre-1.0 and state the feature gaps"
+   (https://github.com/jdominick05/opencode-you-should-know/issues/3), branch
+   `docs/3-early-access`. It depends on PR #2 because both touch `README.md` and
+   `HANDOFF.md`.
+3. For the next release: bump `package.json` and the lock, update the README
    badge `&v=<version>`, update this handoff, run `node tools/docs-check.mjs`,
    then publish through the OIDC workflow.
 
