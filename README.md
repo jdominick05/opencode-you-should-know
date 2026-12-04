@@ -16,6 +16,16 @@ what to do next.
 >
 > ![The You should know pill and card](docs/assets/card.svg)
 
+## Early access (pre-1.0)
+
+> **Early access (pre-1.0).** This is pre-release software: options, persisted
+> state and behavior may change without notice between 0.x releases. There is
+> no compatibility, support or response-time guarantee. The package is public
+> on npm for convenience, but it is not promoted until 1.0.0.
+
+See [Not available until 1.0.0](#not-available-until-100) for what is
+deliberately deferred.
+
 ## Quick start
 
 Add the plugin to your global `opencode.json(c)`:
@@ -70,6 +80,33 @@ The pretty pill and card are a desktop GUI part. The mobile app renders the
 server form itself and shows "Needs your input" in the timeline; that layout
 belongs to the host client. When no push device is registered, mobile keeps the
 host’s synthetic session-update card and the plugin sends no form.
+
+## Not available until 1.0.0
+
+The plugin works today, but some things you may expect from a stable package
+are deliberately deferred:
+
+- **Changelog and release notes.** There is no `CHANGELOG.md`, and GitHub
+  Releases are not used before 1.0.0. `HANDOFF.md` tracks the current state.
+- **Feature requests and a public roadmap.** The issue tracker holds internal
+  slices for now; there is no public roadmap or feature-request process.
+- **A bug-report issue template.** Only the internal `slice` template exists.
+  Bug reports with a minimal reproduction are still welcome; see
+  [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Migration guides and a deprecation policy.** 0.x changes ship without a
+  migration path.
+- **A SemVer compatibility guarantee.** 0.x may break in a patch or minor
+  release.
+- **A supported OpenCode version matrix.** Development tracks OpenCode 2.4.3;
+  other versions are untested.
+- **A dedicated docs site or searchable reference.** Documentation is the
+  README plus [`docs/`](docs/).
+- **Localization.** English only.
+- **A community support channel and response commitment.** There is no chat or
+  forum, and fixes are best effort.
+
+Want to try it anyway? The [quick start](#quick-start) above is the supported
+path, and pinning a version keeps a 0.x install from moving under you.
 
 ## How it decides
 

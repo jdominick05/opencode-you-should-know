@@ -3,13 +3,16 @@
 ## State
 
 - Package version: `0.1.3`.
-- `0.1.2` is live on npm. `0.1.3` is the release prepared in issue #4; after
-  merge, `publish.yml` publishes it and `latest` moves to `0.1.3`. The OIDC
-  trusted publisher for `jdominick05/opencode-you-should-know` is active.
+- `0.1.3` is live on npm and `latest`; the published artifact's SLSA
+  provenance is verified. The OIDC trusted publisher for
+  `jdominick05/opencode-you-should-know` is active.
+- Issue #1 / PR #2 merged to `main` as `d184b81`; the 0.1.3 release landed as
+  `2a131f9`.
+- Issue #3, "Early access: label pre-1.0 and state the feature gaps", is PR #6
+  on `docs/3-early-access`. The early-access wording lands in the next release.
+  Do not push to `main`.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
-- Issue #1 / PR #2 merged to `main` as `d184b81`. Issue #3 (early access) is
-  next on `docs/3-early-access`. Do not push to `main`.
 
 ## What landed
 
@@ -29,20 +32,23 @@
 - `scripts/demo-mobile.mjs` and `tools/docs-check.mjs`, both wired into CI.
 - Release docs pass: README npm badge cache-buster and the HANDOFF version line
   are bound to `package.json`.
+- Early-access docs: the README `Early access (pre-1.0)` status and
+  "Not available until 1.0.0" gap list, CONTRIBUTING bug/feature/PR guidance,
+  and the 0.x docs-check marker.
 
 ## Next step
 
-1. Merge the 0.1.3 release PR (issue #4), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.1.3` and provenance
-   is present.
-2. Issue #3, "Early access: label pre-1.0 and state the feature gaps"
-   (https://github.com/jdominick05/opencode-you-should-know/issues/3), branch
-   `docs/3-early-access`.
-3. Before 1.0.0: decide what to do with the old npm versions; keep the release
-   docs pass for every release.
+1. Merge this early-access PR (issue #3); the next release docs pass publishes
+   the updated README to npm.
+2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
+   the early-access marker to stable wording, and decide what to do with the
+   old npm versions.
+3. Keep the release docs pass for every release.
 
 ## Decisions not to relitigate
 
+- 0.x presents as "Early access (pre-1.0)"; npm dist-tags stay unchanged and
+  nothing is unpublished before 1.0.0.
 - The observer is project-allowlisted, not global.
 - The pretty note is a desktop GUI `ComposerPill`; other clients fall back to
   the host's synthetic-message card.
@@ -70,9 +76,11 @@ npm run build:gui
 node tools/pr-ready.mjs --self-test
 node tools/privacy-scan.mjs --self-test
 node tools/privacy-scan.mjs .
+npm pack --dry-run
 ```
 
 ## Known gaps
 
 - The mobile card layout is host-controlled and cannot be styled by the plugin.
+- The docs-check early-access marker flips to stable wording at 1.0.0.
 - Pre-1.0 cleanup: decide what to do with the old npm versions at 1.0.0.
