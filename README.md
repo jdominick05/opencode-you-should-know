@@ -149,6 +149,34 @@ result, dedupes it against `seen`/`known`, and posts it with
 | `maxChecks` | `20` | Hard cap per session. |
 | `maxTranscriptChars` | `60000` | Transcript characters sent to the side model. |
 
+### Change settings with `/ysk`
+
+`/ysk` shows the effective settings and lets you change them without editing
+`opencode.json` or reloading the plugin:
+
+```text
+/ysk                              status: enabled, checks used / maxChecks,
+                                  cadence, transcript cap, mobile forms,
+                                  allowlist/exclude counts, override keys
+/ysk help                         the accepted forms
+/ysk enabled on|off
+/ysk mobileForms on|off
+/ysk every <2-100>
+/ysk minMessages <2-100>
+/ysk maxChecks <1-200>
+/ysk transcript <8000-200000>
+/ysk projects add|remove|set <absolute path>
+/ysk exclude add|remove|set <absolute path>
+/ysk reset [key|all]
+```
+
+Overrides live in plugin storage, not the config file: they apply over the
+`opencode.json` options at startup and to later checks in every loaded plugin
+instance. `reset` removes an override and falls back to the config; `reset all`
+clears every override. Invalid values are refused with the accepted range and
+change nothing. Status and confirmations show counts and keys only, never a
+machine path.
+
 See [configuration](docs/configuration.md) for scope semantics, examples and
 the full cadence.
 
@@ -218,6 +246,7 @@ npm test
 node scripts/demo.mjs
 node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
+node scripts/demo-settings.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

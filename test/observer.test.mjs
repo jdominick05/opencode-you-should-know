@@ -135,7 +135,13 @@ function makeContext({
   initialMessages = messages,
   storage = memoryStorage(),
 } = {}) {
-  const state = { hook: undefined, rpc: undefined, idle: undefined, saved: undefined }
+  const state = {
+    hook: undefined,
+    rpc: undefined,
+    idle: undefined,
+    saved: undefined,
+    commands: new Map(),
+  }
   let currentMessages = initialMessages
   const ctx = {
     options: { mobileForms: false, ...options },
@@ -198,6 +204,22 @@ function makeContext({
           add() {},
         })
         return {}
+      },
+    },
+    command: {
+      async transform(callback) {
+        callback({
+          add(definition) {
+            state.commands.set(definition.name, definition)
+          },
+        })
+        return { async dispose() {} }
+      },
+      async list() {
+        return {
+          location: { directory: "/work/app" },
+          data: [...state.commands.values()].map(({ name, description }) => ({ name, description })),
+        }
       },
     },
     rpc: {

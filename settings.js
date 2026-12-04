@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 jdominick05
+
+// Settings overrides and the `/ysk` command. No OpenCode imports here so the
+// parser, bounds and status text can be tested with plain Node.
+
+export const SETTINGS_KEY = "settings"
+export const SETTINGS_VERSION = 1
+export const SETTINGS_WRITE_KEY = "settings:write"
+
+/**
+ * Same bounds as `readOptions` in index.ts. Integer overrides outside these
+ * ranges are refused instead of clamped, so a typo cannot silently change the
+ * observer's cost or scope.
+ */
+export const SETTING_LIMITS = {
+  every: { min: 2, max: 100 },
+  minMessages: { min: 2, max: 100 },
+  maxChecks: { min: 1, max: 200 },
+  maxTranscriptChars: { min: 8_000, max: 200_000 },
+}
+
+export const SETTING_KEYS = [
+  "enabled",
+  "mobileForms",
+  "every",
+  "minMessages",
+  "maxChecks",
+  "maxTranscriptChars",
+  "projects",
+  "exclude",
+]
+
+const BOOLEAN_KEYS = new Set(["enabled", "mobileForms"])
+const INTEGER_KEYS = new Set(["every", "minMessages", "maxChecks", "maxTranscriptChars"])
+const LIST_KEYS = new Set(["projects", "exclude"])
+
+const COMMAND_ALIASES = {
+  maxchecks: "maxChecks",
+  transcript: "maxTranscriptChars",
+  maxtranscriptchars: "maxTranscriptChars",
+  every: "every",
+  minmessages: "minMessages",
+  mobileforms: "mobileForms",
+  enabled: "enabled",
+  projects: "projects",
+  exclude: "exclude",
+}
+
+const LABELS = {
+  enabled: "enabled",
+  mobileForms: "mobile forms",
+  every: "every",
+  minMessages: "minMessages",
+  maxChecks: "maxChecks",
+  maxTranscriptChars: "transcript",
+  projects: "projects allowlist",
+  exclude: "exclude",
+}
+
+const USAGE = {
+  enabled: "/ysk enabled on|off",
+  mobileForms: "/ysk mobileForms on|off",
+  every: "/ysk every <2-100>",
+  minMessages: "/ysk minMessages <2-100>",
+  maxChecks: "/ysk maxChecks <1-200>",
+  maxTranscriptChars: "/ysk transcript <8000-200000>",
+  projects: "/ysk projects add|remove|set <absolute path>",
+  exclude: "/ysk exclude add|remove|set <absolute path>",
+}
+
+function hasOwn(value, key) {
+  return Object.prototype.hasOwnProperty.call(value, key)
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+/**
+ * A bounded integer, or undefined when the value is not an exact integer in
+ * range. Unlike `readOptions`, this never clamps: command validation must
+ * refuse a bad value rather than accept a nearby one.
+ *
+ * @param {unknown} value
+ * @param {{ min: number, max: number }} limit
+ */
+export function boundedInteger(value, limit) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined
+  if (!Number.isSafeInteger(value)) return undefined
+  if (value < limit.min || value > limit.max) return undefined
+  return value
+}
+
+/**
+ * An absolute POSIX, drive-letter or UNC path. Paths are kept as the person
+ * typed them; scope matching normalises separators and case later.
+ *
+ * @param {string} value
+ */
+export function isAbsolutePath(value) {
+  const text = typeof value === "string" ? value.trim() : ""
+  if (!text) return false
+  if (/[\u0000-\u001f\u007f]/.test(text)) return false
+  if (text.startsWith("/")) return true
+  if (/^[A-Za-z]:[\\/]/.test(text)) return true
+  if (/^\\\\[^\\]/.test(text)) return true
+  return false
+}
+
+function normalizePathEntry(value) {
+  if (typeof value !== "string") return undefined
+  let text = value.trim()
+  if (text.length >= 2) {
+    const first = text[0]
+    const last = text[text.length - 1]
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      text = text.slice(1, -1).trim()
+    }
+  }
+  return isAbsolutePath(text) ? text : undefined
+}
+
+/**
+ * Validate one stored or parsed override. Returns undefined for an invalid
+ * value so a corrupt storage entry cannot widen scope or the budget.
+ *
+ * @param {string} key
+ * @param {unknown} value
+ */
+export function normalizeOverride(key, value) {
+  if (BOOLEAN_KEYS.has(key)) {
+    return typeof value === "boolean" ? value : undefined
+  }
+  if (INTEGER_KEYS.has(key)) {
+    return boundedInteger(value, SETTING_LIMITS[key])
+  }
+  if (LIST_KEYS.has(key)) {
+    if (!Array.isArray(value)) return undefined
+    const seen = new Set()
+    const list = []
+    for (const item of value) {
+      const path = normalizePathEntry(item)
+      if (!path) return undefined
+      const folded = path.replace(/\\/g, "/").toLowerCase()
+      if (seen.has(folded)) continue
+      seen.add(folded)
+      list.push(path)
+    }
+    return list
+  }
+  return undefined
+}
+
+/**
+ * Read the versioned settings record. A missing, older or corrupt record is
+ * treated as no overrides; the config remains the default.
+ *
+ * @param {unknown} raw
+ * @returns {{ version: number, updatedAt: number, overrides: Record<string, unknown> }}
+ */
+export function readSettings(raw) {
+  const empty = { version: SETTINGS_VERSION, updatedAt: 0, overrides: {} }
+  if (!isPlainObject(raw) || raw.version !== SETTINGS_VERSION) return empty
+  const updatedAt =
+    typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0
+      ? Math.floor(raw.updatedAt)
+      : 0
+  const overrides = {}
+  if (isPlainObject(raw.overrides)) {
+    for (const key of SETTING_KEYS) {
+      if (!hasOwn(raw.overrides, key)) continue
+      const value = normalizeOverride(key, raw.overrides[key])
+      if (value !== undefined) overrides[key] = value
+    }
+  }
+  return { version: SETTINGS_VERSION, updatedAt, overrides }
+}
+
+/**
+ * Apply the overrides over the config options without mutating either input.
+ *
+ * @template {Record<string, any>} T
+ * @param {T} base
+ * @param {Record<string, unknown>} overrides
+ * @returns {T}
+ */
+export function applyOverrides(base, overrides) {
+  const result = { ...base }
+  for (const key of SETTING_KEYS) {
+    if (!hasOwn(overrides, key)) continue
+    const value = normalizeOverride(key, overrides[key])
+    if (value === undefined) continue
+    result[key] = Array.isArray(value) ? [...value] : value
+  }
+  return result
+}
+
+/**
+ * Merge a change over the latest stored overrides. A `null` patch value removes
+ * that override. `updatedAt` is monotonic even when the clock moves backwards or
+ * two instances write in the same millisecond.
+ *
+ * @param {{ updatedAt?: number, overrides?: Record<string, unknown> }} latest
+ * @param {Record<string, unknown>} patch
+ */
+export function mergeSettings(latest, patch) {
+  const current = readSettings({
+    version: SETTINGS_VERSION,
+    updatedAt: latest?.updatedAt ?? 0,
+    overrides: latest?.overrides ?? {},
+  })
+  const overrides = { ...current.overrides }
+  for (const [key, value] of Object.entries(patch ?? {})) {
+    if (!SETTING_KEYS.includes(key)) continue
+    if (value === null || value === undefined) {
+      delete overrides[key]
+      continue
+    }
+    const normalized = normalizeOverride(key, value)
+    if (normalized !== undefined) overrides[key] = normalized
+  }
+  const now = Date.now()
+  return {
+    version: SETTINGS_VERSION,
+    updatedAt: Math.max(now, current.updatedAt + 1),
+    overrides,
+  }
+}
+
+function splitFirst(text, count) {
+  const parts = []
+  let rest = text
+  for (let index = 0; index < count; index++) {
+    const at = rest.search(/\s/)
+    if (at < 0) {
+      parts.push(rest)
+      rest = ""
+      break
+    }
+    parts.push(rest.slice(0, at))
+    rest = rest.slice(at).trimStart()
+  }
+  return { parts, rest }
+}
+
+function commandKey(token) {
+  if (!token) return undefined
+  return COMMAND_ALIASES[token.toLowerCase()]
+}
+
+function usageFor(key) {
+  return USAGE[key] ?? "/ysk help"
+}
+
+function error(message, key) {
+  return { kind: "error", message, usage: usageFor(key) }
+}
+
+function parseInteger(key, value) {
+  if (!/^-?\d+$/.test(value)) {
+    return error(`${LABELS[key]} must be an integer from ${SETTING_LIMITS[key].min} to ${SETTING_LIMITS[key].max}.`, key)
+  }
+  const number = Number(value)
+  if (boundedInteger(number, SETTING_LIMITS[key]) === undefined) {
+    return error(`${LABELS[key]} must be an integer from ${SETTING_LIMITS[key].min} to ${SETTING_LIMITS[key].max}.`, key)
+  }
+  return { kind: "set", key, value: number }
+}
+
+function parseBoolean(key, value) {
+  const text = String(value ?? "").toLowerCase()
+  if (text !== "on" && text !== "off") {
+    return error(`${LABELS[key]} must be on or off.`, key)
+  }
+  return { kind: "set", key, value: text === "on" }
+}
+
+function parseList(key, action, path) {
+  const op = String(action ?? "").toLowerCase()
+  if (op !== "add" && op !== "remove" && op !== "set") {
+    return error(`${LABELS[key]} needs add, remove or set.`, key)
+  }
+  const value = normalizePathEntry(path)
+  if (!value) return error("Path must be absolute.", key)
+  return { kind: "list", key, op, path: value }
+}
+
+/**
+ * Parse the text after `/ysk`. Empty text is status; unknown input is an error
+ * with a short usage line. The parser never touches storage.
+ *
+ * @param {string} text
+ */
+export function parseCommand(text) {
+  const raw = String(text ?? "").trim()
+  if (!raw) return { kind: "status" }
+
+  const { parts, rest } = splitFirst(raw, 1)
+  const head = parts[0] ?? ""
+  const lower = head.toLowerCase()
+
+  if (lower === "help") {
+    if (rest) return error("help takes no arguments.")
+    return { kind: "help" }
+  }
+
+  if (lower === "reset") {
+    const target = rest.trim()
+    if (!target) return { kind: "reset", all: true }
+    if (target.toLowerCase() === "all") {
+      return /\s/.test(target) ? error("reset all takes no more arguments.") : { kind: "reset", all: true }
+    }
+    if (/\s/.test(target)) return error("reset takes one setting name or all.")
+    const key = commandKey(target)
+    if (!key) return error("Unknown setting to reset.", "reset")
+    return { kind: "reset", all: false, key }
+  }
+
+  const key = commandKey(head)
+  if (!key) return error("Unknown setting.", "help")
+
+  if (INTEGER_KEYS.has(key)) {
+    if (!rest || /\s/.test(rest)) return error(`Usage: ${usageFor(key)}`, key)
+    return parseInteger(key, rest)
+  }
+
+  if (BOOLEAN_KEYS.has(key)) {
+    if (!rest || /\s/.test(rest)) return error(`Usage: ${usageFor(key)}`, key)
+    return parseBoolean(key, rest)
+  }
+
+  if (LIST_KEYS.has(key)) {
+    const split = splitFirst(rest, 1)
+    const action = split.parts[0] ?? ""
+    const path = split.rest.trim()
+    if (!action) return error(`Usage: ${usageFor(key)}`, key)
+    if (!path) return error("Path must be absolute.", key)
+    return parseList(key, action, path)
+  }
+
+  return error("Unknown setting.", "help")
+}
+
+/**
+ * The `checks / maxChecks` status card. Only counts are shown for project
+ * paths; no machine path, token or secret appears here.
+ *
+ * @param {{
+ *   options: { enabled: boolean, mobileForms: boolean, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
+ *   overrides: Record<string, unknown>,
+ *   checks: number,
+ * }} input
+ */
+export function formatStatus(input) {
+  const { options, overrides, checks } = input
+  const keys = SETTING_KEYS.filter((key) => hasOwn(overrides, key))
+  const mark = (key) => (hasOwn(overrides, key) ? " (override)" : "")
+  const count = (value) => {
+    const number = Array.isArray(value) ? value.length : 0
+    return `${number} ${number === 1 ? "entry" : "entries"}`
+  }
+  return [
+    "You should know settings",
+    "",
+    `enabled: ${options.enabled ? "on" : "off"}${mark("enabled")}`,
+    `checks: ${checks} / ${options.maxChecks}`,
+    `cadence: first at ${options.minMessages}, then every ${options.every} assistant messages`,
+    `transcript: ${options.maxTranscriptChars} characters${mark("maxTranscriptChars")}`,
+    `mobile forms: ${options.mobileForms ? "on" : "off"}${mark("mobileForms")}`,
+    `projects allowlist: ${count(options.projects)}${mark("projects")}`,
+    `exclude: ${count(options.exclude)}${mark("exclude")}`,
+    `overrides: ${keys.length ? keys.map((key) => LABELS[key]).join(", ") : "none"}`,
+    "",
+    "Defaults come from opencode.json; /ysk reset falls back to them.",
+  ].join("\n")
+}
+
+/**
+ * The accepted command forms.
+ */
+export function formatHelp() {
+  return [
+    "You should know settings",
+    "",
+    "/ysk — show effective settings and checks used",
+    "/ysk help — show this list",
+    "/ysk enabled on|off",
+    "/ysk mobileForms on|off",
+    "/ysk every <2-100>",
+    "/ysk minMessages <2-100>",
+    "/ysk maxChecks <1-200>",
+    "/ysk transcript <8000-200000>",
+    "/ysk projects add|remove|set <absolute path>",
+    "/ysk exclude add|remove|set <absolute path>",
+    "/ysk reset [key|all]",
+    "",
+    "Changes are stored in plugin storage over opencode.json; reset falls back to the config.",
+  ].join("\n")
+}
+
+function foldPath(value) {
+  return String(value ?? "")
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "")
+    .toLowerCase()
+}
+
+/**
+ * Add, remove or replace one path in an effective list. `changed` is false when
+ * the list would be identical, so the command does not write settings again.
+ *
+ * @param {string[]} current
+ * @param {{ op: "add"|"remove"|"set", path: string }} action
+ */
+export function applyListChange(current, action) {
+  const list = Array.isArray(current) ? current.slice() : []
+  const folded = foldPath(action.path)
+  const has = (item) => foldPath(item) === folded
+  if (action.op === "add") {
+    if (list.some(has)) return { list, changed: false }
+    return { list: [...list, action.path], changed: true }
+  }
+  if (action.op === "remove") {
+    const next = list.filter((item) => !has(item))
+    return { list: next, changed: next.length !== list.length }
+  }
+  const changed = list.length !== 1 || !has(list[0])
+  return { list: [action.path], changed }
+}
+
+/**
+ * Text for a successful change. It reports counts and fallback values, never a
+ * project path.
+ *
+ * @param {ReturnType<typeof parseCommand>} action
+ * @param {{ options: Record<string, any>, overrides: Record<string, unknown> }} state
+ */
+export function formatChange(action, state) {
+  const { options, overrides } = state
+  if (action.kind === "set") {
+    if (action.key === "enabled" || action.key === "mobileForms") {
+      return `${LABELS[action.key]} ${action.value ? "on" : "off"} (override).`
+    }
+    return `${LABELS[action.key]} set to ${action.value} (override).`
+  }
+  if (action.kind === "list") {
+    const label = LABELS[action.key]
+    const count = options[action.key].length
+    const warning =
+      action.key === "projects" && count === 0
+        ? " The allowlist is empty, so every project is allowed."
+        : ""
+    const verb = action.op === "add" ? "Added to" : action.op === "remove" ? "Removed from" : "Set"
+    return `${verb} the ${label}: ${count} ${count === 1 ? "entry" : "entries"} (override).${warning}`
+  }
+  if (action.kind === "reset") {
+    if (action.all) return "All overrides cleared; settings come from opencode.json."
+    const key = action.key
+    if (key === "projects" || key === "exclude") {
+      const count = options[key].length
+      return `${LABELS[key]} reset to config: ${count} ${count === 1 ? "entry" : "entries"}.`
+    }
+    if (key === "enabled" || key === "mobileForms") {
+      return `${LABELS[key]} reset to config: ${options[key] ? "on" : "off"}.`
+    }
+    const suffix = key === "maxTranscriptChars" ? " characters" : ""
+    return `${LABELS[key]} reset to config: ${options[key]}${suffix}.`
+  }
+  if (action.kind === "error") return `Refused: ${action.message}\n${action.usage}`
+  return ""
+}
+
+/**
+ * Whether a stored override is present. Used by tests and status callers.
+ *
+ * @param {Record<string, unknown>} overrides
+ * @param {string} key
+ */
+export function hasOverride(overrides, key) {
+  return hasOwn(overrides, key)
+}

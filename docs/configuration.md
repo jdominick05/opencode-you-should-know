@@ -45,8 +45,39 @@ A clone or a local build uses a path instead:
 | `maxChecks` | integer | `20` | Hard cap per session. |
 | `maxTranscriptChars` | integer | `60000` | Transcript characters sent to the side model. |
 
-`enabled: false` still registers the tools, so `you_should_know_check` can be
-called explicitly; automatic checks stop.
+`enabled: false` still registers the tools and `/ysk`, so
+`you_should_know_check` can be called explicitly and settings can be changed;
+automatic checks stop.
+
+## Changing settings with `/ysk`
+
+`/ysk` is a plugin command that reads and writes overrides in OpenCode's plugin
+storage. It never edits `opencode.json`, so the file stays user-owned and the
+config remains the default.
+
+| Form | Effect |
+|---|---|
+| `/ysk` | Status: enabled, checks used / `maxChecks`, cadence, transcript cap, mobile forms, allowlist/exclude counts, and which keys are overrides. |
+| `/ysk help` | The accepted forms. |
+| `/ysk enabled on\|off` | Turn automatic checks on or off. |
+| `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
+| `/ysk every <2-100>` | New assistant messages between checks. |
+| `/ysk minMessages <2-100>` | Assistant messages before the first check. |
+| `/ysk maxChecks <1-200>` | Hard cap per session. Lowering it below the current count stops new checks. |
+| `/ysk transcript <8000-200000>` | Transcript characters sent to the side model. |
+| `/ysk projects add\|remove\|set <absolute path>` | Change the allowlist. `add` and `remove` keep the other entries; `set` replaces the list with one path. |
+| `/ysk exclude add\|remove\|set <absolute path>` | Change the exclusion list the same way. |
+| `/ysk reset [key\|all]` | Remove one override, or all of them, and fall back to the config. |
+
+Overrides are versioned under one storage key with an `updatedAt`. Every loaded
+plugin instance re-reads them before a check, so a change applies without a
+reload. A write merges into the latest record rather than replacing it, so an
+instance that loaded earlier cannot drop a newer setting.
+
+Values are validated before anything is written. An integer outside its range,
+an unknown boolean, a relative path or an unknown form is refused with the
+accepted range; no partial write is made. Status and confirmations report counts
+and override keys, not project paths.
 
 ## Mobile forms
 

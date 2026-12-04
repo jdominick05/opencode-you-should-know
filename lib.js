@@ -383,7 +383,11 @@ export function noteWasIgnored(messages) {
   let lastNote = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
-    if (message?.type === "synthetic" && message?.metadata?.source === PLUGIN_NAME) {
+    if (
+      message?.type === "synthetic" &&
+      message?.metadata?.source === PLUGIN_NAME &&
+      message?.metadata?.kind !== "settings"
+    ) {
       lastNote = i
       break
     }

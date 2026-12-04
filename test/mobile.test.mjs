@@ -291,6 +291,7 @@ function makePluginState() {
     prompts: [],
     saved: undefined,
     tools: {},
+    commands: new Map(),
   }
 }
 
@@ -373,6 +374,22 @@ function makePluginContext(state, channelName, options = {}) {
           },
         })
         return {}
+      },
+    },
+    command: {
+      async transform(callback) {
+        callback({
+          add(definition) {
+            state.commands.set(definition.name, definition)
+          },
+        })
+        return { async dispose() {} }
+      },
+      async list() {
+        return {
+          location: { directory: "/work/app" },
+          data: [...state.commands.values()].map(({ name, description }) => ({ name, description })),
+        }
       },
     },
     rpc: {

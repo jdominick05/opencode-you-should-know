@@ -19,6 +19,7 @@ export const SIDE_CALL_TIMEOUT_MS = 90_000
 export const LEASE_SETTLE_MS = 50
 export const LEASE_CONFIRM_MS = 25
 export const LEASE_PRUNE_GRACE_MS = 10_000
+export const COMMAND_LEASE_TTL_MS = 5_000
 
 /**
  * User-specific lease root. POSIX uses the numeric uid; Windows (and any host
@@ -258,6 +259,52 @@ export async function releaseCheckLease(lease) {
   } catch {
     return false
   }
+}
+
+/**
+ * Stable key for one command invocation. The prompt text separates `/ysk` from
+ * `/ysk maxChecks 7`, so different commands in one session do not block each
+ * other, while duplicate handlers for the same text contend on one key.
+ *
+ * @param {string} sessionID
+ * @param {string} text
+ */
+export function commandLeaseKey(sessionID, text) {
+  const digest = crypto
+    .createHash("sha256")
+    .update(String(text ?? ""), "utf8")
+    .digest("hex")
+    .slice(0, 16)
+  return `command:${sessionID}:${digest}`
+}
+
+/**
+ * A short per-invocation lease for a command handler, using the same
+ * mtime-election lease as checks. All contenders write an owner file into the
+ * invocation's hashed directory and the oldest filesystem write time wins; no
+ * contender unlinks another's file. An expired contender is ignored and later
+ * pruned, never reclaimed by deletion. The host keys commands by name, so this
+ * is a fallback for a host that executes more than one duplicate handler.
+ *
+ * @param {string} sessionID
+ * @param {string} text
+ * @param {{ root?: string, directory?: string, owner?: string, ttlMs?: number }} [options]
+ */
+export async function acquireCommandLease(sessionID, text, options = {}) {
+  const ttlMs =
+    Number.isFinite(options.ttlMs) && options.ttlMs > 0
+      ? Number(options.ttlMs)
+      : COMMAND_LEASE_TTL_MS
+  return acquireCheckLease(commandLeaseKey(sessionID, text), { ...options, ttlMs })
+}
+
+/**
+ * Release a command lease by deleting only this owner's contender file.
+ *
+ * @param {{ path?: string, owner?: string } | null | undefined} lease
+ */
+export async function releaseCommandLease(lease) {
+  return releaseCheckLease(lease)
 }
 
 export class SideCallTimeout extends Error {

@@ -30,6 +30,7 @@ jobs:
       - run: node scripts/demo.mjs
       - run: node scripts/demo-background.mjs
       - run: node scripts/demo-mobile.mjs
+      - run: node scripts/demo-settings.mjs
       - run: node tools/docs-check.mjs
       - run: node tools/docs-check.mjs --self-test
       - run: node tools/pr-ready.mjs --self-test

@@ -8,10 +8,11 @@ an RPC (`rpc.ts`), a desktop GUI part (`gui.tsx`), and a prebuilt GUI bundle
 and are tested with plain Node.
 
 - Runtime: Node 24+ for tools; OpenCode 2.4.3 provides `@opencode/plugin`.
-- Tests: `npm test` (55 tests).
+- Tests: `npm test` (94 tests).
 - Demos: `node scripts/demo.mjs` -> `RESULT demo ok`;
   `node scripts/demo-background.mjs` -> `RESULT background ok`;
-  `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`.
+  `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`;
+  `node scripts/demo-settings.mjs` -> `RESULT settings ok`.
 - Build: `npm run build:gui` -> `dist/gui-experimental.cjs`.
 - Docs check: `node tools/docs-check.mjs` (also `--self-test`).
 - Privacy: `node tools/privacy-scan.mjs .` and, before visibility changes,
@@ -30,8 +31,10 @@ A worker owns exactly one issue:
 1. Create `<type>/<issue>-<slug>` from `main` (`feat/`, `fix/`, `docs/`,
    `test/`).
 2. Implement, add the test or demo that proves it, and run the local checks:
-   `npm test`, `node scripts/demo.mjs`, `node tools/docs-check.mjs`,
-   `npm run build:gui`, and `node tools/privacy-scan.mjs .`.
+   `npm test`, `node scripts/demo.mjs`, `node scripts/demo-background.mjs`,
+   `node scripts/demo-mobile.mjs`, `node scripts/demo-settings.mjs`,
+   `node tools/docs-check.mjs`, `npm run build:gui`, and
+   `node tools/privacy-scan.mjs .`.
 3. Open a PR with `Closes #N` (plain text), the evidence lines, and the
    verification. Request a review from a second read-only agent or the owner.
 4. Report back (“PR up, review requested”) and stop. The orchestrator
