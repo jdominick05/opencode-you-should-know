@@ -47,9 +47,11 @@
   from any instance, and marks a desktop cancellation in shared storage so the
   creating instance keeps the inbox note. A failed or unavailable host DELETE
   keeps the form record for the next heartbeat and treats 404/410 as already
-  gone. A definitive rejection also clears the desktop marker, so a phone cancel
-  still settles the inbox. A custom form answer is forwarded to the agent with
-  the note instead of being dismissed. Tests: 118.
+  gone. This includes a form created while a desktop heartbeat arrives: it is
+  tracked first, then cancelled or retried. A definitive rejection also clears
+  the desktop marker, so a phone cancel still settles the inbox. A custom form
+  answer is forwarded to the agent with the note instead of being dismissed.
+  Tests: 119.
 - PR: [#24](https://github.com/jdominick05/opencode-you-should-know/pull/24),
   awaiting review.
 

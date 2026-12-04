@@ -1031,6 +1031,44 @@ test("a form that arrives after the inbox note settled is cancelled", async () =
   })
 })
 
+test("a late form is tracked and retried when the desktop cancel is rejected", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state, storage }) => {
+    fake.state.formGate = gate
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    await state.rpc.presence({ sessionID: SESSION })
+    fake.state.formCancelFailures = 1
+    releaseForm()
+
+    await until(() => storedForms(storage).length === 1, "the late form record")
+    await until(() => fake.state.formCancelFailures === 0, "the rejected late DELETE")
+    const formID = storedForms(storage)[0].formID
+    assert.equal(formID, "form_1")
+    assert.equal(fake.state.formCancels.length, 0, "the late DELETE was rejected")
+    assert.equal(
+      presenceCancelMarker(storage, formID),
+      undefined,
+      "the rejected late DELETE clears the marker",
+    )
+    assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
+
+    // The next heartbeat finds the tracked record, writes a fresh marker and
+    // finishes the cancellation.
+    await state.rpc.presence({ sessionID: SESSION })
+    await until(() => fake.state.formCancels.length === 1, "the retried late form cancel")
+    await until(() => storedForms(storage).length === 0, "the retried late form removal")
+    assert.equal(fake.state.formCancels[0].formID, formID)
+    assert.equal(typeof presenceCancelMarker(storage, formID)?.at, "number")
+    assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive the retry")
+  })
+})
+
 test("a form answer received before creation returns is replayed", async () => {
   let releaseForm
   const gate = new Promise((resolve) => {

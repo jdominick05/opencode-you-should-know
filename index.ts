@@ -1003,6 +1003,12 @@ export default Plugin.define({
       await persistForm(form)
     }
 
+    async function trackMobileForm(formID: string, pending: MobileForm): Promise<void> {
+      mobileByForm.set(formID, pending)
+      mobileByInbox.set(inboxKey(pending.sessionID, pending.inboxID), formID)
+      await rememberStoredForm(formID, pending)
+    }
+
     async function forgetStoredForm(formID: string): Promise<void> {
       state.forms = state.forms.filter((form) => form.formID !== formID)
       await removeStoredForm(formID)
@@ -1057,23 +1063,32 @@ export default Plugin.define({
         }
 
         // The desktop may have mounted while the create request was in flight.
-        // Its presence cancel ran before this form had an id, so drop the form
-        // here rather than leaving a duplicate next to the desktop card.
+        // Register the form first so a failed cancel is still retryable from
+        // the next heartbeat; otherwise the host form would be orphaned.
         if (await desktopPresent(sessionID)) {
+          const pending = { sessionID, note, inboxID }
+          await trackMobileForm(formID, pending)
+          if (!(await rememberPresenceCancel(formID))) {
+            log(`late mobile form cancel deferred in ${sessionID}: marker unavailable`)
+            return
+          }
           try {
             await client.cancelForm(sessionID, formID)
           } catch (error) {
+            if (typeof (error as any)?.status === "number") await forgetPresenceCancel(formID)
             log(`late mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+            return
           }
+          mobileByForm.delete(formID)
+          mobileByInbox.delete(inboxKey(sessionID, inboxID))
+          await forgetStoredForm(formID)
           log(`mobile form discarded in ${sessionID}: desktop present`)
           return
         }
 
         // Register before reading early events or the form state so an answer
         // that arrived during the create call cannot be lost.
-        mobileByForm.set(formID, { sessionID, note, inboxID })
-        mobileByInbox.set(inboxKey(sessionID, inboxID), formID)
-        await rememberStoredForm(formID, { sessionID, note, inboxID })
+        await trackMobileForm(formID, { sessionID, note, inboxID })
 
         const early = takeEarlyFormEvent(formID, sessionID)
         if (early) {
