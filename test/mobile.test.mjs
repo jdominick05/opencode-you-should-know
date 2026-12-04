@@ -981,9 +981,10 @@ test("form.cancelled cancels the queued inbox note", async () => {
 })
 
 test("delivering the inbox note cancels the mobile form", async () => {
-  await withMobilePlugin(async ({ fake, state }) => {
+  await withMobilePlugin(async ({ fake, state, storage }) => {
     await state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the mobile form")
+    await until(() => storedForms(storage).length === 1, "the stored mobile form")
 
     state.events.push({
       type: "session.inbox.delivered",
