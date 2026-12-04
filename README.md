@@ -77,7 +77,11 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   - **Knew this** — record the topic so it is not offered again.
   - **Ask agent** — attach the note to your prompt; you add the question and
     send it.
-- The note waits for your next prompt. It does not interrupt the running agent.
+- On the desktop the note is plugin-local and stays pending until you choose
+  **Dismiss**, **Knew this** or **Ask agent**. Sending an unrelated prompt,
+  pasting an image or reloading the plugin does not deliver or clear it; only
+  **Ask** puts it into the composer, and the agent sees it when you send.
+- The note does not interrupt the running agent.
 - On the native mobile app, the same note arrives as a server question form
   with **Ask agent**, **Knew this** and **Dismiss**, plus a free-text answer.
   This needs a registered push device and the server part; the native app does
@@ -85,6 +89,11 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 - When the desktop GUI has the session open, it suppresses new mobile forms for
   that session; a form that already exists is left for you to dismiss. A typed
   mobile answer is sent to the main agent together with the note.
+
+The desktop note is not a queued session message. It lives in plugin storage
+until you act, so it is visible again after a reload and from another loaded
+plugin instance. Outside AFK, a synthetic inbox note is used only when no
+desktop GUI is present.
 
 The pretty pill and card are a desktop GUI part. The mobile app renders the
 server form itself and shows "Needs your input" in the timeline; that layout
@@ -126,7 +135,8 @@ never mid-turn. A check is skipped when:
 
 1. The plugin is disabled.
 2. The session is outside `projects`, or inside `exclude`.
-3. A note is already waiting in that session's inbox.
+3. A note is already waiting in that session's inbox, or a desktop note is
+   pending for that session.
 4. The session is a subagent/child session.
 5. Fewer than `minMessages` assistant messages exist (default 8).
 6. Fewer than `every` new assistant messages arrived since the last check
@@ -136,6 +146,8 @@ never mid-turn. A check is skipped when:
 
 So a normal session gets its first check after 8 assistant messages, then one
 every 6. If notes go ignored, checks back off; a waiting note blocks new ones.
+On desktop, a pending note also blocks new checks until it is asked, known or
+dismissed.
 
 The idle hook starts the check in the background and returns immediately, so
 the session goes idle and accepts steers while the side model works. A
@@ -144,8 +156,10 @@ check finishes.
 
 The side call is stateless and has no tools. It reads a flattened transcript
 capped by `maxTranscriptChars`, asks for `learn: none` or one note, parses the
-result, dedupes it against `seen`/`known`, and posts it with
-`session.synthetic({ resume: false })`.
+result, dedupes it against `seen`/`known`, and delivers it. When the desktop GUI
+has the session mounted, the note is stored as plugin-local state and read by
+the pill/card through the RPC. Otherwise it is posted with
+`session.synthetic({ resume: false })` and may create a mobile form.
 
 ## Configuration
 
@@ -274,13 +288,14 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 
 | Symptom | Likely cause |
 |---|---|
-| No pill | Fewer than 8 assistant messages, a note already waiting, out of scope, disabled, or the session hit `maxChecks`. |
+| No pill | Fewer than 8 assistant messages, a note already waiting in the session inbox or pending as a desktop note, out of scope, disabled, or the session hit `maxChecks`. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
+| The pill stays after I close the card | Closing the card is not dismissing the note. Use **Dismiss**, **Knew this** or **Ask agent**; the note is plugin-local and stays pending until one of those actions. |
 | Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
 | Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. |
-| `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. |
+| `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. On desktop the pending note is cleared at that point, but the composer copy remains. |
 
 More in [troubleshooting](docs/troubleshooting.md).
 
@@ -293,6 +308,7 @@ node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
 node scripts/demo-settings.mjs
 node scripts/demo-afk.mjs
+node scripts/demo-note.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

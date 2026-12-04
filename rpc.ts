@@ -5,7 +5,8 @@ import { Rpc } from "@opencode/plugin/rpc"
 
 /**
  * The small bridge the desktop GUI uses for actions that need the server
- * plugin's state. Reading the note itself goes through the session inbox.
+ * plugin's state. A desktop note is plugin-owned and read through `status`;
+ * the GUI never waits for the session inbox to deliver it.
  */
 export const YskRpc = Rpc.define({
   id: "you-should-know",
@@ -38,8 +39,36 @@ export const YskRpc = Rpc.define({
       },
       output: {
         type: "object",
-        properties: { checking: { type: "boolean" } },
+        properties: {
+          checking: { type: "boolean" },
+          note: {
+            type: "object",
+            properties: {
+              tag: { type: "string" },
+              line: { type: "string" },
+              explanation: { type: "string" },
+            },
+            required: ["tag", "line"],
+            additionalProperties: false,
+          },
+        },
         required: ["checking"],
+        additionalProperties: false,
+      },
+    },
+    dismiss: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
         additionalProperties: false,
       },
     },

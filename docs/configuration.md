@@ -97,10 +97,12 @@ forms and push a notification for them. With `mobileForms` left at its default
 
 The desktop GUI also renders the note. While a session is mounted there, the
 GUI sends a presence heartbeat on mount, on session change and about every 30
-seconds. If that session had desktop presence in the last 90 seconds, the plugin
-does not create a new mobile form. Presence does not cancel or otherwise touch a
-form that already exists, and it never touches the inbox note; an existing form
-is left for the person to dismiss on the phone.
+seconds. If that session had desktop presence in the last 90 seconds, a new note
+is stored as plugin-local `desktop-note:<sessionID>` state instead of an inbox
+item or a mobile form; it stays pending until **Ask agent**, **Knew this** or
+**Dismiss**, across prompts, image pastes and reloads. Presence does not cancel
+or otherwise touch a form that already exists, and it never touches an existing
+inbox note; an existing form is left for the person to dismiss on the phone.
 
 The plugin asks the local OpenCode service for registered push devices before
 it creates a form. If there is no device, it sends nothing extra and mobile keeps
@@ -110,7 +112,9 @@ form on the phone cancels the other side; answering the form settles both.
 Answering with custom text queues a prompt that contains the note and the
 person's instruction.
 
-Set `"mobileForms": false` to keep all notes on the synthetic-message path.
+Set `"mobileForms": false` to skip server forms. Without desktop presence the
+note then stays on the synthetic-message path; with desktop presence it uses the
+plugin-local desktop note.
 Discovery and API failures are logged without credentials and never block the
 desktop pill or the note itself.
 
@@ -119,8 +123,8 @@ desktop pill or the note itself.
 `afk` is a global setting, off by default. Turn it on with `/ysk afk on` (or
 `"afk": true` in the options) when you are stepping away.
 
-While it is on, a newly produced note is not posted as a synthetic inbox item.
-Instead the plugin sends one prompt to the note's session:
+While it is on, a newly produced note is not posted as a synthetic inbox item
+or a desktop note. Instead the plugin sends one prompt to the note's session:
 
 - the note tag, line and explanation;
 - if you already knew it, call `you_should_know_mark_known` with the exact note
@@ -132,8 +136,8 @@ The main agent answers with its own model, session context and tools. The
 `observerModel` setting still applies only to the observer's separate side call;
 AFK never changes the main agent's model.
 
-No synthetic note, mobile form or waiting marker is created. The line is still
-recorded in `seen`, so the observer does not offer it again; a
+No synthetic note, mobile form, waiting marker or desktop note is created. The
+line is still recorded in `seen`, so the observer does not offer it again; a
 `you_should_know_mark_known` call moves it to `known`. If the prompt cannot be
 sent, the plugin falls back to the normal synthetic note and mobile form, so the
 note is not lost.
@@ -170,7 +174,8 @@ Checks run only at the end of a turn, from OpenCode's `experimental.idle` hook.
 
 - First check at `minMessages` assistant messages (default 8).
 - Then one check per `every` new assistant messages (default 6).
-- No check while a note is waiting in that session's inbox.
+- No check while a note is waiting in that session's inbox or a desktop note is
+  pending.
 - With `afk` on, a note delivered to the main agent does not create a waiting
   inbox item; the next check still follows the cadence after the triage turn.
 - No check for child/subagent sessions.

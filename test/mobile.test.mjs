@@ -288,6 +288,7 @@ function makePluginState() {
     messages: [],
     notes: [NOTE_RAW],
     generateCount: 0,
+    syntheticCalls: 0,
     inboxSeq: 1,
     prompts: [],
     saved: undefined,
@@ -332,6 +333,7 @@ function makePluginContext(state, channelName, options = {}) {
         return { data: state.messages }
       },
       async synthetic(input) {
+        state.syntheticCalls += 1
         if (typeof options.synthetic === "function") return options.synthetic(input)
         return { id: `item_${state.inboxSeq++}` }
       },
@@ -805,6 +807,61 @@ test("desktop presence from one instance suppresses a form created by another", 
     assert.equal(fake.state.forms.length, 0, "the shared presence must suppress the form")
     assert.equal(storedForms(storage).length, 0)
   })
+})
+
+test("a desktop note skips the inbox and form, survives a prompt and clears on ask", async () => {
+  await withMobilePlugin(
+    async ({ fake, state, storage }) => {
+      await state.rpc.presence({ sessionID: SESSION })
+      await state.hook({ sessionID: SESSION })
+      await until(() => state.saved?.seen?.includes(NOTE.line) === true, "the desktop note")
+      await untilIdle(state)
+
+      const status = await state.rpc.status({ sessionID: SESSION })
+      assert.equal(status.note?.line, NOTE.line)
+      assert.equal(state.syntheticCalls, 0, "no synthetic inbox item")
+      assert.equal(storedForms(storage).length, 0)
+      assert.equal(fake.state.forms.length, 0, "no mobile form")
+      assert.deepEqual(fake.state.inbox, [{ id: "item_1" }], "the inbox was not touched")
+      assert.equal(fake.state.inboxCancels.length, 0)
+      assert.equal(
+        fake.state.requests.some((entry) => String(entry.url).includes("/form")),
+        false,
+        "no mobile form request",
+      )
+
+      // Presence can expire while the note is pending. The note must stay
+      // visible and must not turn into a mobile form.
+      storage.values.set(`presence:${encodeURIComponent(SESSION)}`, { at: Date.now() - 120_000 })
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
+
+      // A normal prompt adds assistant messages but does not deliver or clear
+      // the plugin note; the next idle is blocked instead of stacking a note.
+      state.messages.push({ type: "user", text: "Please continue." }, ...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await untilIdle(state)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      assert.equal(state.generateCount, 1, "the pending desktop note must block the check")
+      assert.equal(state.syntheticCalls, 0)
+      assert.equal(fake.state.forms.length, 0)
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
+
+      // Ask keeps the note in the composer and dismisses the plugin copy.
+      const composer = status.note
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION }), { ok: true })
+      assert.equal(composer?.line, NOTE.line)
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+      assert.equal(state.saved?.seen?.includes(NOTE.line), true)
+
+      // The next idle runs, proving the desktop note never set `waiting`.
+      state.messages.push(...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await until(() => state.generateCount === 2, "the check after dismiss")
+      await untilIdle(state)
+      assert.equal(fake.state.forms.length, 0)
+    },
+    { options: { every: 2, minMessages: 2 } },
+  )
 })
 
 test("form.cancelled cancels the queued inbox note", async () => {

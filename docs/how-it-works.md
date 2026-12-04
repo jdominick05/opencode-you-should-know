@@ -6,11 +6,12 @@
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
-| RPC | `rpc.ts` | `markKnown` bridge for the GUI card |
+| RPC | `rpc.ts` | `status`, `dismiss`, `markKnown` and `presence` bridge for the desktop GUI |
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
 | AFK demo | `scripts/demo-afk.mjs` | `/ysk afk on` → prompt → mark known → reset |
+| Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -22,10 +23,10 @@ single GUI file. Rebuild it with `npm run build:gui`.
    schedules the check and returns, so the session goes idle and accepts
    steers.
 2. The background check skips the session if it is disabled, is a subagent, is
-   outside the project allowlist, is under the cadence, has hit `maxChecks`, or
-   is in ignored-note backoff. A waiting note is reconciled against the real
-   inbox first: if the tracked item is gone, the stale marker is cleared and
-   the check continues.
+   outside the project allowlist, is under the cadence, has hit `maxChecks`, has
+   a pending desktop note, or is in ignored-note backoff. A waiting inbox note is
+   reconciled against the real inbox first: if the tracked item is gone, the
+   stale marker is cleared and the check continues.
 3. It reads the session context and flattens it into a transcript, keeping the
    opening task and the most recent work up to `maxTranscriptChars`.
 4. It calls `experimental.generate.text` with the observer prompt, the
@@ -36,21 +37,26 @@ single GUI file. Rebuild it with `npm run build:gui`.
    - `learn: …` / `tag: …` / `explain: …` → one note.
 6. It dedupes the note against `seen` and `known` (case, whitespace and trailing
    punctuation are ignored).
-7. It posts the note as a synthetic message with `resume: false` and stores its
-   structured metadata on the item. With `afk` on, this step is replaced: the
-   plugin sends one prompt to the session with the note and triage
-   instructions, records the line in `seen`, and returns. The main agent uses
-   its own model, context and tools; no synthetic item, mobile form or waiting
-   marker is created. If that prompt fails, the check falls through to the
-   synthetic-note path so the note is not lost.
-8. If `mobileForms` is on, it discovers the local service, checks for a
-   registered push device (cached for about 60 seconds), and creates one
-   `question` form in the same session. No device means no form. AFK-delivered
-   notes skip this step.
-9. A form reply is mapped without trusting the text: `ask` cancels the inbox
-   note and prompts the agent, `know` records the line in `known`, and every
-   other answer is a dismiss. `form.cancelled` and inbox delivery/cancellation
-   cancel the counterpart, so the desktop card and the phone card cannot drift.
+7. With `afk` on, this step is replaced: the plugin sends one prompt to the
+   session with the note and triage instructions, records the line in `seen`,
+   and returns. The main agent uses its own model, context and tools; no
+   synthetic item, mobile form, waiting marker or desktop note is created. If
+   that prompt fails, the check falls through to the synthetic-note path so the
+   note is not lost.
+8. Otherwise, if the session has had desktop presence in the last 90 seconds,
+   the line is recorded in `seen` and the note is stored under the session's
+   shared `desktop-note:` key. The check returns without creating a synthetic
+   item, a waiting marker or a mobile form. The desktop GUI polls `status` and
+   reads the note from there.
+9. Without desktop presence, it posts the note as a synthetic message with
+   `resume: false` and stores its structured metadata on the item. If
+   `mobileForms` is on, it discovers the local service, checks for a registered
+   push device (cached for about 60 seconds), and creates one `question` form in
+   the same session. No device means no form.
+10. A form reply is mapped without trusting the text: `ask` cancels the inbox
+    note and prompts the agent, `know` records the line in `known`, and every
+    other answer is a dismiss. `form.cancelled` and inbox delivery/cancellation
+    cancel the counterpart, so the desktop card and the phone card cannot drift.
 
 Context compaction can make the stored transcript shorter than the persisted
 `lastAssistant` mark. When that happens the observer resets the mark to `0`
@@ -66,9 +72,11 @@ default mode the observer must not interrupt the agent. `resume: false` leaves
 the note in the session inbox until the next real prompt, a dismissal, or a
 “knew this” action.
 
-The desktop GUI reads the pending inbox item and shows a composer pill. The
-note is not a fake user message and does not change the agent loop until the
-person sends their next prompt.
+A desktop note is not a session message at all. It is plugin-local state read by
+the GUI through the RPC, so an unrelated prompt, an image paste or a reload
+cannot deliver or clear it. Only **Ask agent** copies it into the composer;
+**Knew this** and **Dismiss** clear it, and **Ask** clears it when the composer
+copy is made. Closing the card hides the card, not the note.
 
 With `afk` on, this is intentionally different: the note is a real prompt, so it
 starts one main-agent turn. That turn is the delivery and the triage.
@@ -78,10 +86,12 @@ starts one main-agent turn. That turn is the delivery and the triage.
 The idle hook does not wait for the side model. It starts the check and returns
 immediately. The desktop GUI polls `you_should_know.status` for the mounted
 session and shows `You should know · checking…` while the check is in flight.
+The same response carries an optional pending `note`.
 
 That poll is a local RPC; it is not a model call. A pending note replaces the
-checking pill. If the host's “Working” spinner stays on while a check runs, the
-plugin is blocking the idle transition and should be updated.
+checking pill and stays after the check finishes, across prompts and reloads.
+If the host's “Working” spinner stays on while a check runs, the plugin is
+blocking the idle transition and should be updated.
 
 ## The note contract
 
@@ -113,6 +123,12 @@ The plugin uses OpenCode's plugin-scoped storage:
 - `known`: the last 50 topics the person marked as known.
 - `sessions`: per-session counters (`lastAssistant`, `checks`, `ignored`,
   `skip`, `lastCheckAt`), pruned to the most recent 200.
+- `desktop-note:<sessionID>`: the pending desktop note `{ note, at }`. It is one
+  key per session and is shared by every plugin instance, so the note survives a
+  reload and a second instance sees it. `status` reads it, `dismiss` removes it,
+  and `markKnown` removes it when the line matches.
+- `presence:<sessionID>`: the last desktop heartbeat, live for 90 seconds.
+- `form:<formID>`: the stored mobile form used to reconcile replies and cancels.
 
 There is no separate database. Removing the plugin entry stops new checks; the
 stored state is only read when the plugin loads again.
@@ -127,7 +143,10 @@ check.
 
 ## Desktop and mobile
 
-- **Desktop:** the GUI part renders the native pill and card.
+- **Desktop:** the GUI renders the native pill and card. While the session is
+  mounted it sends a presence heartbeat; a note produced then is stored as
+  plugin-local state and stays pending until **Ask agent**, **Knew this** or
+  **Dismiss**.
 - **Native mobile with a push device:** `mobile.js` discovers the local service
   from its registration file and creates a server form. The phone shows the
   field title (the note tag), the field description (the note line) and the
