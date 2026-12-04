@@ -5,17 +5,17 @@
 - Package version: `0.1.2`.
 - `0.1.2` is live on npm and the OIDC trusted publisher for
   `jdominick05/opencode-you-should-know` is active.
-- `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder still exist on npm.
-- Issue #1 (native mobile fallback) is in progress on
-  `feat/1-mobile-fallback`; PR is
+- `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
+  the package is not being promoted yet, so there is no unpublish now.
+- Issue #1 (native mobile fallback) is in review on
+  `feat/1-mobile-fallback`; PR #2 is
   https://github.com/jdominick05/opencode-you-should-know/pull/2. Do not push
   to `main`.
-- `main` is unprotected until `rulesets/main.json` is applied.
 
 ## What landed
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
-- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (44).
+- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (46).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
@@ -32,12 +32,9 @@
 ## Next step
 
 1. Review and merge issue #1 after CI and `node tools/pr-ready.mjs <n> --wait`.
-2. Apply `rulesets/main.json` and recreate the labels: `slice`, `adversarial`,
-   `refactor`, `dependencies`, if still pending.
-3. For the next release: bump `package.json` and the lock, update the README
+2. For the next release: bump `package.json` and the lock, update the README
    badge `&v=<version>`, update this handoff, run `node tools/docs-check.mjs`,
    then publish through the OIDC workflow.
-4. Unpublish `0.1.0`, `0.1.1` and `0.0.0-stage` with the owner's npm 2FA.
 
 ## Decisions not to relitigate
 
@@ -48,6 +45,8 @@
   registered; the plugin never creates a form without a device.
 - Mobile uses the local HTTP API, not the plugin RPC.
 - Unknown and free-text form answers mean dismiss; they never throw.
+- `0.0.0-stage`, `0.1.0` and `0.1.1` stay on npm until 1.0.0; the package is not
+  being promoted yet, so there is no unpublish now.
 - The GUI bundle is committed; rebuild it when `gui.tsx` changes.
 - License is AGPL-3.0-or-later.
 - Releases use npm trusted publishing; no token is stored in CI.
@@ -71,7 +70,6 @@ node tools/privacy-scan.mjs .
 ## Known gaps
 
 - The mobile card layout is host-controlled and cannot be styled by the plugin.
-- `0.1.0`, `0.1.1` and `0.0.0-stage` must still be unpublished with the owner's
-  2FA.
+- Pre-1.0 cleanup: decide what to do with the old npm versions at 1.0.0.
 - A plugin restart does not recover an already-created mobile form; the form is
   tracked only while the server process holds the pending note.

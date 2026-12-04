@@ -114,7 +114,7 @@ async function startFakeApi(options = {}) {
   const state = {
     devices: options.devices ?? [{ id: "device-1" }],
     inbox: options.inbox ?? [{ id: "item_1" }],
-    formState: { status: "answered", answer: { action: "know" } },
+    formState: options.formState ?? { status: "pending" },
     formGate: null,
     formRequests: [],
     forms: [],
@@ -230,6 +230,7 @@ function makePluginState() {
     inboxSeq: 1,
     prompts: [],
     saved: undefined,
+    tools: {},
   }
 }
 
@@ -296,7 +297,11 @@ function makePluginContext(state, channelName, options = {}) {
     },
     tool: {
       async transform(callback) {
-        callback({ add() {} })
+        callback({
+          add(definition) {
+            state.tools[definition.name] = definition
+          },
+        })
         return {}
       },
     },
@@ -432,7 +437,7 @@ test("the ask prompt carries the note line and the explanation", () => {
 })
 
 test("HTTP calls create, read, cancel and check push devices", async () => {
-  const fake = await startFakeApi()
+  const fake = await startFakeApi({ formState: { status: "answered", answer: { action: "know" } } })
   try {
     const client = createMobileClient({ url: fake.url, password: PASSWORD })
     const push = await client.pushInfo()
@@ -617,12 +622,38 @@ test("a form that arrives after the inbox note settled is cancelled", async () =
       type: "session.inbox.delivered",
       data: { sessionID: SESSION, inboxID: "item_1" },
     })
+    fake.state.inbox = []
     await new Promise((resolve) => setTimeout(resolve, 20))
 
     releaseForm()
     await until(() => fake.state.formCancels.length === 1, "the late form cancel")
     assert.equal(fake.state.formCancels[0].formID, "form_1")
     assert.equal(state.prompts.length, 0)
+  })
+})
+
+test("a form answer received before creation returns is replayed", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state }) => {
+    fake.state.formGate = gate
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    state.events.push({
+      type: "form.replied",
+      data: { id: "form_1", sessionID: SESSION, answer: { action: "ask" } },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    releaseForm()
+    await until(() => state.prompts.length === 1, "the replayed ask prompt")
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.match(state.prompts[0].text, /The build writes to the release directory/)
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
   })
 })
 
@@ -638,6 +669,31 @@ test("no form is created when no push device is registered", async () => {
       assert.equal(state.saved?.seen?.length, 1)
     },
     { devices: [] },
+  )
+})
+
+test("an older form cancels its own inbox item, not the newest pending note", async () => {
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      const firstFormID = fake.state.forms[0].response.id
+
+      // A forced check can create a second note/form while the first awaits an
+      // answer. waiting now points at item_2, but form_1 still belongs to item_1.
+      await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+      await until(() => fake.state.forms.length === 2, "the second mobile form")
+
+      state.events.push({
+        type: "form.replied",
+        data: { id: firstFormID, sessionID: SESSION, answer: { action: "dismiss" } },
+      })
+
+      await until(() => fake.state.inboxCancels.length === 1, "the first inbox cancel")
+      assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+      assert.equal(fake.state.inboxCancels.some((entry) => entry.inboxID === "item_2"), false)
+    },
+    { notes: [NOTE_RAW, NOTE_RAW_2] },
   )
 })
 

@@ -243,12 +243,42 @@ export default Plugin.define({
     // Mobile forms are server state, so this bridge talks to the local
     // OpenCode HTTP API instead of the GUI RPC. The native app cannot call the
     // RPC, but it renders these forms and notifies for them.
-    type MobilePending = { formID: string; note: Note }
-    const mobileBySession = new Map<string, MobilePending>()
-    const mobileByForm = new Map<string, { sessionID: string; note: Note }>()
+    type MobileForm = { sessionID: string; note: Note; inboxID: string }
+    type EarlyFormEvent = { sessionID: string; type: string; answer?: unknown; at: number }
+    const mobileByForm = new Map<string, MobileForm>()
+    const mobileByInbox = new Map<string, string>()
+    const earlyFormEvents = new Map<string, EarlyFormEvent>()
+    const EARLY_FORM_TTL_MS = 60_000
+    const EARLY_FORM_MAX = 20
     let mobileClient: any | null | undefined
     let mobileFailedAt = 0
     let mobileDeviceCheck: { at: number; available: boolean } | undefined
+
+    function inboxKey(sessionID: string, inboxID: string): string {
+      return `${sessionID}\u0000${inboxID}`
+    }
+
+    function rememberEarlyFormEvent(id: string, sessionID: string, type: string, answer?: unknown): void {
+      const now = Date.now()
+      for (const [key, event] of earlyFormEvents) {
+        if (now - event.at > EARLY_FORM_TTL_MS) earlyFormEvents.delete(key)
+      }
+      earlyFormEvents.delete(id)
+      while (earlyFormEvents.size >= EARLY_FORM_MAX) {
+        const oldest = earlyFormEvents.keys().next().value
+        if (typeof oldest !== "string") break
+        earlyFormEvents.delete(oldest)
+      }
+      earlyFormEvents.set(id, { sessionID, type, answer, at: now })
+    }
+
+    function takeEarlyFormEvent(id: string, sessionID: string): EarlyFormEvent | undefined {
+      const event = earlyFormEvents.get(id)
+      if (!event) return undefined
+      earlyFormEvents.delete(id)
+      if (Date.now() - event.at > EARLY_FORM_TTL_MS) return undefined
+      return event.sessionID === sessionID ? event : undefined
+    }
 
     async function mobile(): Promise<any | null> {
       if (mobileClient) return mobileClient
@@ -285,6 +315,7 @@ export default Plugin.define({
       if (!options.mobileForms || !inboxID) return
       const client = await mobile()
       if (!client || !(await hasPushDevice(client))) return
+
       try {
         const created = await client.createForm(sessionID, formPayload(note))
         const formID = typeof created?.id === "string" ? created.id : ""
@@ -293,10 +324,52 @@ export default Plugin.define({
           return
         }
 
+        // Register before reading early events or the form state so an answer
+        // that arrived during the create call cannot be lost.
+        mobileByForm.set(formID, { sessionID, note, inboxID })
+        mobileByInbox.set(inboxKey(sessionID, inboxID), formID)
+
+        const early = takeEarlyFormEvent(formID, sessionID)
+        if (early) {
+          if (early.type === "form.replied") await handleFormReply(formID, sessionID, early.answer)
+          else if (early.type === "form.cancelled") await handleFormCancelled(formID, sessionID)
+          return
+        }
+
+        let formState: any
+        try {
+          formState = await client.getForm(sessionID, formID)
+        } catch (error) {
+          log(`mobile form state check failed in ${sessionID}: ${safeError(error)}`)
+        }
+        if (!mobileByForm.has(formID)) return
+
+        if (formState?.status === "answered") {
+          await handleFormReply(formID, sessionID, formState.answer)
+          return
+        }
+        if (formState?.status === "cancelled") {
+          await handleFormCancelled(formID, sessionID)
+          return
+        }
+
         // The inbox note can be delivered or dismissed while the create
-        // request is in flight. Register only if it is still the same pending
-        // item; otherwise cancel the form that just arrived late.
-        if (waiting.get(sessionID) !== inboxID) {
+        // request is in flight. Keep the form only when its own inbox item is
+        // still present; a newer note must not make an old form look settled.
+        let present = waiting.get(sessionID) === inboxID
+        if (!present) {
+          try {
+            const items = await listInbox(client, sessionID)
+            present = items.some((item: any) => item?.id === inboxID)
+          } catch (error) {
+            // The form exists already; keep it so answering can clear state.
+            log(`mobile inbox check failed in ${sessionID}: ${safeError(error)}`)
+            present = true
+          }
+        }
+        if (!mobileByForm.has(formID)) return
+        if (!present) {
+          forgetMobileForm(formID)
           try {
             await client.cancelForm(sessionID, formID)
           } catch (error) {
@@ -306,34 +379,44 @@ export default Plugin.define({
           return
         }
 
-        mobileBySession.set(sessionID, { formID, note })
-        mobileByForm.set(formID, { sessionID, note })
         log(`mobile form ready in ${sessionID}`)
       } catch (error) {
         log(`mobile form failed in ${sessionID}: ${safeError(error)}`)
       }
     }
 
-    async function cancelMobileForm(sessionID: string): Promise<void> {
-      const pending = mobileBySession.get(sessionID)
-      if (!pending) return
-      mobileBySession.delete(sessionID)
-      mobileByForm.delete(pending.formID)
+    async function cancelMobileForms(sessionID: string, inboxID?: string): Promise<void> {
+      const entries: Array<[string, MobileForm]> = []
+      if (inboxID) {
+        const formID = mobileByInbox.get(inboxKey(sessionID, inboxID))
+        const pending = formID ? mobileByForm.get(formID) : undefined
+        if (formID && pending) entries.push([formID, pending])
+      } else {
+        for (const [formID, pending] of mobileByForm) {
+          if (pending.sessionID === sessionID) entries.push([formID, pending])
+        }
+      }
+      if (entries.length === 0) return
+      for (const [formID, pending] of entries) {
+        mobileByForm.delete(formID)
+        mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
+      }
       const client = await mobile()
       if (!client) return
-      try {
-        await client.cancelForm(sessionID, pending.formID)
-      } catch (error) {
-        log(`mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+      for (const [formID] of entries) {
+        try {
+          await client.cancelForm(sessionID, formID)
+        } catch (error) {
+          log(`mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+        }
       }
     }
 
-    async function cancelInboxNote(sessionID: string): Promise<void> {
-      const inboxID = waiting.get(sessionID)
+    async function cancelInboxNote(sessionID: string, inboxID: string): Promise<void> {
       if (!inboxID) return
       // Clear the local block first. A form answer must never leave `waiting`
       // stuck when the HTTP cancel fails or the service is restarting.
-      waiting.delete(sessionID)
+      if (waiting.get(sessionID) === inboxID) waiting.delete(sessionID)
       const client = await mobile()
       if (!client) return
       try {
@@ -354,7 +437,7 @@ export default Plugin.define({
         // A delivery or cancellation event was missed. Clear the block and the
         // paired form so the next cadence can run.
         waiting.delete(sessionID)
-        await cancelMobileForm(sessionID)
+        await cancelMobileForms(sessionID)
         log(`inbox note missing in ${sessionID}; clearing waiting`)
         return false
       } catch (error) {
@@ -363,20 +446,22 @@ export default Plugin.define({
       }
     }
 
-    function forgetMobileForm(sessionID: string, formID: string): { sessionID: string; note: Note } | undefined {
+    function forgetMobileForm(formID: string): MobileForm | undefined {
       const pending = mobileByForm.get(formID)
       if (!pending) return undefined
       mobileByForm.delete(formID)
-      if (mobileBySession.get(sessionID)?.formID === formID) mobileBySession.delete(sessionID)
+      mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
       return pending
     }
 
     async function handleFormReply(formID: string, sessionID: string, answer: unknown): Promise<void> {
-      const pending = forgetMobileForm(sessionID, formID)
+      const pending = forgetMobileForm(formID)
       if (!pending) return
       const action = answerAction(answer)
+      // Cancel the inbox item that belongs to this form, not whichever item
+      // happens to be newest in `waiting` after a forced check.
+      await cancelInboxNote(sessionID, pending.inboxID)
       if (action === "ask") {
-        await cancelInboxNote(sessionID)
         try {
           await ctx.session.prompt({ sessionID, text: askPrompt(pending.note) })
         } catch (error) {
@@ -384,7 +469,6 @@ export default Plugin.define({
         }
         return
       }
-      await cancelInboxNote(sessionID)
       if (action === "know") {
         try {
           await markKnownLine(pending.note.line)
@@ -395,8 +479,9 @@ export default Plugin.define({
     }
 
     async function handleFormCancelled(formID: string, sessionID: string): Promise<void> {
-      if (!forgetMobileForm(sessionID, formID)) return
-      await cancelInboxNote(sessionID)
+      const pending = forgetMobileForm(formID)
+      if (!pending) return
+      await cancelInboxNote(sessionID, pending.inboxID)
     }
 
     async function callSideModel(sessionID: string): Promise<Note | null> {
@@ -600,11 +685,21 @@ export default Plugin.define({
 
           try {
             if (type === "form.replied") {
-              if (typeof data?.id === "string") await handleFormReply(data.id, sessionID, data?.answer)
+              const id = typeof data?.id === "string" ? data.id : ""
+              if (id && mobileByForm.has(id)) {
+                await handleFormReply(id, sessionID, data?.answer)
+              } else if (id) {
+                rememberEarlyFormEvent(id, sessionID, type, data?.answer)
+              }
               continue
             }
             if (type === "form.cancelled") {
-              if (typeof data?.id === "string") await handleFormCancelled(data.id, sessionID)
+              const id = typeof data?.id === "string" ? data.id : ""
+              if (id && mobileByForm.has(id)) {
+                await handleFormCancelled(id, sessionID)
+              } else if (id) {
+                rememberEarlyFormEvent(id, sessionID, type)
+              }
               continue
             }
             if (type === "session.inbox.enqueued") {
@@ -616,9 +711,14 @@ export default Plugin.define({
             }
 
             const inboxID = data?.inboxID ?? data?.item?.id ?? data?.id
-            if (inboxID && waiting.get(sessionID) !== inboxID) continue
+            if (inboxID && waiting.get(sessionID) !== inboxID) {
+              // An older note settled while a newer one is waiting. Cancel the
+              // form paired with the old item, not the current form.
+              await cancelMobileForms(sessionID, inboxID)
+              continue
+            }
             waiting.delete(sessionID)
-            await cancelMobileForm(sessionID)
+            await cancelMobileForms(sessionID, inboxID || undefined)
           } catch (error) {
             log(`inbox event failed in ${sessionID}: ${safeError(error)}`)
           }
