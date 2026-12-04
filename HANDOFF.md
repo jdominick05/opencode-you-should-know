@@ -2,18 +2,18 @@
 
 ## State
 
-- Package version: `0.1.4`.
-- `0.1.3` is live on npm. `0.1.4` is the release in issue #15; after merge,
-  `publish.yml` publishes it and `latest` moves to `0.1.4`. The OIDC trusted
+- Package version: `0.1.5`.
+- `0.1.4` is live on npm. `0.1.5` is the release in issue #19; after merge,
+  `publish.yml` publishes it and `latest` moves to `0.1.5`. The OIDC trusted
   publisher for `jdominick05/opencode-you-should-know` is active.
 - `0.0.0-stage`, `0.1.0` and `0.1.1` stay on npm until 1.0.0: the package is not
   being promoted yet, so there is no unpublish now.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
 
-## What landed (0.1.4)
+## What landed (0.1.5)
 
 - Server observer, desktop pill/card and prebuilt GUI bundle; project allowlist
-  and `exclude`; 101 tests.
+  and `exclude`; 108 tests.
 - Native mobile fallback: a server question form (**Ask agent** / **Knew this** /
   **Dismiss**) when a push device is registered, plus form reply/cancel and
   exact inbox pairing.
@@ -29,31 +29,25 @@
 - Optional `observerModel`: `provider/model` or
   `{ providerID, id, variant? }`. Unset keeps the session model; a configured
   failure posts no note rather than falling back.
+- AFK mode: global `afk` toggle (`/ysk afk on|off`). While on, a new note is sent
+  to the main agent as one session prompt with the tag, line, explanation and
+  triage instructions: call `you_should_know_mark_known` if already known, act
+  if valid and actionable, or say it is noise. No inbox note, `waiting` marker
+  or mobile form is created; a failed prompt falls back to the normal path.
+  Existing pending notes are not auto-triaged. AFK adds one main-agent turn per
+  note and can make changes unattended.
 - Early-access docs: README status and the "Not available until 1.0.0" list,
   plus the release docs gate (badge cache-buster and handoff version).
 
-## Current slice (issue #17, AFK mode)
-
-- Branch: `feat/17-afk-mode`, from `b3cd30f` (0.1.4). Version stays `0.1.4`;
-  no publish.
-- New global `afk` setting (default `false`): config, `/ysk afk on|off`,
-  status/help/reset, and `reset all`.
-- While AFK is on, a new note is sent to the main agent as one session prompt
-  with the tag, line, explanation and triage instructions. No synthetic note,
-  mobile form or waiting marker is created. The line still goes to `seen`;
-  `you_should_know_mark_known` moves it to `known`.
-- A failed prompt falls back to the existing synthetic note/form path. Notes
-  already pending when AFK was enabled are not auto-triaged.
-- Proving demo: `node scripts/demo-afk.mjs` -> `RESULT afk ok`.
-- Verification: `npm test` (108 tests), every demo, docs check, privacy scan
-  and `npm run build:gui`.
-- PR: [#18](https://github.com/jdominick05/opencode-you-should-know/pull/18),
-  awaiting review.
-
 ## Next step
 
-1. Review PR [#18](https://github.com/jdominick05/opencode-you-should-know/pull/18)
-   for issue #17, then merge when the head-bound gate passes.
+1. Merge the `0.1.5` release PR (issue #19), run `publish.yml` on `main`, then
+   verify `npm view opencode-you-should-know version` is `0.1.5` and provenance
+   is present.
+2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
+   the early-access marker to stable wording, and decide what to do with the old
+   npm versions.
+3. Keep the release docs pass for every release.
 
 ## Decisions not to relitigate
 
@@ -73,6 +67,10 @@
   session model.
 - A side call over 90 seconds is counted against `maxChecks` and posts nothing;
   the abort signal is passed where supported.
+- AFK is a global manual toggle for new notes only. The main agent triages with
+  its own model, context and tools; `observerModel` still only affects the side
+  call. A prompt failure falls back to the inbox note/form. AFK can make changes
+  while the person is away, so it is opt-in and documented.
 - The GUI bundle is committed; rebuild it when `gui.tsx` changes.
 - License is AGPL-3.0-or-later; releases use npm trusted publishing.
 - Cost examples use a generic premium-model row, not third-party product names.
