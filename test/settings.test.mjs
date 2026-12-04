@@ -414,10 +414,10 @@ test("status and help never print a path and mark overrides", () => {
     minMessages: 8,
     maxChecks: 10,
     maxTranscriptChars: 60_000,
-    projects: ["/home/person/other"],
-    exclude: ["/home/person/private"],
+    projects: ["/work/other"],
+    exclude: ["/work/private"],
   }
-  const overrides = { maxChecks: 10, mobileForms: true, projects: ["/home/person/other"] }
+  const overrides = { maxChecks: 10, mobileForms: true, projects: ["/work/other"] }
   const status = formatStatus({ options, overrides, checks: 3 })
 
   assert.match(status, /enabled: on/)
@@ -428,7 +428,7 @@ test("status and help never print a path and mark overrides", () => {
   assert.match(status, /projects allowlist: 1 entry \(override\)/)
   assert.match(status, /exclude: 1 entry/)
   assert.match(status, /overrides: mobile forms, maxChecks, projects allowlist/)
-  assert.equal(status.includes("/home/person"), false, "status must not print machine paths")
+  assert.equal(status.includes("/work/"), false, "status must not print machine paths")
 
   const help = formatHelp()
   for (const form of [
