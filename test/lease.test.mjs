@@ -12,10 +12,12 @@ import {
   SIDE_CALL_TIMEOUT_MS,
   SideCallTimeout,
   acquireCheckLease,
+  acquireCommandLease,
   callWithTimeout,
   leaseDirectory,
   leaseRoot,
   releaseCheckLease,
+  releaseCommandLease,
 } from "../lease.js"
 
 function leaseFiles(directory) {
@@ -192,6 +194,51 @@ test("a contender that wrote first wins even when it reads second", async () => 
   } finally {
     fs.promises.readdir = original
     release()
+    await fs.promises.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("the command lease admits one concurrent handler and releases by owner", async () => {
+  const root = await makeRoot()
+  try {
+    const sessionID = "ses_lease_command"
+    const leases = await Promise.all(
+      Array.from({ length: 20 }, () => acquireCommandLease(sessionID, { root })),
+    )
+    const winners = leases.filter(Boolean)
+    assert.equal(winners.length, 1, `expected one winner, got ${winners.length}`)
+    assert.ok(winners[0].expiresAt > Date.now())
+
+    assert.equal(await releaseCommandLease(winners[0]), true)
+    assert.equal(await releaseCommandLease(winners[0]), false, "a second release is a no-op")
+
+    const next = await acquireCommandLease(sessionID, { root })
+    assert.ok(next, "the command lease is reusable after release")
+    await releaseCommandLease(next)
+    assert.deepEqual(leaseFiles(leaseDirectory(`command:${sessionID}`, { root })), [])
+  } finally {
+    await fs.promises.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("an expired command lease is replaced after one retry", async () => {
+  const root = await makeRoot()
+  try {
+    const sessionID = "ses_lease_command_expired"
+    const directory = leaseDirectory(`command:${sessionID}`, { root })
+    await fs.promises.mkdir(directory, { recursive: true })
+    const file = path.join(directory, "command.lease")
+    await fs.promises.writeFile(
+      file,
+      JSON.stringify({ owner: "stale", createdAt: "1", expiresAt: Date.now() - 1_000 }),
+      "utf8",
+    )
+
+    const lease = await acquireCommandLease(sessionID, { root })
+    assert.ok(lease, "an expired command lease must not block forever")
+    assert.notEqual(lease.owner, "stale")
+    await releaseCommandLease(lease)
+  } finally {
     await fs.promises.rm(root, { recursive: true, force: true })
   }
 })

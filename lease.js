@@ -19,6 +19,7 @@ export const SIDE_CALL_TIMEOUT_MS = 90_000
 export const LEASE_SETTLE_MS = 50
 export const LEASE_CONFIRM_MS = 25
 export const LEASE_PRUNE_GRACE_MS = 10_000
+export const COMMAND_LEASE_TTL_MS = 5_000
 
 /**
  * User-specific lease root. POSIX uses the numeric uid; Windows (and any host
@@ -258,6 +259,88 @@ export async function releaseCheckLease(lease) {
   } catch {
     return false
   }
+}
+
+/**
+ * A short per-invocation lease for a command handler. The host keys plugin
+ * commands by name, so three loaded instances normally execute one handler;
+ * this atomic create is the fallback if a host ever executes more than one.
+ * It lives under a distinct hashed directory so the check lease never sees it.
+ * Unlike the check lease there is no election delay: one owner creates the
+ * file and every other contender returns null.
+ *
+ * @param {string} sessionID
+ * @param {{ root?: string, directory?: string, owner?: string, ttlMs?: number }} [options]
+ */
+export async function acquireCommandLease(sessionID, options = {}) {
+  const ttl =
+    Number.isFinite(options.ttlMs) && options.ttlMs > 0
+      ? Number(options.ttlMs)
+      : COMMAND_LEASE_TTL_MS
+  const directory = options.directory ?? leaseDirectory(`command:${sessionID}`, options)
+  const owner =
+    typeof options.owner === "string" && options.owner ? options.owner : crypto.randomUUID()
+  const file = path.join(directory, "command.lease")
+  const root = options.root ?? path.dirname(directory)
+
+  try {
+    await fs.promises.mkdir(root, { recursive: true, mode: 0o700 })
+    try {
+      await fs.promises.chmod(root, 0o700)
+    } catch {}
+    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 })
+    try {
+      await fs.promises.chmod(directory, 0o700)
+    } catch {}
+  } catch {
+    return null
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const expiresAt = Date.now() + ttl
+    try {
+      await fs.promises.writeFile(
+        file,
+        JSON.stringify({ owner, createdAt: Date.now(), expiresAt }),
+        { flag: "wx", mode: 0o600 },
+      )
+      return { directory, path: file, owner, expiresAt, ttlMs: ttl }
+    } catch (error) {
+      if (error?.code !== "EEXIST") return null
+    }
+
+    let current
+    try {
+      current = parseContender(await fs.promises.readFile(file, "utf8"))
+    } catch {
+      return null
+    }
+    if (current && current.expiresAt > Date.now()) return null
+
+    // Remove an expired owner's file only if it is still the expired record we
+    // read, then retry the atomic create once.
+    try {
+      const text = await fs.promises.readFile(file, "utf8")
+      const value = parseContender(text)
+      if (!value || value.expiresAt <= Date.now()) {
+        await fs.promises.unlink(file)
+      } else {
+        return null
+      }
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/**
+ * Release a command lease by deleting only this owner's file.
+ *
+ * @param {{ path?: string, owner?: string } | null | undefined} lease
+ */
+export async function releaseCommandLease(lease) {
+  return releaseCheckLease(lease)
 }
 
 export class SideCallTimeout extends Error {

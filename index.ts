@@ -32,9 +32,23 @@ import {
   SIDE_CALL_TIMEOUT_MS,
   SideCallTimeout,
   acquireCheckLease,
+  acquireCommandLease,
   callWithTimeout,
   releaseCheckLease,
+  releaseCommandLease,
 } from "./lease.js"
+import {
+  SETTINGS_KEY,
+  SETTING_LIMITS,
+  applyListChange,
+  applyOverrides,
+  formatChange,
+  formatHelp,
+  formatStatus,
+  mergeSettings,
+  parseCommand,
+  readSettings,
+} from "./settings.js"
 
 /**
  * A side observer for OpenCode. It watches a session, and every few assistant
@@ -76,6 +90,8 @@ type State = GlobalState & {
   sessions: Record<string, SessionRecord>
   forms: StoredForm[]
 }
+
+type Settings = ReturnType<typeof readSettings>
 
 const FORMS_MAX = 20
 const STATE_KEY = "state"
@@ -175,10 +191,25 @@ function readOptions(raw: any): Options {
   return {
     enabled: raw?.enabled !== false,
     mobileForms: raw?.mobileForms !== false,
-    every: boundedInt(raw?.every, DEFAULT_OPTIONS.every, 2, 100),
-    minMessages: boundedInt(raw?.minMessages, DEFAULT_OPTIONS.minMessages, 2, 100),
-    maxChecks: boundedInt(raw?.maxChecks, DEFAULT_OPTIONS.maxChecks, 1, 200),
-    maxTranscriptChars: boundedInt(raw?.maxTranscriptChars, DEFAULT_OPTIONS.maxTranscriptChars, 8_000, 200_000),
+    every: boundedInt(raw?.every, DEFAULT_OPTIONS.every, SETTING_LIMITS.every.min, SETTING_LIMITS.every.max),
+    minMessages: boundedInt(
+      raw?.minMessages,
+      DEFAULT_OPTIONS.minMessages,
+      SETTING_LIMITS.minMessages.min,
+      SETTING_LIMITS.minMessages.max,
+    ),
+    maxChecks: boundedInt(
+      raw?.maxChecks,
+      DEFAULT_OPTIONS.maxChecks,
+      SETTING_LIMITS.maxChecks.min,
+      SETTING_LIMITS.maxChecks.max,
+    ),
+    maxTranscriptChars: boundedInt(
+      raw?.maxTranscriptChars,
+      DEFAULT_OPTIONS.maxTranscriptChars,
+      SETTING_LIMITS.maxTranscriptChars.min,
+      SETTING_LIMITS.maxTranscriptChars.max,
+    ),
     sideCallTimeoutMs: boundedInt(
       raw?.sideCallTimeoutMs,
       DEFAULT_OPTIONS.sideCallTimeoutMs,
@@ -437,6 +468,15 @@ async function loadState(ctx: any): Promise<State> {
   return state
 }
 
+async function readStoredSettings(ctx: any): Promise<Settings | null> {
+  try {
+    return readSettings(await ctx.storage.get(SETTINGS_KEY))
+  } catch (error) {
+    log(`settings load failed: ${String(error)}`)
+    return null
+  }
+}
+
 function prune(state: State): void {
   state.known = state.known.slice(-KNOWN_MAX)
   state.seen = state.seen.slice(-SEEN_MAX)
@@ -475,7 +515,9 @@ function modelRef(session: any, fallback: any): { providerID: string; id: string
 export default Plugin.define({
   id: PLUGIN_NAME,
   async setup(ctx) {
-    const options = readOptions(ctx.options)
+    const baseOptions = readOptions(ctx.options)
+    let settings = (await readStoredSettings(ctx)) ?? readSettings(undefined)
+    let options = applyOverrides(baseOptions, settings.overrides)
     const state = await loadState(ctx)
     state.enabled = options.enabled
 
@@ -485,6 +527,50 @@ export default Plugin.define({
         .then(work)
         .catch((error) => log(`${label} failed: ${String(error)}`))
       return saveChain
+    }
+
+    // Settings live under one versioned key and are applied over the config
+    // options. Every instance re-reads them before a check, so a command in one
+    // copy is visible to the others without a plugin reload.
+    async function refreshSettings(): Promise<void> {
+      await saveChain
+      const latest = await readStoredSettings(ctx)
+      if (!latest) return
+      settings = latest
+      options = applyOverrides(baseOptions, latest.overrides)
+      state.enabled = options.enabled
+    }
+
+    type SettingsPatch =
+      | Record<string, unknown>
+      | ((latest: Settings, latestOptions: Options) => Record<string, unknown>)
+
+    function persistSettings(patch: SettingsPatch): Promise<Settings> {
+      const work = saveChain.then(async () => {
+        // Read the latest record immediately before the write. A stale instance
+        // therefore merges its patch into a newer write instead of replacing it.
+        // List edits are a function so they rebase on the latest list too.
+        let stored: unknown
+        try {
+          stored = await ctx.storage.get(SETTINGS_KEY)
+        } catch (error) {
+          throw new Error(`settings read failed: ${String(error)}`)
+        }
+        const latest = readSettings(stored)
+        const latestOptions = applyOverrides(baseOptions, latest.overrides)
+        const resolved = typeof patch === "function" ? patch(latest, latestOptions) : patch
+        const merged = mergeSettings(latest, resolved)
+        await ctx.storage.set(SETTINGS_KEY, merged)
+        settings = merged
+        options = applyOverrides(baseOptions, merged.overrides)
+        state.enabled = options.enabled
+        return merged
+      })
+      saveChain = work.then(
+        () => undefined,
+        (error) => log(`settings save failed: ${String(error)}`),
+      )
+      return work
     }
 
     // `state` holds enabled/known/seen only. Session records and mobile forms
@@ -587,6 +673,82 @@ export default Plugin.define({
       }
       state.seen = state.seen.filter((item) => noteKey(item) !== key)
       await persistGlobal()
+    }
+
+    // `/ysk` is registered by every loaded instance because the host keys
+    // commands by name: three registrations collapse to one command, and the
+    // command survives one registration being disposed. The short per-invocation
+    // lease makes duplicate handlers harmless if a host ever keeps more than one.
+    async function runSettingsCommand(input: any): Promise<void> {
+      const sessionID = typeof input?.sessionID === "string" ? input.sessionID : ""
+      if (!sessionID) return
+      let lease: any = null
+      try {
+        lease = await acquireCommandLease(sessionID)
+        if (!lease) return
+
+        const action = parseCommand(input?.prompt?.text ?? "")
+        let body = ""
+
+        if (action.kind === "status") {
+          await refreshSettings()
+          const record = await loadSessionRecord(sessionID)
+          body = formatStatus({ options, overrides: settings.overrides, checks: record.checks })
+        } else if (action.kind === "help") {
+          body = formatHelp()
+        } else if (action.kind === "error") {
+          body = formatChange(action, { options, overrides: settings.overrides })
+        } else {
+          await refreshSettings()
+          let patch: SettingsPatch
+
+          if (action.kind === "set") {
+            patch = { [action.key]: action.value }
+          } else if (action.kind === "list") {
+            patch = (_latest, latestOptions) => {
+              const current = Array.isArray(latestOptions[action.key]) ? latestOptions[action.key] : []
+              return { [action.key]: applyListChange(current, action).list }
+            }
+          } else {
+            patch = action.all
+              ? {
+                  enabled: null,
+                  mobileForms: null,
+                  every: null,
+                  minMessages: null,
+                  maxChecks: null,
+                  maxTranscriptChars: null,
+                  projects: null,
+                  exclude: null,
+                }
+              : { [action.key]: null }
+          }
+
+          try {
+            await persistSettings(patch)
+            body = formatChange(action, { options, overrides: settings.overrides })
+          } catch (error) {
+            log(`settings write failed: ${String(error)}`)
+            body = "Settings could not be saved; nothing changed."
+          }
+        }
+
+        await ctx.session.synthetic({
+          sessionID,
+          text: body,
+          description: "You should know",
+          metadata: { source: PLUGIN_NAME, kind: "settings" },
+          resume: false,
+        })
+      } catch (error) {
+        log(`settings command failed: ${String(error)}`)
+      } finally {
+        try {
+          if (lease) await releaseCommandLease(lease)
+        } catch (error) {
+          log(`settings command lease release failed: ${safeError(error)}`)
+        }
+      }
     }
 
     // Mobile forms are server state, so this bridge talks to the local
@@ -835,6 +997,7 @@ export default Plugin.define({
           (entry: any) =>
             entry?.type === "synthetic" &&
             entry?.payload?.metadata?.source === PLUGIN_NAME &&
+            entry?.payload?.metadata?.kind !== "settings" &&
             typeof entry?.id === "string" &&
             entry.id.length > 0,
         )
@@ -974,11 +1137,14 @@ export default Plugin.define({
     }
 
     async function maybeCheck(sessionID: string, force = false): Promise<Note | null> {
-      if (!force && !state.enabled) return null
       if (!checking.begin(sessionID)) return null
       let lease: { path: string; owner: string } | null = null
 
       try {
+        // Pick up a settings write another instance made before this check.
+        await refreshSettings()
+        if (!force && !options.enabled) return null
+
         const session = unwrap(await ctx.session.get({ sessionID }))
         if (session?.parentID) return null
         if (!inScope(session?.location?.directory ?? ctx.location?.directory, options)) return null
@@ -1110,7 +1276,7 @@ export default Plugin.define({
       registrations.push(
         await ctx.session.hook("experimental.idle", async (event: any) => {
           const sessionID = event?.sessionID
-          if (!sessionID || !state.enabled) return
+          if (!sessionID) return
           // Start the check in the background. Awaiting it here keeps the
           // session "working" and queues the person's steers until the side
           // model finishes.
@@ -1131,7 +1297,7 @@ export default Plugin.define({
             signal: controller.signal,
           })) {
             const sessionID = (event as any)?.data?.sessionID ?? (event as any)?.sessionID
-            if (!sessionID || !state.enabled) continue
+            if (!sessionID) continue
             startBackground(
               () => maybeCheck(sessionID),
               (error) => log(`idle handler failed: ${String(error)}`),
@@ -1186,7 +1352,11 @@ export default Plugin.define({
             }
             if (type === "session.inbox.enqueued") {
               const item = data?.item
-              if (item?.type === "synthetic" && item?.payload?.metadata?.source === PLUGIN_NAME) {
+              if (
+                item?.type === "synthetic" &&
+                item?.payload?.metadata?.source === PLUGIN_NAME &&
+                item?.payload?.metadata?.kind !== "settings"
+              ) {
                 waiting.set(sessionID, item.id)
               }
               continue
@@ -1219,6 +1389,7 @@ export default Plugin.define({
               "Run the You should know side observer on this session now. Returns one note the person might have missed, or says nothing cleared the bar.",
             input: { type: "object", properties: {}, additionalProperties: false },
             execute: async (_input: any, context: any) => {
+              await refreshSettings()
               const session = unwrap(await ctx.session.get({ sessionID: context.sessionID }))
               const directory = session?.location?.directory ?? ctx.location?.directory
               if (!inScope(directory, options)) {
@@ -1254,6 +1425,20 @@ export default Plugin.define({
       )
     } catch (error) {
       log(`tool registration failed: ${String(error)}`)
+    }
+
+    try {
+      registrations.push(
+        await ctx.command.transform((editor: any) => {
+          editor.add({
+            name: "ysk",
+            description: "View or change You should know observer settings",
+            execute: runSettingsCommand,
+          })
+        }),
+      )
+    } catch (error) {
+      log(`command registration failed: ${String(error)}`)
     }
 
     try {

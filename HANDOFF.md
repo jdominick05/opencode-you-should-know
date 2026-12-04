@@ -15,8 +15,8 @@
   live under their own storage keys, so a stale instance cannot overwrite
   another instance's progress. `known`/`seen` stay in the global key and are
   merged on every write. No version bump; `0.1.3` remains live.
-- Issue #9, "Add a per-session check lease across plugin instances", is PR #11
-  on `fix/9-check-lease`. A non-forced check takes a cross-instance lease in a
+- Issue #9, "Add a per-session check lease across plugin instances", merged as
+  `df88500` (PR #11). A non-forced check takes a cross-instance lease in a
   user-specific OS temp directory (uid on POSIX, a short hash of the username
   elsewhere; one contender file per owner with an expiry) before it reads the
   session record, so only one plugin copy can spend a side call or post a note
@@ -35,13 +35,30 @@
   independently" in `test/lease.test.mjs`, "a side call past the timeout posts
   nothing and releases the lease" in `test/mobile.test.mjs`, and "a live lease
   makes a second instance skip the check" in `test/observer.test.mjs`.
+- Issue #10, "Add /ysk to view and change observer settings", is branch
+  `feat/10-ysk-command` (PR: pending). `/ysk` is a real plugin command registered
+  with `ctx.command.transform`; it shows status/help, sets bounded integers and
+  booleans, adds/removes/sets absolute project paths, and resets one key or all.
+  Overrides live under one versioned `settings` storage key and are applied over
+  `ctx.options` at startup and before every check, without rewriting
+  `opencode.json`. Each write re-reads and merges the latest record, so a stale
+  instance cannot drop a newer setting. The command posts a synthetic card with
+  `metadata.kind = "settings"` and `resume: false`, which the observer skips.
+  Concurrency: OpenCode's command registry is a map keyed by name, so all three
+  loaded instances register `ysk` and one invocation runs one handler; the
+  registrations also keep the command alive when one instance exits. A short
+  per-invocation command lease in `lease.js` is the fallback if a host ever
+  executes duplicate handlers. A private OpenCode 2.4.3 server's
+  `GET /api/command` listed `ysk` exactly once. Tests:
+  `test/settings.test.mjs`, including the three-instance command test.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
 
 ## What landed
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
-- Scope allowlist and `exclude`; parser/scope/observer/mobile/lease tests (72).
+- Scope allowlist and `exclude`; parser/scope/observer/mobile/lease/settings
+  tests (90).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
@@ -67,8 +84,18 @@
   one instance is not resurrected by a stale instance" in `test/mobile.test.mjs`,
   "100 parallel contenders elect exactly one winner" in `test/lease.test.mjs`,
   and "two instances starting together run one check, one note and one form" in
-  `test/mobile.test.mjs` for the lease.
-- `scripts/demo-mobile.mjs` and `tools/docs-check.mjs`, both wired into CI.
+  `test/mobile.test.mjs` for the lease. Settings are proved by "a change applies
+  to the next check without a reload", "two instances see a newer write and a
+  stale instance does not clobber it", "settings persist across a plugin reload"
+  and "three instances expose one command, post one card and write once" in
+  `test/settings.test.mjs`.
+- `settings.js`: versioned overrides, command parsing, bounds/path validation,
+  status/help text, and merge/apply helpers. `/ysk` is registered by every
+  instance, guarded by a short command lease, and posts a settings-kind synthetic
+  card. The observer ignores settings cards in the transcript, the inbox
+  waiting map and the ignored-note heuristic.
+- `scripts/demo-mobile.mjs`, `scripts/demo-settings.mjs` and
+  `tools/docs-check.mjs`, all wired into CI.
 - Release docs pass: README npm badge cache-buster and the HANDOFF version line
   are bound to `package.json`.
 - Early-access docs: the README `Early access (pre-1.0)` status and
@@ -77,8 +104,8 @@
 
 ## Next step
 
-1. Review and merge the issue #9 fix in PR #11 (`fix/9-check-lease`); the
-   two-instance lease regression and the expired/release tests are the proof.
+1. Review and merge issue #10 on `feat/10-ysk-command`; the three-instance
+   command test and `scripts/demo-settings.mjs` are the proof.
 2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
    the early-access marker to stable wording, and decide what to do with the
    old npm versions.
@@ -104,6 +131,19 @@
   both it and the session directory are `0700`, the oldest filesystem write
   time wins, no contender unlinks another's file, and the side call is capped
   below the lease TTL.
+- Settings overrides live in one versioned `settings` plugin-storage key and are
+  applied over the `opencode.json` options. The config file is never written;
+  `reset` returns to it. Every write merges into the latest record, so a stale
+  instance cannot replace a newer write, and every check re-reads the record so
+  another instance sees a change without a reload.
+- `/ysk` is registered by every plugin instance. OpenCode's command registry is
+  a map keyed by name, so duplicate registrations collapse and an invocation
+  runs one handler; keeping all registrations means the command survives one
+  instance exiting. The short command lease is a second guard, not the primary
+  dedupe. The status card uses `metadata.kind = "settings"` so the observer's
+  inbox and ignored-note paths do not treat it as a note.
+- Status and confirmations show counts and override keys only, never project
+  paths, tokens or secrets.
 - Side-call timeout tradeoff: a call that exceeds 90 seconds is counted against
   `maxChecks` and posts nothing. The abort signal is passed to the generate API
   where supported; otherwise the late result is ignored. This is deliberate: it
@@ -122,6 +162,7 @@ npm test
 node scripts/demo.mjs
 node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
+node scripts/demo-settings.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui

@@ -1,0 +1,946 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 jdominick05
+
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import http from "node:http"
+import os from "node:os"
+import path from "node:path"
+import { test } from "node:test"
+import plugin from "../index.ts"
+import { PLUGIN_NAME, noteWasIgnored } from "../lib.js"
+import {
+  SETTINGS_KEY,
+  SETTINGS_VERSION,
+  applyListChange,
+  applyOverrides,
+  formatHelp,
+  formatStatus,
+  mergeSettings,
+  parseCommand,
+  readSettings,
+} from "../settings.js"
+
+// Keep the mobile bridge away from a real local OpenCode service.
+const STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ysk-settings-state-"))
+const previousStateHome = process.env.XDG_STATE_HOME
+process.env.XDG_STATE_HOME = STATE_HOME
+test.after(() => {
+  if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME
+  else process.env.XDG_STATE_HOME = previousStateHome
+  fs.rmSync(STATE_HOME, { recursive: true, force: true })
+})
+
+const SESSION = "ses_settings"
+
+function clone(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+}
+
+function memoryStorage(initial = {}) {
+  const values = new Map()
+  const writes = new Map()
+  for (const [key, value] of Object.entries(initial)) values.set(key, clone(value))
+  return {
+    values,
+    writes,
+    async get(key) {
+      return values.has(key) ? clone(values.get(key)) : undefined
+    },
+    async set(key, value) {
+      values.set(key, clone(value))
+      writes.set(key, (writes.get(key) ?? 0) + 1)
+    },
+    async remove(key) {
+      values.delete(key)
+    },
+    async scan({ prefix = "", after, limit = 100 }) {
+      const keys = [...values.keys()].filter((key) => key.startsWith(prefix)).sort()
+      const found = after === undefined ? 0 : keys.findIndex((key) => key > after)
+      const start = found < 0 ? keys.length : found
+      const page = keys.slice(start, start + limit)
+      const next = start + page.length < keys.length ? page[page.length - 1] : undefined
+      return {
+        entries: page.map((key) => ({ key, value: clone(values.get(key)) })),
+        ...(next ? { next } : {}),
+      }
+    },
+  }
+}
+
+function settingsWrites(storage) {
+  return storage.writes.get(SETTINGS_KEY) ?? 0
+}
+
+function assistantMessages(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    type: "assistant",
+    content: [{ type: "text", text: `finished step ${index + 1}` }],
+  }))
+}
+
+function deferred() {
+  let resolve
+  const promise = new Promise((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+const CLOSED = Symbol("closed")
+
+function channel() {
+  const values = []
+  const waiters = []
+  let closed = false
+
+  return {
+    push(value) {
+      if (closed) return
+      const waiter = waiters.shift()
+      if (waiter) waiter(value)
+      else values.push(value)
+    },
+    close() {
+      if (closed) return
+      closed = true
+      while (waiters.length) waiters.shift()(CLOSED)
+    },
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        if (values.length) {
+          yield values.shift()
+          continue
+        }
+        if (closed) return
+        const next = await new Promise((resolve) => waiters.push(resolve))
+        if (next === CLOSED) return
+        yield next
+      }
+    },
+  }
+}
+
+async function until(predicate, label, attempts = 300) {
+  for (let index = 0; index < attempts; index++) {
+    if (await predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert.fail(`timed out waiting for ${label}`)
+}
+
+/**
+ * A small stand-in for the host command registry: transforms are layered in
+ * registration order and a command name is keyed by name, as OpenCode does.
+ * `added` keeps every definition so a test can also simulate a host that does
+ * not collapse duplicates.
+ */
+function hostCommands() {
+  let sequence = 0
+  const transforms = new Map()
+  const added = []
+  const definitions = new Map()
+
+  const rebuild = () => {
+    definitions.clear()
+    for (const id of [...transforms.keys()].sort((a, b) => a - b)) {
+      for (const [name, definition] of transforms.get(id)) definitions.set(name, definition)
+    }
+  }
+
+  return {
+    added,
+    definitions,
+    async transform(callback) {
+      const id = ++sequence
+      const local = new Map()
+      callback({
+        add(definition) {
+          added.push(definition)
+          local.set(definition.name, definition)
+        },
+      })
+      transforms.set(id, local)
+      rebuild()
+      return {
+        async dispose() {
+          transforms.delete(id)
+          rebuild()
+        },
+      }
+    },
+    async list() {
+      return {
+        location: { directory: "/work/app" },
+        data: [...definitions.values()].map(({ name, description }) => ({ name, description })),
+      }
+    },
+  }
+}
+
+function makeContext({
+  storage = memoryStorage(),
+  options = {},
+  commands = hostCommands(),
+  generate,
+  messages = assistantMessages(8),
+  synthetic,
+  appChannel = "settings-test",
+} = {}) {
+  const state = {
+    hook: undefined,
+    rpc: undefined,
+    cards: [],
+    generateCalls: 0,
+    tools: {},
+  }
+  let currentMessages = messages
+  let failSettingsGets = 0
+
+  const ctx = {
+    app: { name: "OpenCode", version: "test", channel: appChannel },
+    options: { mobileForms: false, ...options },
+    location: { directory: "/work/app" },
+    storage: {
+      async get(key) {
+        if (key === SETTINGS_KEY && failSettingsGets > 0) {
+          failSettingsGets -= 1
+          throw new Error("simulated stale read")
+        }
+        return storage.get(key)
+      },
+      async set(key, value) {
+        await storage.set(key, value)
+      },
+      async remove(key) {
+        await storage.remove(key)
+      },
+      async scan(options) {
+        return storage.scan(options)
+      },
+    },
+    session: {
+      async hook(_name, handler) {
+        state.hook = handler
+        return { async dispose() {} }
+      },
+      async get({ sessionID }) {
+        return { data: { id: sessionID, location: { directory: "/work/app" } } }
+      },
+      async context() {
+        return { data: currentMessages }
+      },
+      async synthetic(input) {
+        state.cards.push(clone(input))
+        if (typeof synthetic === "function") return synthetic(input)
+        return { id: `item_${state.cards.length}` }
+      },
+      async prompt() {
+        return { id: "message_1" }
+      },
+    },
+    model: {
+      async default() {
+        return { providerID: "test", id: "model" }
+      },
+    },
+    experimental: {
+      generate: {
+        text: async () => {
+          state.generateCalls += 1
+          if (typeof generate === "function") return generate()
+          return "learn: none"
+        },
+      },
+    },
+    event: {
+      subscribe({ signal }) {
+        const events = channel()
+        if (signal) {
+          if (signal.aborted) events.close()
+          else signal.addEventListener("abort", () => events.close(), { once: true })
+        }
+        return events
+      },
+    },
+    tool: {
+      async transform(callback) {
+        callback({
+          add(definition) {
+            state.tools[definition.name] = definition
+          },
+        })
+        return {}
+      },
+    },
+    command: commands,
+    rpc: {
+      async register(_definition, implementation) {
+        state.rpc = implementation
+        return {}
+      },
+    },
+  }
+
+  return {
+    ctx,
+    state,
+    storage,
+    commands,
+    setMessages(next) {
+      currentMessages = next
+    },
+    failNextSettingsRead() {
+      failSettingsGets += 1
+    },
+  }
+}
+
+async function runCommand(context, text, sessionID = SESSION) {
+  const definition = context.commands.definitions.get("ysk")
+  assert.ok(definition, "the ysk command must be registered")
+  await definition.execute({
+    sessionID,
+    prompt: { text },
+    delivery: "queue",
+  })
+  const card = context.state.cards.at(-1)
+  assert.ok(card, "the command must post one card")
+  return card
+}
+
+async function runIdle(context, sessionID = SESSION) {
+  await context.state.hook({ sessionID })
+  await until(
+    async () => (await context.state.rpc.status({ sessionID })).checking === false,
+    "the check to finish",
+  )
+}
+
+async function settle(milliseconds = 80) {
+  await new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
+test("command parsing handles status, help, sets, lists and resets", () => {
+  assert.deepEqual(parseCommand(""), { kind: "status" })
+  assert.deepEqual(parseCommand("   "), { kind: "status" })
+  assert.deepEqual(parseCommand("help"), { kind: "help" })
+  assert.deepEqual(parseCommand("maxChecks 10"), { kind: "set", key: "maxChecks", value: 10 })
+  assert.deepEqual(parseCommand("transcript 30000"), {
+    kind: "set",
+    key: "maxTranscriptChars",
+    value: 30000,
+  })
+  assert.deepEqual(parseCommand("every 8"), { kind: "set", key: "every", value: 8 })
+  assert.deepEqual(parseCommand("minMessages 10"), { kind: "set", key: "minMessages", value: 10 })
+  assert.deepEqual(parseCommand("mobileForms off"), {
+    kind: "set",
+    key: "mobileForms",
+    value: false,
+  })
+  assert.deepEqual(parseCommand("enabled on"), { kind: "set", key: "enabled", value: true })
+  assert.deepEqual(parseCommand("projects add /work/app"), {
+    kind: "list",
+    key: "projects",
+    op: "add",
+    path: "/work/app",
+  })
+  assert.deepEqual(parseCommand("exclude set C:\\work\\app"), {
+    kind: "list",
+    key: "exclude",
+    op: "set",
+    path: "C:\\work\\app",
+  })
+  assert.deepEqual(parseCommand("projects add /work/app with space"), {
+    kind: "list",
+    key: "projects",
+    op: "add",
+    path: "/work/app with space",
+  })
+  assert.deepEqual(parseCommand('exclude add "/work/app with space"'), {
+    kind: "list",
+    key: "exclude",
+    op: "add",
+    path: "/work/app with space",
+  })
+  assert.deepEqual(parseCommand("reset"), { kind: "reset", all: true })
+  assert.deepEqual(parseCommand("reset all"), { kind: "reset", all: true })
+  assert.deepEqual(parseCommand("reset maxChecks"), {
+    kind: "reset",
+    all: false,
+    key: "maxChecks",
+  })
+  assert.deepEqual(parseCommand("reset transcript"), {
+    kind: "reset",
+    all: false,
+    key: "maxTranscriptChars",
+  })
+})
+
+test("invalid values are refused with the accepted range and no action", () => {
+  const cases = [
+    ["maxChecks 0", "1 to 200"],
+    ["maxChecks 201", "1 to 200"],
+    ["maxChecks 1.5", "1 to 200"],
+    ["maxChecks ten", "1 to 200"],
+    ["transcript 7999", "8000 to 200000"],
+    ["transcript 200001", "8000 to 200000"],
+    ["every 1", "2 to 100"],
+    ["minMessages 101", "2 to 100"],
+    ["mobileForms maybe", "on or off"],
+    ["enabled 1", "on or off"],
+    ["projects add relative/path", "absolute"],
+    ["exclude set ..", "absolute"],
+    ["projects add", "absolute"],
+    ["projects maybe /work/app", "add, remove or set"],
+    ["reset unknown", "Unknown setting"],
+    ["maxChecks 10 extra", "maxChecks"],
+    ["nonsense", "Unknown setting"],
+  ]
+
+  for (const [text, expected] of cases) {
+    const action = parseCommand(text)
+    assert.equal(action.kind, "error", text)
+    assert.match(action.message, new RegExp(expected, "i"), text)
+    assert.ok(action.usage)
+  }
+})
+
+test("status and help never print a path and mark overrides", () => {
+  const options = {
+    enabled: true,
+    mobileForms: true,
+    every: 6,
+    minMessages: 8,
+    maxChecks: 10,
+    maxTranscriptChars: 60_000,
+    projects: ["/home/person/other"],
+    exclude: ["/home/person/private"],
+  }
+  const overrides = { maxChecks: 10, mobileForms: true, projects: ["/home/person/other"] }
+  const status = formatStatus({ options, overrides, checks: 3 })
+
+  assert.match(status, /enabled: on/)
+  assert.match(status, /checks: 3 \/ 10/)
+  assert.match(status, /cadence: first at 8, then every 6/)
+  assert.match(status, /transcript: 60000 characters/)
+  assert.match(status, /mobile forms: on \(override\)/)
+  assert.match(status, /projects allowlist: 1 entry \(override\)/)
+  assert.match(status, /exclude: 1 entry/)
+  assert.match(status, /overrides: mobile forms, maxChecks, projects allowlist/)
+  assert.equal(status.includes("/home/person"), false, "status must not print machine paths")
+
+  const help = formatHelp()
+  for (const form of [
+    "/ysk enabled on|off",
+    "/ysk mobileForms on|off",
+    "/ysk every <2-100>",
+    "/ysk minMessages <2-100>",
+    "/ysk maxChecks <1-200>",
+    "/ysk transcript <8000-200000>",
+    "/ysk projects add|remove|set <absolute path>",
+    "/ysk exclude add|remove|set <absolute path>",
+    "/ysk reset [key|all]",
+  ]) {
+    assert.ok(help.includes(form), form)
+  }
+})
+
+test("stored settings are versioned, bounded and merged over the latest write", () => {
+  assert.deepEqual(readSettings(undefined), {
+    version: SETTINGS_VERSION,
+    updatedAt: 0,
+    overrides: {},
+  })
+  assert.deepEqual(
+    readSettings({
+      version: 99,
+      updatedAt: 5,
+      overrides: { maxChecks: 4 },
+    }).overrides,
+    {},
+    "an unknown version is ignored",
+  )
+
+  const parsed = readSettings({
+    version: SETTINGS_VERSION,
+    updatedAt: 10,
+    overrides: {
+      maxChecks: 10,
+      every: 0,
+      mobileForms: "yes",
+      projects: ["relative"],
+      exclude: ["/work/private", "/work/private"],
+      unknown: true,
+    },
+  })
+  assert.equal(parsed.updatedAt, 10)
+  assert.deepEqual(parsed.overrides, { maxChecks: 10, exclude: ["/work/private"] })
+
+  const latest = { version: SETTINGS_VERSION, updatedAt: 50, overrides: { maxChecks: 5 } }
+  const merged = mergeSettings(latest, { minMessages: 3, maxChecks: 9 })
+  assert.equal(merged.version, SETTINGS_VERSION)
+  assert.ok(merged.updatedAt > 50)
+  assert.deepEqual(merged.overrides, { maxChecks: 9, minMessages: 3 })
+
+  const reset = mergeSettings(merged, { maxChecks: null })
+  assert.deepEqual(reset.overrides, { minMessages: 3 })
+  assert.ok(reset.updatedAt > merged.updatedAt)
+
+  const applied = applyOverrides(
+    { enabled: true, maxChecks: 20, projects: ["/work/app"] },
+    { maxChecks: 4, projects: ["/work/other"] },
+  )
+  assert.equal(applied.maxChecks, 4)
+  assert.deepEqual(applied.projects, ["/work/other"])
+})
+
+test("list changes add, remove and set without duplicates", () => {
+  const current = ["/work/app"]
+  assert.deepEqual(applyListChange(current, { op: "add", path: "/work/other" }), {
+    list: ["/work/app", "/work/other"],
+    changed: true,
+  })
+  assert.deepEqual(applyListChange(current, { op: "add", path: "/work/app/" }), {
+    list: current,
+    changed: false,
+  })
+  assert.deepEqual(applyListChange(current, { op: "remove", path: "/work/app" }), {
+    list: [],
+    changed: true,
+  })
+  assert.deepEqual(applyListChange(current, { op: "remove", path: "/work/missing" }), {
+    list: current,
+    changed: false,
+  })
+  assert.deepEqual(applyListChange(current, { op: "set", path: "/work/only" }), {
+    list: ["/work/only"],
+    changed: true,
+  })
+})
+
+test("a settings card is not treated as an ignored observer note", () => {
+  const settings = { type: "synthetic", metadata: { source: PLUGIN_NAME, kind: "settings" } }
+  assert.equal(noteWasIgnored([settings]), false)
+  assert.equal(
+    noteWasIgnored([
+      { type: "synthetic", metadata: { source: PLUGIN_NAME, kind: "note" } },
+      settings,
+    ]),
+    true,
+    "the note before the settings card is still the last note",
+  )
+  assert.equal(
+    noteWasIgnored([
+      { type: "synthetic", metadata: { source: PLUGIN_NAME, kind: "note" } },
+      settings,
+      { type: "user" },
+    ]),
+    false,
+  )
+})
+
+test("status reports checks used and the command posts a settings card", async () => {
+  const context = makeContext({ options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await runIdle(context)
+    await until(() => context.state.generateCalls === 1, "the first check")
+
+    const card = await runCommand(context, "")
+    assert.equal(card.description, "You should know")
+    assert.equal(card.metadata.source, PLUGIN_NAME)
+    assert.equal(card.metadata.kind, "settings")
+    assert.equal(card.resume, false)
+    assert.match(card.text, /checks: 1 \/ 20/)
+    assert.match(card.text, /overrides: none/)
+
+    const help = await runCommand(context, "help")
+    assert.match(help.text, /\/ysk maxChecks <1-200>/)
+  } finally {
+    await teardown()
+  }
+})
+
+test("a change applies to the next check without a reload", async () => {
+  const context = makeContext({
+    options: { every: 2, minMessages: 2, maxChecks: 20 },
+  })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await runIdle(context)
+    await until(() => context.state.generateCalls === 1, "the first check")
+    await until(
+      () => context.storage.values.get(`session:${encodeURIComponent(SESSION)}`)?.checks === 1,
+      "the first check record",
+    )
+
+    await runCommand(context, "maxChecks 1")
+    const status = await runCommand(context, "")
+    assert.match(status.text, /checks: 1 \/ 1/)
+    assert.match(status.text, /overrides: maxChecks/)
+
+    context.setMessages(assistantMessages(12))
+    await runIdle(context)
+    await settle()
+    assert.equal(context.state.generateCalls, 1, "lowering maxChecks must stop the next check")
+  } finally {
+    await teardown()
+  }
+})
+
+test("refused values change nothing and write no settings", async () => {
+  const context = makeContext({ options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    for (const text of [
+      "maxChecks 0",
+      "maxChecks 201",
+      "transcript 7999",
+      "every 1",
+      "minMessages 101",
+      "mobileForms maybe",
+      "enabled 1",
+      "projects add relative/path",
+      "exclude set ..",
+      "reset unknown",
+      "nonsense",
+    ]) {
+      const card = await runCommand(context, text)
+      assert.match(card.text, /Refused:/, text)
+    }
+    assert.equal(settingsWrites(context.storage), 0)
+    assert.equal(context.storage.values.has(SETTINGS_KEY), false)
+  } finally {
+    await teardown()
+  }
+})
+
+test("settings persist across a plugin reload", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2, projects: ["/work/app"] }
+  const first = makeContext({ storage, options })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await runCommand(first, "transcript 30000")
+    await runCommand(first, "mobileForms off")
+    await runCommand(first, "projects add /work/other")
+    assert.equal(settingsWrites(storage), 3)
+  } finally {
+    await teardownFirst()
+  }
+
+  const second = makeContext({ storage, options })
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const status = await runCommand(second, "")
+    assert.match(status.text, /transcript: 30000 characters \(override\)/)
+    assert.match(status.text, /mobile forms: off \(override\)/)
+    assert.match(status.text, /projects allowlist: 2 entries \(override\)/)
+    assert.match(status.text, /overrides: mobile forms, transcript, projects allowlist/)
+
+    await runCommand(second, "reset transcript")
+    const reset = await runCommand(second, "")
+    assert.match(reset.text, /transcript: 60000 characters/)
+    assert.doesNotMatch(reset.text, /transcript: 60000 characters \(override\)/)
+  } finally {
+    await teardownSecond()
+  }
+})
+
+test("two instances see a newer write and a stale instance does not clobber it", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2, maxChecks: 20 }
+  const first = makeContext({ storage, options })
+  const second = makeContext({ storage, options })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    await runCommand(first, "maxChecks 5")
+    const firstWrite = clone(storage.values.get(SETTINGS_KEY))
+
+    const seen = await runCommand(second, "")
+    assert.match(seen.text, /checks: 0 \/ 5/)
+    assert.match(seen.text, /overrides: maxChecks/)
+
+    // Make the second instance's refresh fail so it acts on its stale snapshot.
+    // The save path must still re-read and merge instead of replacing the newer
+    // maxChecks override.
+    second.failNextSettingsRead()
+    await runCommand(second, "minMessages 3")
+
+    // A list edit is a function over the latest record, so a stale instance
+    // adds to the newer list instead of replacing it with its own snapshot.
+    await runCommand(first, "projects add /work/one")
+    second.failNextSettingsRead()
+    await runCommand(second, "projects add /work/two")
+
+    const final = clone(storage.values.get(SETTINGS_KEY))
+    assert.equal(final.overrides.maxChecks, 5)
+    assert.equal(final.overrides.minMessages, 3)
+    assert.deepEqual(final.overrides.projects, ["/work/one", "/work/two"])
+    assert.ok(final.updatedAt > firstWrite.updatedAt)
+
+    const status = await runCommand(first, "")
+    assert.match(status.text, /overrides: minMessages, maxChecks, projects allowlist/)
+    assert.match(status.text, /checks: 0 \/ 5/)
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+  }
+})
+
+test("enabled off stops automatic checks but an explicit tool call still runs", async () => {
+  const context = makeContext({ options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await runCommand(context, "enabled off")
+    const status = await runCommand(context, "")
+    assert.match(status.text, /enabled: off \(override\)/)
+
+    await runIdle(context)
+    await settle()
+    assert.equal(context.state.generateCalls, 0, "disabled must stop the idle check")
+
+    await context.state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+    await until(() => context.state.generateCalls === 1, "the explicit tool check")
+
+    await runCommand(context, "enabled on")
+    context.setMessages(assistantMessages(10))
+    await runIdle(context)
+    await until(() => context.state.generateCalls === 2, "the check after enabled on")
+  } finally {
+    await teardown()
+  }
+})
+
+test("another instance picks up a newer check setting before its next check", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2, maxChecks: 20 }
+  const first = makeContext({ storage, options })
+  const second = makeContext({ storage, options })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    await runCommand(first, "minMessages 100")
+    await runIdle(second)
+    await settle()
+    assert.equal(second.state.generateCalls, 0, "the newer minMessages must block the check")
+
+    await runCommand(first, "reset minMessages")
+    await runIdle(second)
+    await until(() => second.state.generateCalls === 1, "the check after the reset")
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+  }
+})
+
+test("reset falls back to config and reset all clears every override", async () => {
+  const context = makeContext({
+    options: { every: 2, minMessages: 2, maxChecks: 20, projects: ["/work/app"] },
+  })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await runCommand(context, "maxChecks 7")
+    await runCommand(context, "projects add /work/other")
+    assert.equal(settingsWrites(context.storage), 2)
+
+    const reset = await runCommand(context, "reset maxChecks")
+    assert.match(reset.text, /maxChecks reset to config: 20/)
+    const status = await runCommand(context, "")
+    assert.match(status.text, /checks: 0 \/ 20/)
+    assert.match(status.text, /overrides: projects allowlist/)
+
+    const all = await runCommand(context, "reset all")
+    assert.match(all.text, /All overrides cleared/)
+    const cleared = await runCommand(context, "")
+    assert.match(cleared.text, /overrides: none/)
+    assert.match(cleared.text, /projects allowlist: 1 entry/)
+    assert.deepEqual(storageOverrides(context.storage), {})
+  } finally {
+    await teardown()
+  }
+})
+
+test("mobileForms off stops a new form and reset restores the mobile path", async () => {
+  const forms = []
+  const server = http.createServer((request, response) => {
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname
+    if (request.method === "GET" && pathname === "/api/experimental/push") {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ data: { settings: { paused: false }, devices: [{ id: "device-1" }] } }))
+      return
+    }
+    if (request.method === "POST" && /^\/api\/session\/[^/]+\/form$/.test(pathname)) {
+      request.resume()
+      const id = `form_${forms.length + 1}`
+      forms.push(id)
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify({ id }))
+      return
+    }
+    if (request.method === "GET" && /^\/api\/session\/[^/]+\/form\/[^/]+$/.test(pathname)) {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(
+        JSON.stringify({
+          data: { id: "form_1", title: "You should know", fields: [], state: { status: "pending" } },
+        }),
+      )
+      return
+    }
+    if (request.method === "GET" && /^\/api\/session\/[^/]+\/inbox$/.test(pathname)) {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(
+        JSON.stringify({
+          data: Array.from({ length: 20 }, (_, index) => ({ id: `item_${index + 1}` })),
+        }),
+      )
+      return
+    }
+    if (request.method === "DELETE") {
+      response.writeHead(204)
+      response.end()
+      return
+    }
+    response.writeHead(404, { "content-type": "application/json" })
+    response.end(JSON.stringify({ error: "not found" }))
+  })
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  const serviceFile = path.join(STATE_HOME, "opencode", "service-settings-mobile.json")
+  await fs.promises.mkdir(path.dirname(serviceFile), { recursive: true })
+  await fs.promises.writeFile(
+    serviceFile,
+    JSON.stringify({ url: `http://127.0.0.1:${address.port}`, password: ["demo", "settings", "pass"].join("-") }),
+    "utf8",
+  )
+
+  const NOTES = [
+    ["learn: The first mobile note is suppressed.", "tag: Heads up"].join("\n"),
+    ["learn: The second mobile note reaches the phone.", "tag: You should know"].join("\n"),
+  ]
+  let generated = 0
+  const context = makeContext({
+    options: { every: 2, minMessages: 2, mobileForms: true },
+    appChannel: "settings-mobile",
+    generate: () => {
+      generated += 1
+      return NOTES[Math.min(generated - 1, NOTES.length - 1)]
+    },
+  })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await runCommand(context, "mobileForms off")
+    await runIdle(context, "ses_mobile_off")
+    await until(() => context.state.generateCalls === 1, "the off check")
+    await settle(120)
+    assert.equal(forms.length, 0, "mobileForms off must not create a form")
+
+    await runCommand(context, "reset mobileForms")
+    await runIdle(context, "ses_mobile_on")
+    await until(() => context.state.generateCalls === 2, "the on check")
+    await until(() => forms.length === 1, "the restored mobile form")
+  } finally {
+    await teardown()
+    await fs.promises.rm(serviceFile, { force: true })
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test("three instances expose one command, post one card and write once", async () => {
+  const storage = memoryStorage()
+  const commands = hostCommands()
+  const options = { every: 2, minMessages: 2, maxChecks: 20 }
+  const contexts = [
+    makeContext({ storage, commands, options }),
+    makeContext({ storage, commands, options }),
+    makeContext({ storage, commands, options }),
+  ]
+  const teardowns = []
+  for (const context of contexts) teardowns.push(await plugin.setup(context.ctx))
+
+  async function runShared(text) {
+    const before = contexts.map((context) => context.state.cards.length)
+    await commands.definitions.get("ysk").execute({
+      sessionID: SESSION,
+      prompt: { text },
+      delivery: "queue",
+    })
+    const index = contexts.findIndex((context, position) => context.state.cards.length > before[position])
+    assert.ok(index >= 0, "the command must post one card")
+    return contexts[index].state.cards.at(-1)
+  }
+
+  try {
+    assert.equal(commands.added.length, 3, "each loaded instance registers the command")
+    assert.equal(commands.definitions.size, 1, "the host keys the command by name")
+    assert.deepEqual(
+      (await commands.list()).data.map((item) => item.name),
+      ["ysk"],
+    )
+
+    await runShared("maxChecks 7")
+    assert.equal(settingsWrites(storage), 1)
+    assert.equal(
+      contexts.reduce((sum, context) => sum + context.state.cards.length, 0),
+      1,
+      "one invocation must post exactly one card",
+    )
+
+    // Simulate a host that does not collapse duplicate registrations: all three
+    // definitions run together. The short command lease must let one through.
+    const gate = deferred()
+    let syntheticCalls = 0
+    for (const context of contexts.slice(0, 2)) {
+      context.ctx.session.synthetic = async (input) => {
+        syntheticCalls += 1
+        context.state.cards.push(clone(input))
+        await gate.promise
+        return { id: `item_${syntheticCalls}` }
+      }
+    }
+    // The winning definition may be any of the three; gate every context.
+    contexts[2].ctx.session.synthetic = async (input) => {
+      syntheticCalls += 1
+      contexts[2].state.cards.push(clone(input))
+      await gate.promise
+      return { id: `item_${syntheticCalls}` }
+    }
+
+    let settled = 0
+    const runs = commands.added.map((definition) =>
+      definition
+        .execute({ sessionID: SESSION, prompt: { text: "every 7" }, delivery: "queue" })
+        .then(() => {
+          settled += 1
+        }),
+    )
+    await until(() => settled >= 2, "the two losing handlers")
+    assert.equal(syntheticCalls, 1, "only one duplicate handler may post a card")
+    const writesBefore = settingsWrites(storage)
+    gate.resolve()
+    await Promise.all(runs)
+
+    assert.equal(syntheticCalls, 1)
+    assert.equal(settingsWrites(storage), writesBefore, "only the winner writes settings")
+    assert.equal(storage.values.get(SETTINGS_KEY).overrides.every, 7)
+
+    // The command survives the instance whose registration is current leaving.
+    await teardowns[2]()
+    assert.equal(commands.definitions.size, 1, "another registration must own the command")
+    const after = await runShared("")
+    assert.match(after.text, /checks: 0 \/ 7/)
+
+    // Keep the remaining teardown order safe.
+    teardowns[2] = async () => {}
+  } finally {
+    for (const teardown of teardowns.reverse()) await teardown()
+  }
+})
+
+function storageOverrides(storage) {
+  return storage.values.get(SETTINGS_KEY)?.overrides ?? {}
+}
