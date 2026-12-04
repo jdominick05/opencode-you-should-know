@@ -46,7 +46,8 @@
   activity and skips or cancels the duplicate mobile form, keeping the inbox
   note. A custom form answer is forwarded to the agent with the note instead of
   being dismissed. Tests: 112.
-- PR: pending review.
+- PR: [#24](https://github.com/jdominick05/opencode-you-should-know/pull/24),
+  awaiting review.
 
 ## Next step
 
