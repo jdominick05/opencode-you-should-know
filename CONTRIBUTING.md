@@ -29,10 +29,15 @@ Every release needs a docs pass:
 
 1. Bump `package.json` and `package-lock.json`.
 2. Update the README npm badge cache-buster to `&v=<version>`.
-3. Update `HANDOFF.md`: current version, what is live on npm, next step.
+3. Update the local, git-ignored `HANDOFF.md`: current version, what is live on
+   npm, next step.
 4. Update any docs that name the current version.
-5. Run `node tools/docs-check.mjs` and require `RESULT PASS`.
+5. Run `node tools/docs-check.mjs` and require `RESULT PASS`. A missing local
+   handoff is skipped in CI; the README badge check is always required.
 6. Publish through the release workflow; do not publish from a PR.
+
+`HANDOFF.md` is local-only and git-ignored. Keep it current on disk; do not add
+it back to the index or the package.
 
 ## Scope of a slice
 

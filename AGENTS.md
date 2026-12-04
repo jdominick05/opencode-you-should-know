@@ -14,6 +14,8 @@ and are tested with plain Node.
   `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`.
 - Build: `npm run build:gui` -> `dist/gui-experimental.cjs`.
 - Docs check: `node tools/docs-check.mjs` (also `--self-test`).
+- `HANDOFF.md` is local-only and git-ignored. Keep it current on disk; never
+  commit or publish it.
 - Privacy: `node tools/privacy-scan.mjs .` and, before visibility changes,
   `node tools/privacy-scan.mjs --refs`.
 - License: AGPL-3.0-or-later. Do not add code under another license.
@@ -49,7 +51,7 @@ pushes to `main`.
 
 One PR is one issue. The branch name says what it is; the PR description states
 the verification commands and results; `HANDOFF.md` records the issue, branch
-and PR until it merges.
+and PR until it merges. It is local-only and git-ignored.
 
 ## Review contract
 
@@ -93,7 +95,8 @@ Every release runs a docs pass before publishing:
 
 - bump `package.json` and `package-lock.json`;
 - update the README npm badge cache-buster to `&v=<version>`;
-- update `HANDOFF.md` (current version, what is live on npm, next step);
+- update `HANDOFF.md` locally (git-ignored; current version, what is live on
+  npm, next step);
 - update any docs that name the current version;
 - run `node tools/docs-check.mjs` and require `RESULT PASS`.
 
@@ -117,7 +120,8 @@ failing or ignored test.
 Write `HANDOFF.md` before the context window is compacted, and at every
 checkpoint. Keep it a short snapshot, not a log: branch and commit, what landed
 with the proving commit, the exact next step, decisions not to relitigate,
-known gaps, and the verification commands.
+known gaps, and the verification commands. The file is local-only and
+git-ignored; keep it on disk, not in the repository.
 
 ## Safety
 
