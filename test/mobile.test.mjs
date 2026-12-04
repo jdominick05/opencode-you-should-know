@@ -789,7 +789,7 @@ test("a pending form survives a plugin reload and still answers", async () => {
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
-    assert.equal(storedForms(storage).length, 1)
+    await until(() => storedForms(storage).length === 1, "the stored mobile form")
     await untilIdle(first.state)
     await first.teardown()
 
