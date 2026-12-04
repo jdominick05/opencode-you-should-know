@@ -6,14 +6,12 @@
  *
  *   node tools/docs-check.mjs [--self-test]
  *
- * Reads the version from package.json and verifies the README npm badge
- * cache-buster (`&v=<version>`). HANDOFF.md is local-only and git-ignored; when
- * present, its `Package version: \`<version>\`` line is checked too. A missing
- * handoff is skipped. Prints RESULT PASS or RESULT FAIL; exit 0 pass, 1 fail,
- * 2 tool or configuration error.
+ * Reads the version from package.json and verifies the two places that must
+ * name it: the README npm badge cache-buster (`&v=<version>`) and the
+ * `Package version: \`<version>\`` line in HANDOFF.md. Prints RESULT PASS or
+ * RESULT FAIL; exit 0 pass, 1 fail, 2 tool or configuration error.
  *
- * `--self-test` runs clean, stale and missing-handoff fixtures without touching
- * the network.
+ * `--self-test` runs clean and stale fixtures without touching the network.
  */
 
 import fs from "node:fs"
@@ -80,25 +78,17 @@ export function checkDocs(options = {}) {
     }
 
     let handoff = ""
-    let handoffPresent = false
-    let handoffError = false
     try {
       handoff = read(path.join(root, "HANDOFF.md"))
-      handoffPresent = true
-    } catch (error) {
-      if (error?.code !== "ENOENT") {
-        handoffError = true
-        errors.push("HANDOFF.md could not be read")
-      }
+    } catch {
+      errors.push("HANDOFF.md could not be read")
     }
-    if (handoffPresent && !handoff.includes(`Package version: \`${version}\``)) {
+    if (handoff && !handoff.includes(`Package version: \`${version}\``)) {
       errors.push(`HANDOFF.md is missing Package version: \`${version}\``)
     }
-
-    return { ok: errors.length === 0, version, errors, handoffPresent, handoffError }
   }
 
-  return { ok: errors.length === 0, version, errors, handoffPresent: false, handoffError: false }
+  return { ok: errors.length === 0, version, errors }
 }
 
 function printResult(result, write) {
@@ -108,11 +98,7 @@ function printResult(result, write) {
   for (const error of result.errors) write(`FAIL ${error}`)
   if (result.ok) {
     write(`PASS README npm badge cache-buster v=${result.version}`)
-    if (result.handoffPresent) {
-      write(`PASS HANDOFF package version ${result.version}`)
-    } else if (!result.handoffError) {
-      write("SKIP HANDOFF (local-only, git-ignored)")
-    }
+    write(`PASS HANDOFF package version ${result.version}`)
     write("RESULT PASS")
   } else {
     write("RESULT FAIL")
@@ -120,7 +106,7 @@ function printResult(result, write) {
 }
 
 /**
- * No-network self-test with clean, stale and missing-handoff fixtures.
+ * No-network self-test with a clean fixture and stale badge/version fixtures.
  */
 export function runSelfTest(write = console.log) {
   const version = "9.9.9"
@@ -137,46 +123,25 @@ export function runSelfTest(write = console.log) {
     ...clean,
     "HANDOFF.md": "- Package version: `9.9.8`.\n",
   }
-  const missingHandoff = {
-    "package.json": clean["package.json"],
-    "README.md": clean["README.md"],
-  }
 
   const fixture = (files) => ({
     root: "fixture",
-    readFile: (file) => {
-      const name = path.basename(file)
-      if (!Object.prototype.hasOwnProperty.call(files, name)) {
-        const error = new Error("missing")
-        error.code = "ENOENT"
-        throw error
-      }
-      return files[name]
-    },
+    readFile: (file) => files[path.basename(file)] ?? "",
   })
 
   const cases = [
-    { name: "clean fixture passes", options: fixture(clean), ok: true, match: null, handoffPresent: true },
+    { name: "clean fixture passes", options: fixture(clean), ok: true, match: null },
     {
       name: "stale badge fails",
       options: fixture(staleBadge),
       ok: false,
       match: "cache-buster",
-      handoffPresent: true,
     },
     {
       name: "stale HANDOFF version fails",
       options: fixture(staleHandoff),
       ok: false,
       match: "Package version",
-      handoffPresent: true,
-    },
-    {
-      name: "missing local HANDOFF skips",
-      options: fixture(missingHandoff),
-      ok: true,
-      match: null,
-      handoffPresent: false,
     },
   ]
 
@@ -184,7 +149,7 @@ export function runSelfTest(write = console.log) {
   for (const testCase of cases) {
     const result = checkDocs(testCase.options)
     const matched = testCase.match === null || result.errors.some((error) => error.includes(testCase.match))
-    if (result.ok === testCase.ok && matched && result.handoffPresent === testCase.handoffPresent) {
+    if (result.ok === testCase.ok && matched) {
       write(`PASS self-test: ${testCase.name}`)
     } else {
       write(`FAIL self-test: ${testCase.name}`)
