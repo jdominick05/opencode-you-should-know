@@ -28,6 +28,7 @@
   "files": [
     "index.ts",
     "lib.js",
+    "mobile.js",
     "rpc.ts",
     "gui.tsx",
     "vite.config.ts",
@@ -42,7 +43,7 @@
   "scripts": {
     "build:gui": "vite build",
     "cost": "node scripts/cost-estimate.mjs",
-    "test": "node --test test/lib.test.mjs test/observer.test.mjs",
+    "test": "node --test test/lib.test.mjs test/observer.test.mjs test/mobile.test.mjs",
     "prepublishOnly": "npm test && npm run build:gui"
   },
   "dependencies": {

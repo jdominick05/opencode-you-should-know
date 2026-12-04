@@ -37,6 +37,7 @@ A clone or a local build uses a path instead:
 | Option | Type | Default | Meaning |
 |---|---|---:|---|
 | `enabled` | boolean | `true` | Turn the observer off without removing the plugin. |
+| `mobileForms` | boolean | `true` | Send a server question form to a registered mobile push device. |
 | `projects` | string[] | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
 | `exclude` | string[] | `[]` | Absolute prefixes to skip even when allowed. |
 | `every` | integer | `6` | New assistant messages between checks. Minimum 2. |
@@ -46,6 +47,27 @@ A clone or a local build uses a path instead:
 
 `enabled: false` still registers the tools, so `you_should_know_check` can be
 called explicitly; automatic checks stop.
+
+## Mobile forms
+
+The native OpenCode mobile app cannot load GUI plugins. It does render server
+forms and push a notification for them. With `mobileForms` left at its default
+`true`, a note is offered as a question card on the phone:
+
+- the card header is the note tag (`You should know` or `Heads up`);
+- the body is the note line;
+- the choices are `Ask agent`, `Knew this` and `Dismiss`;
+- free text or any unknown answer is treated as `Dismiss`.
+
+The plugin asks the local OpenCode service for registered push devices before
+it creates a form. If there is no device, it sends nothing extra and mobile keeps
+the host's synthetic session-update card. The device check is cached for about
+a minute. Dismissing the desktop card, delivering the inbox note, or closing the
+form on the phone cancels the other side; answering the form settles both.
+
+Set `"mobileForms": false` to keep all notes on the synthetic-message path.
+Discovery and API failures are logged without credentials and never block the
+desktop pill or the note itself.
 
 ## Scope
 

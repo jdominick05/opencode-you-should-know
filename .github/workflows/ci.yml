@@ -29,6 +29,9 @@ jobs:
       - run: npm test
       - run: node scripts/demo.mjs
       - run: node scripts/demo-background.mjs
+      - run: node scripts/demo-mobile.mjs
+      - run: node tools/docs-check.mjs
+      - run: node tools/docs-check.mjs --self-test
       - run: node tools/pr-ready.mjs --self-test
       - run: node tools/privacy-scan.mjs --self-test
       - run: npm run build:gui

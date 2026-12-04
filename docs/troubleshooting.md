@@ -38,11 +38,35 @@ check runs.
 If the pill is missing but the session is not blocked, the session may be out
 of scope, under the cadence, or already holding a pending note.
 
-## Mobile shows a “Session update” card, not the nice pill
+## Mobile shows a “Session update” card, not the note form
 
-Expected. The pill and popover are a desktop GUI part. Other clients render the
-synthetic note as a session update card. The plugin cannot restyle the host’s
-mobile layout.
+The pill and popover are a desktop GUI part. On the native mobile app the plugin
+uses a server form instead, but only when both are true:
+
+1. `mobileForms` is not `false` (the default is `true`).
+2. The phone has registered as a push device with this OpenCode service.
+
+Check **Settings → Notifications** (or the app’s push-device screen) and make
+sure notifications are enabled for the phone. The plugin checks the local
+`/api/experimental/push` endpoint before every note and caches the answer for
+about a minute. If there is no device, it intentionally sends no form and the
+host keeps the synthetic session-update card.
+
+## The mobile form did not go away
+
+The plugin cancels the form when the desktop card is dismissed, marked known or
+asked, when the inbox note is delivered, or when the form is closed on the
+phone. If a form is left behind, it is host UI state; closing it sends
+`form.cancelled`, which also cancels the queued inbox note. A free-text answer
+on the phone is treated as dismiss and never throws.
+
+## Mobile form actions seem slow
+
+The phone talks to the local service, not to the model. `Ask agent` first
+cancels the queued note, then queues a normal prompt with the note line and
+explanation. The agent answers on its next turn. Discovery and API calls time
+out after about eight seconds, and a failure falls back to the existing desktop
+and synthetic-note behavior.
 
 ## The note did not interrupt the agent
 

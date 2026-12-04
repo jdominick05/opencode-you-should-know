@@ -60,7 +60,7 @@ function channel() {
 function makeContext({ hookThrows = false, generate }) {
   const state = { hook: undefined, rpc: undefined, idle: undefined }
   const ctx = {
-    options: {},
+    options: { mobileForms: false },
     location: { directory: "/work/app" },
     storage: {
       async get() {

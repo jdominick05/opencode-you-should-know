@@ -18,6 +18,13 @@ import {
   startBackground,
   syntheticText,
 } from "./lib.js"
+import {
+  answerAction,
+  askPrompt,
+  discoverService,
+  formPayload,
+  safeError,
+} from "./mobile.js"
 
 /**
  * A side observer for OpenCode. It watches a session, and every few assistant
@@ -50,6 +57,7 @@ type State = {
 
 type Options = {
   enabled: boolean
+  mobileForms: boolean
   every: number
   minMessages: number
   maxChecks: number
@@ -60,6 +68,7 @@ type Options = {
 
 const DEFAULT_OPTIONS: Options = {
   enabled: true,
+  mobileForms: true,
   every: 6,
   minMessages: 8,
   maxChecks: 20,
@@ -135,6 +144,7 @@ function stringList(value: unknown): string[] {
 function readOptions(raw: any): Options {
   return {
     enabled: raw?.enabled !== false,
+    mobileForms: raw?.mobileForms !== false,
     every: boundedInt(raw?.every, DEFAULT_OPTIONS.every, 2, 100),
     minMessages: boundedInt(raw?.minMessages, DEFAULT_OPTIONS.minMessages, 2, 100),
     maxChecks: boundedInt(raw?.maxChecks, DEFAULT_OPTIONS.maxChecks, 1, 200),
@@ -217,6 +227,131 @@ export default Plugin.define({
 
     const checking = createChecking()
     const waiting = new Map<string, string>()
+
+    async function markKnownLine(raw: string): Promise<void> {
+      const line = String(raw ?? "").trim()
+      if (!line) return
+      const key = noteKey(line)
+      if (!state.known.some((item) => noteKey(item) === key)) {
+        state.known = [...state.known, line].slice(-KNOWN_MAX)
+      }
+      state.seen = state.seen.filter((item) => noteKey(item) !== key)
+      await persist()
+    }
+
+    // Mobile forms are server state, so this bridge talks to the local
+    // OpenCode HTTP API instead of the GUI RPC. The native app cannot call the
+    // RPC, but it renders these forms and notifies for them.
+    type MobilePending = { formID: string; note: Note }
+    const mobileBySession = new Map<string, MobilePending>()
+    const mobileByForm = new Map<string, { sessionID: string; note: Note }>()
+    let mobileClient: any | null | undefined
+    let mobileDeviceCheck: { at: number; available: boolean } | undefined
+
+    async function mobile(): Promise<any | null> {
+      if (!options.mobileForms) return null
+      if (mobileClient !== undefined) return mobileClient
+      try {
+        mobileClient = await discoverService({ channel: ctx.app?.channel })
+        return mobileClient
+      } catch (error) {
+        mobileClient = null
+        log(`mobile bridge unavailable: ${safeError(error)}`)
+        return null
+      }
+    }
+
+    async function hasPushDevice(client: any): Promise<boolean> {
+      const now = Date.now()
+      if (mobileDeviceCheck && now - mobileDeviceCheck.at < 60_000) {
+        return mobileDeviceCheck.available
+      }
+      try {
+        const info = await client.pushInfo()
+        const available = info.devices.length > 0
+        mobileDeviceCheck = { at: now, available }
+        return available
+      } catch (error) {
+        mobileDeviceCheck = { at: now, available: false }
+        log(`mobile push check failed: ${safeError(error)}`)
+        return false
+      }
+    }
+
+    async function attachMobileForm(sessionID: string, note: Note): Promise<void> {
+      const client = await mobile()
+      if (!client || !(await hasPushDevice(client))) return
+      try {
+        const created = await client.createForm(sessionID, formPayload(note))
+        const formID = typeof created?.id === "string" ? created.id : ""
+        if (!formID) {
+          log(`mobile form failed in ${sessionID}: no id returned`)
+          return
+        }
+        mobileBySession.set(sessionID, { formID, note })
+        mobileByForm.set(formID, { sessionID, note })
+        log(`mobile form ready in ${sessionID}`)
+      } catch (error) {
+        log(`mobile form failed in ${sessionID}: ${safeError(error)}`)
+      }
+    }
+
+    async function cancelMobileForm(sessionID: string): Promise<void> {
+      const pending = mobileBySession.get(sessionID)
+      if (!pending) return
+      mobileBySession.delete(sessionID)
+      mobileByForm.delete(pending.formID)
+      const client = await mobile()
+      if (!client) return
+      try {
+        await client.cancelForm(sessionID, pending.formID)
+      } catch (error) {
+        log(`mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+      }
+    }
+
+    async function cancelInboxNote(sessionID: string): Promise<void> {
+      const inboxID = waiting.get(sessionID)
+      if (!inboxID) return
+      const client = await mobile()
+      if (!client) return
+      try {
+        await client.cancelInbox(sessionID, inboxID)
+        waiting.delete(sessionID)
+      } catch (error) {
+        log(`inbox cancel failed in ${sessionID}: ${safeError(error)}`)
+      }
+    }
+
+    function forgetMobileForm(sessionID: string, formID: string): { sessionID: string; note: Note } | undefined {
+      const pending = mobileByForm.get(formID)
+      if (!pending) return undefined
+      mobileByForm.delete(formID)
+      if (mobileBySession.get(sessionID)?.formID === formID) mobileBySession.delete(sessionID)
+      return pending
+    }
+
+    async function handleFormReply(formID: string, sessionID: string, answer: unknown): Promise<void> {
+      const pending = forgetMobileForm(sessionID, formID)
+      if (!pending) return
+      const action = answerAction(answer)
+      if (action === "ask") {
+        await cancelInboxNote(sessionID)
+        try {
+          await ctx.session.prompt({ sessionID, text: askPrompt(pending.note) })
+        } catch (error) {
+          log(`mobile ask failed in ${sessionID}: ${safeError(error)}`)
+        }
+        return
+      }
+      if (action === "know") await markKnownLine(pending.note.line)
+      await cancelInboxNote(sessionID)
+    }
+
+    async function handleFormCancelled(formID: string, sessionID: string): Promise<void> {
+      if (!forgetMobileForm(sessionID, formID)) return
+      await cancelInboxNote(sessionID)
+    }
 
     async function callSideModel(sessionID: string): Promise<Note | null> {
       const session = unwrap(await ctx.session.get({ sessionID }))
@@ -333,6 +468,7 @@ export default Plugin.define({
         state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
         await persist()
         log(`check ${record.checks} in ${sessionID}: note (${note.tag})`)
+        await attachMobileForm(sessionID, note)
         return note
       } catch (error) {
         log(`check failed in ${sessionID}: ${String(error)}`)
@@ -381,34 +517,55 @@ export default Plugin.define({
       })()
     }
 
-    // Track notes that are waiting in a session's inbox. A note is delivered on
-    // the next prompt, dismissed from the GUI, or cancelled; until then, do not
-    // stack another note on top of it.
+    // Track notes waiting in a session's inbox and the matching mobile form. A
+    // note is delivered on the next prompt, dismissed from either client, or
+    // cancelled; until then, do not stack another note on top of it.
     const inboxController = new AbortController()
     registrations.push({ dispose: async () => inboxController.abort() })
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: ["session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled"],
+          types: [
+            "session.inbox.enqueued",
+            "session.inbox.delivered",
+            "session.inbox.cancelled",
+            "form.replied",
+            "form.cancelled",
+          ],
           signal: inboxController.signal,
         })) {
+          const type = (event as any)?.type
           const data = (event as any)?.data
           const sessionID = data?.sessionID
           if (!sessionID) continue
 
-          if ((event as any).type === "session.inbox.enqueued") {
-            const item = data?.item
-            if (item?.type === "synthetic" && item?.payload?.metadata?.source === PLUGIN_NAME) {
-              waiting.set(sessionID, item.id)
+          try {
+            if (type === "form.replied") {
+              if (typeof data?.id === "string") await handleFormReply(data.id, sessionID, data?.answer)
+              continue
             }
-            continue
-          }
+            if (type === "form.cancelled") {
+              if (typeof data?.id === "string") await handleFormCancelled(data.id, sessionID)
+              continue
+            }
+            if (type === "session.inbox.enqueued") {
+              const item = data?.item
+              if (item?.type === "synthetic" && item?.payload?.metadata?.source === PLUGIN_NAME) {
+                waiting.set(sessionID, item.id)
+              }
+              continue
+            }
 
-          const inboxID = data?.inboxID ?? data?.item?.id ?? data?.id
-          if (!inboxID || waiting.get(sessionID) === inboxID) waiting.delete(sessionID)
+            const inboxID = data?.inboxID ?? data?.item?.id ?? data?.id
+            if (inboxID && waiting.get(sessionID) !== inboxID) continue
+            waiting.delete(sessionID)
+            await cancelMobileForm(sessionID)
+          } catch (error) {
+            log(`inbox event failed in ${sessionID}: ${safeError(error)}`)
+          }
         }
       } catch (error) {
-        if (!inboxController.signal.aborted) log(`inbox subscription failed: ${String(error)}`)
+        if (!inboxController.signal.aborted) log(`inbox subscription failed: ${safeError(error)}`)
       }
     })()
 
@@ -448,12 +605,7 @@ export default Plugin.define({
             execute: async (input: any) => {
               const line = String(input?.line ?? "").trim()
               if (!line) return { content: "Nothing to record." }
-              const key = noteKey(line)
-              if (!state.known.some((item) => noteKey(item) === key)) {
-                state.known = [...state.known, line].slice(-KNOWN_MAX)
-              }
-              state.seen = state.seen.filter((item) => noteKey(item) !== key)
-              await persist()
+              await markKnownLine(line)
               return { content: `Noted as known: ${line}` }
             },
           })
@@ -467,15 +619,7 @@ export default Plugin.define({
       registrations.push(
         await ctx.rpc.register(YskRpc, {
           markKnown: async (input: any) => {
-            const line = String(input?.line ?? "").trim()
-            if (line) {
-              const key = noteKey(line)
-              if (!state.known.some((item) => noteKey(item) === key)) {
-                state.known = [...state.known, line].slice(-KNOWN_MAX)
-              }
-              state.seen = state.seen.filter((item) => noteKey(item) !== key)
-              await persist()
-            }
+            await markKnownLine(String(input?.line ?? ""))
             return { ok: true }
           },
           status: async (input: any) => checking.status(input?.sessionID),

@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 jdominick05
+
+// Server-only bridge to the local OpenCode HTTP API. The native mobile app
+// cannot load GUI plugins, but it renders server forms and notifies for them.
+// Keep this module out of gui.tsx so the GUI bundle stays browser-safe.
+
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { PLUGIN_NAME, TAG_HEADS_UP, TAG_YOU_SHOULD_KNOW } from "./lib.js"
+
+export const MOBILE_TIMEOUT_MS = 8_000
+
+export const ACTION_OPTIONS = Object.freeze([
+  { value: "ask", label: "Ask agent" },
+  { value: "know", label: "Knew this" },
+  { value: "dismiss", label: "Dismiss" },
+])
+
+export class MobileBridgeError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = "MobileBridgeError"
+  }
+}
+
+/**
+ * Directory that holds the OpenCode service registration.
+ *
+ * @param {{ env?: Record<string, string | undefined>, home?: string }} [options]
+ */
+export function serviceDirectory(options = {}) {
+  const env = options.env ?? process.env
+  const home = options.home ?? os.homedir()
+  const xdg = typeof env.XDG_STATE_HOME === "string" ? env.XDG_STATE_HOME.trim() : ""
+  return path.join(xdg || path.join(home, ".local", "state"), "opencode")
+}
+
+/**
+ * Registration files in preference order: the channel-specific file first,
+ * then the generic one.
+ *
+ * @param {{ env?: Record<string, string | undefined>, home?: string, channel?: string }} [options]
+ */
+export function serviceFileCandidates(options = {}) {
+  const channel = typeof options.channel === "string" ? options.channel.trim() : ""
+  const dir = serviceDirectory(options)
+  const names = []
+  if (channel && /^[A-Za-z0-9._-]+$/.test(channel)) names.push(`service-${channel}.json`)
+  names.push("service.json")
+  return names.map((name) => path.join(dir, name))
+}
+
+/**
+ * Normalize the registration URL. Loopback aliases become 127.0.0.1 and any
+ * credentials embedded in the URL are dropped; the password travels only in
+ * the Basic auth header.
+ *
+ * @param {string} raw
+ */
+export function normalizeServiceUrl(raw) {
+  let url
+  try {
+    url = new URL(String(raw))
+  } catch {
+    throw new MobileBridgeError("service registration url is invalid")
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new MobileBridgeError("service registration url must be http or https")
+  }
+  url.username = ""
+  url.password = ""
+  if (["0.0.0.0", "::", "[::]"].includes(url.hostname)) url.hostname = "127.0.0.1"
+  const pathname = url.pathname.replace(/\/+$/, "")
+  return `${url.origin}${pathname === "/" ? "" : pathname}`
+}
+
+/**
+ * Parse one service registration. Errors never include the file contents.
+ *
+ * @param {string} text
+ */
+export function parseRegistration(text) {
+  let value
+  try {
+    value = JSON.parse(String(text))
+  } catch {
+    throw new MobileBridgeError("service registration is not valid JSON")
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new MobileBridgeError("service registration is not an object")
+  }
+  if (typeof value.url !== "string" || !value.url.trim()) {
+    throw new MobileBridgeError("service registration has no url")
+  }
+  if (typeof value.password !== "string" || !value.password) {
+    throw new MobileBridgeError("service registration has no password")
+  }
+  return { url: normalizeServiceUrl(value.url), password: value.password }
+}
+
+/**
+ * Basic auth for the local service. The service user is always `opencode`.
+ *
+ * @param {string} password
+ */
+export function basicAuth(password) {
+  return `Basic ${Buffer.from(`opencode:${String(password ?? "")}`, "utf8").toString("base64")}`
+}
+
+/**
+ * Read the first usable registration file. `readFile` is injectable for tests.
+ *
+ * @param {{
+ *   candidates?: string[],
+ *   env?: Record<string, string | undefined>,
+ *   home?: string,
+ *   channel?: string,
+ *   readFile?: (file: string, encoding: string) => Promise<string | Buffer>,
+ * }} [options]
+ */
+export async function loadServiceRegistration(options = {}) {
+  const candidates = options.candidates ?? serviceFileCandidates(options)
+  const readFile = options.readFile ?? fs.promises.readFile
+
+  for (const file of candidates) {
+    let text
+    try {
+      text = await readFile(file, "utf8")
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") continue
+      throw new MobileBridgeError("service registration is unreadable")
+    }
+    return parseRegistration(String(text))
+  }
+  throw new MobileBridgeError("no OpenCode service registration found")
+}
+
+/**
+ * Create a small HTTP client for the local OpenCode API.
+ *
+ * @param {{
+ *   url: string,
+ *   password: string,
+ *   fetchImpl?: typeof fetch,
+ *   timeoutMs?: number,
+ * }} options
+ */
+export function createMobileClient(options = {}) {
+  const base = normalizeServiceUrl(options.url)
+  if (typeof options.password !== "string" || !options.password) {
+    throw new MobileBridgeError("service registration has no password")
+  }
+  const authorization = basicAuth(options.password)
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  if (typeof fetchImpl !== "function") throw new MobileBridgeError("fetch is unavailable")
+  const timeoutMs =
+    Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : MOBILE_TIMEOUT_MS
+
+  async function request(method, route, body) {
+    let response
+    try {
+      response = await fetchImpl(`${base}${route}`, {
+        method,
+        headers: {
+          authorization,
+          accept: "application/json",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    } catch {
+      throw new MobileBridgeError(`mobile bridge ${method} ${route} failed`)
+    }
+
+    if (!response || typeof response.ok !== "boolean") {
+      throw new MobileBridgeError(`mobile bridge ${method} ${route} returned no response`)
+    }
+    if (!response.ok) {
+      throw new MobileBridgeError(`mobile bridge ${method} ${route} returned ${response.status}`)
+    }
+    if (response.status === 204) return undefined
+
+    let text
+    try {
+      text = await response.text()
+    } catch {
+      throw new MobileBridgeError("mobile bridge response could not be read")
+    }
+    if (!text) return undefined
+    try {
+      return JSON.parse(text)
+    } catch {
+      throw new MobileBridgeError("mobile bridge response was not JSON")
+    }
+  }
+
+  return {
+    url: base,
+    async pushInfo() {
+      const payload = await request("GET", "/api/experimental/push")
+      const data = payload?.data ?? payload
+      return {
+        devices: Array.isArray(data?.devices) ? data.devices : [],
+        settings: data?.settings,
+      }
+    },
+    async createForm(sessionID, form) {
+      const payload = await request("POST", `/api/session/${encodeURIComponent(String(sessionID))}/form`, form)
+      return payload?.data ?? payload
+    },
+    async getForm(sessionID, formID) {
+      const payload = await request(
+        "GET",
+        `/api/session/${encodeURIComponent(String(sessionID))}/form/${encodeURIComponent(String(formID))}`,
+      )
+      const detail = payload?.data ?? payload
+      if (!detail || typeof detail !== "object") return undefined
+      return detail.state ?? detail
+    },
+    async cancelForm(sessionID, formID) {
+      await request(
+        "DELETE",
+        `/api/session/${encodeURIComponent(String(sessionID))}/form/${encodeURIComponent(String(formID))}`,
+      )
+    },
+    async cancelInbox(sessionID, inboxID) {
+      await request(
+        "DELETE",
+        `/api/session/${encodeURIComponent(String(sessionID))}/inbox/${encodeURIComponent(String(inboxID))}`,
+      )
+    },
+  }
+}
+
+/**
+ * Discover the local service and return a client for its API.
+ *
+ * @param {Parameters<typeof loadServiceRegistration>[0] & {
+ *   fetchImpl?: typeof fetch,
+ *   timeoutMs?: number,
+ * }} [options]
+ */
+export async function discoverService(options = {}) {
+  const registration = await loadServiceRegistration(options)
+  return createMobileClient({
+    ...options,
+    url: registration.url,
+    password: registration.password,
+  })
+}
+
+/**
+ * The server form sent to a session where a push device is registered. The
+ * mobile card shows the field title and description, so the tag is the
+ * visible header and the note line is the body.
+ *
+ * @param {{ line: string, tag: string, explanation?: string }} note
+ */
+export function formPayload(note) {
+  const line = String(note?.line ?? "").trim()
+  if (!line) throw new MobileBridgeError("note line is empty")
+  const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+  return {
+    title: TAG_YOU_SHOULD_KNOW,
+    metadata: { kind: "question", plugin: PLUGIN_NAME },
+    fields: [
+      {
+        key: "action",
+        title: tag,
+        description: line,
+        type: "string",
+        options: ACTION_OPTIONS.map((option) => ({ ...option })),
+        custom: false,
+      },
+    ],
+  }
+}
+
+/**
+ * Map an answer to one of the three actions. Free text, an unknown option, a
+ * missing answer or a malformed payload all become `dismiss`.
+ *
+ * @param {unknown} answer
+ */
+export function answerAction(answer) {
+  let value = answer
+  if (value && typeof value === "object" && !Array.isArray(value)) value = value.action
+  if (Array.isArray(value)) value = value[0]
+  const text = typeof value === "string" ? value.trim().toLowerCase() : ""
+  if (text === "ask") return "ask"
+  if (text === "know") return "know"
+  return "dismiss"
+}
+
+/**
+ * The prompt sent when the person chooses `Ask agent` on the phone.
+ *
+ * @param {{ line: string, tag: string, explanation?: string }} note
+ */
+export function askPrompt(note) {
+  const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+  const line = String(note?.line ?? "").trim()
+  const explanation = String(note?.explanation ?? "").trim()
+  return [
+    "The side observer left this note in my session:",
+    "",
+    `**${tag}** \u00b7 ${line}`,
+    ...(explanation ? ["", explanation] : []),
+    "",
+    "Please explain what it means for this session, why it matters, and what I should do about it.",
+  ].join("\n")
+}
+
+/**
+ * Short, credential-free text for logs.
+ *
+ * @param {unknown} error
+ */
+export function safeError(error) {
+  const raw =
+    error && typeof error === "object" && "message" in error ? String(error.message) : String(error ?? "")
+  return raw
+    .replace(/Basic\s+\S+/gi, "Basic [redacted]")
+    .replace(/\/\/[^/@\s]+@/g, "//[redacted]@")
+    .slice(0, 240)
+}
