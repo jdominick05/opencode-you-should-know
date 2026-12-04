@@ -20,13 +20,13 @@ The calculator uses:
 These are estimates. Tokenizers vary, code is often closer to 3.5 characters
 per token, and providers may bill reasoning tokens as output.
 
-## Recommended setup (`20000` chars, `10` checks)
+## Recommended setup (`20000` chars, `20` checks)
 
-| Model | Input $/M | Output $/M | Per check | 10-check session |
+| Model | Input $/M | Output $/M | Per check | 20-check session |
 |---|---:|---:|---:|---:|
-| DeepSeek V4.1 Flash (opencode-go) | $0.15 | $0.60 | $0.0012 | $0.012 |
-| MiniMax M4 (opencode-go) | $0.80 | $3.10 | $0.0061 | $0.061 |
-| Premium model (frontier pricing) | $2.00 | $10.00 | $0.016 | $0.16 |
+| DeepSeek V4.1 Flash (opencode-go) | $0.15 | $0.60 | $0.0012 | $0.023 |
+| MiniMax M4 (opencode-go) | $0.80 | $3.10 | $0.0061 | $0.123 |
+| Premium model (frontier pricing) | $2.00 | $10.00 | $0.016 | $0.32 |
 | Local model | $0 | $0 | $0 | $0 |
 
 Worst-case list size (10,000 characters) raises these to about $0.0014,
@@ -45,13 +45,14 @@ on a premium model.
 
 ## How many checks a session gets
 
-At the defaults (`minMessages: 8`, `every: 6`, `maxChecks: 10`):
+At the defaults (`minMessages: 8`, `every: 6`, `maxChecks: 20`):
 
 | Assistant messages | Checks | DeepSeek V4.1 Flash | Premium model (frontier pricing) |
 |---:|---:|---:|---:|
 | 8 | 1 | $0.0012 | $0.016 |
 | 20 | 3 | $0.0036 | $0.048 |
 | 62 | 10 | $0.012 | $0.16 |
+| 122 | 20 | $0.023 | $0.32 |
 
 Fewer than 8 assistant messages costs nothing. A note already waiting blocks
 new checks, and ignored notes reduce the frequency.
