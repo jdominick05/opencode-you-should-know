@@ -2,17 +2,19 @@
 
 ## State
 
-- Package version: `0.5.0`.
-- `0.5.0` is live on npm (issue #25 merged). The OIDC trusted publisher for
-  `jdominick05/opencode-you-should-know` is active.
+- Package version: `0.6.0`.
+- `0.5.0` is live on npm. `0.6.0` is the release in issue #29; after merge,
+  `publish.yml` publishes it and `latest` moves to `0.6.0`. The OIDC trusted
+  publisher for `jdominick05/opencode-you-should-know` is active.
 - The pre-scrub versions are gone: `0.0.0-stage`, `0.1.0` and `0.1.1` were
-  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0` and `0.5.0`.
+  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0` and `0.5.0`,
+  and adds `0.6.0` on publish.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
 
-## What landed (0.5.0)
+## What landed (0.6.0)
 
 - Server observer, desktop pill/card and prebuilt GUI bundle; project allowlist
-  and `exclude`; 113 tests.
+  and `exclude`; 126 tests.
 - Native mobile fallback: a server question form (**Ask agent** / **Knew this** /
   **Dismiss**) when a push device is registered, plus form reply/cancel and
   exact inbox pairing.
@@ -24,6 +26,14 @@
 - Custom form answers: exact `ask`/`know`/`dismiss` keep their meaning; any other
   non-empty string is forwarded to the agent as an `ask` with the person's text;
   an empty answer dismisses.
+- Sticky desktop notes: a desktop note is plugin-local under shared
+  `desktop-note:<sessionID>` state, not a queued session message. It survives
+  normal prompts, image pastes and plugin reloads until **Ask agent**, **Knew
+  this** or **Dismiss**. Ask attaches it to the composer and clears the pending
+  note; the agent sees it only when the person sends. Dismissal is bound to the
+  displayed line, so a forced replacement is not deleted by a stale card. A
+  pending note blocks new non-forced checks. A queued inbox note is adopted into
+  this state on desktop presence; its inbox item and paired form are cancelled.
 - Per-session and per-form storage: stale plugin instances cannot roll back
   checks, drop forms or reset the `maxChecks` budget. The 0.1.3 whole-state
   layout migrates on first load.
@@ -46,29 +56,11 @@
 - Early-access docs: README status and the "Not available until 1.0.0" list,
   plus the release docs gate (badge cache-buster and handoff version).
 
-## In flight (#27)
-
-- Branch `feat/27-sticky-note`; one issue, one PR.
-- A desktop note is plugin-local under the shared
-  `desktop-note:<sessionID>` key until **Ask agent**, **Knew this** or
-  **Dismiss**. `status` returns it, `dismiss` clears it, and `markKnown` clears a
-  matching note.
-- It survives normal prompts, image pastes and plugin reloads, and every loaded
-  instance sees it. A pending note blocks new non-forced checks for that
-  session. Ask copies the note into the composer and clears the pending note;
-  the agent sees it only when the person sends.
-- Dismissal is bound to the displayed line, so a note replaced by a forced check
-  is not deleted by a stale card. If a plugin note was queued before the GUI
-  mounted, presence adopts it into the store, cancels the inbox item, clears its
-  waiting marker and cancels its paired form; a failed inbox cancel withdraws
-  the sticky copy and retries on the next heartbeat.
-- The mobile form, synthetic fallback, AFK, lease, settings and custom-answer
-  paths are unchanged. No version bump and no publish in this PR.
-
 ## Next step
 
-1. Review and merge #27 (`feat/27-sticky-note`), then run the `0.6.0` release
-   docs pass when the owner asks; do not bump or publish from the feature PR.
+1. Merge the `0.6.0` release PR (issue #29), run `publish.yml` on `main`, then
+   verify `npm view opencode-you-should-know version` is `0.6.0` and provenance
+   is present.
 2. Then 1.0.0: set the release criteria and flip the docs-check early-access
    marker to stable wording.
 3. Keep the release docs pass for every release.
@@ -79,8 +71,8 @@
   pre-scrub versions `0.0.0-stage`, `0.1.0` and `0.1.1` were removed; only clean
   versions remain.
 - Versioning is feature-driven while pre-1.0: a feature bumps the minor
-  (`0.4.0` -> `0.5.0`), a fix or docs-only release bumps the patch
-  (`0.4.x`), and a major release is `x.0.0`. Do not ship a feature in a patch.
+  (`0.6.0` -> `0.7.0`), a fix or docs-only release bumps the patch
+  (`0.6.x`), and a major release is `x.0.0`. Do not ship a feature in a patch.
   The `0.1.x` history predates this rule.
 - The observer is project-allowlisted, not global.
 - The desktop note is a GUI `ComposerPill` backed by plugin-local
