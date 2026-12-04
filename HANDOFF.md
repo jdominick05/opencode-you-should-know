@@ -57,6 +57,11 @@
   instance sees it. A pending note blocks new non-forced checks for that
   session. Ask copies the note into the composer and clears the pending note;
   the agent sees it only when the person sends.
+- Dismissal is bound to the displayed line, so a note replaced by a forced check
+  is not deleted by a stale card. If a plugin note was queued before the GUI
+  mounted, presence adopts it into the store, cancels the inbox item, clears its
+  waiting marker and cancels its paired form; a failed inbox cancel withdraws
+  the sticky copy and retries on the next heartbeat.
 - The mobile form, synthetic fallback, AFK, lease, settings and custom-answer
   paths are unchanged. No version bump and no publish in this PR.
 
@@ -86,9 +91,9 @@
   device.
 - The desktop GUI is the preferred surface: its presence heartbeat suppresses
   new mobile forms. Presence is per session, held in shared plugin storage so
-  every loaded instance sees it, and lasts about 90 seconds. It does not cancel
-  an existing form or the inbox note; an existing form is left for the person to
-  dismiss.
+  every loaded instance sees it, and lasts about 90 seconds. Presence leaves an
+  existing form and inbox note alone, except that a queued plugin note is adopted
+  into desktop state with its paired form and inbox item cancelled.
 - Exact form answers `ask`, `know` and `dismiss` keep their meaning. Any other
   non-empty string is the person's custom answer and goes to the agent as an
   `ask` instruction; an empty answer dismisses.

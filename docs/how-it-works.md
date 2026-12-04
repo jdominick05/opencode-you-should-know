@@ -47,7 +47,11 @@ single GUI file. Rebuild it with `npm run build:gui`.
    the line is recorded in `seen` and the note is stored under the session's
    shared `desktop-note:` key. The check returns without creating a synthetic
    item, a waiting marker or a mobile form. The desktop GUI polls `status` and
-   reads the note from there.
+   reads the note from there. If a plugin note was already queued in the inbox
+   before the GUI mounted, presence adopts the latest one into the same store,
+   cancels the inbox item, clears its waiting marker and cancels its paired
+   mobile form. If the inbox cancel fails, the sticky copy is withdrawn and the
+   next heartbeat retries, so the note is not both sticky and queued.
 9. Without desktop presence, it posts the note as a synthetic message with
    `resume: false` and stores its structured metadata on the item. If
    `mobileForms` is on, it discovers the local service, checks for a registered
@@ -125,8 +129,9 @@ The plugin uses OpenCode's plugin-scoped storage:
   `skip`, `lastCheckAt`), pruned to the most recent 200.
 - `desktop-note:<sessionID>`: the pending desktop note `{ note, at }`. It is one
   key per session and is shared by every plugin instance, so the note survives a
-  reload and a second instance sees it. `status` reads it, `dismiss` removes it,
-  and `markKnown` removes it when the line matches.
+  reload and a second instance sees it. `status` reads it, `dismiss` removes it
+  only when the displayed line matches, and `markKnown` removes it when the line
+  matches.
 - `presence:<sessionID>`: the last desktop heartbeat, live for 90 seconds.
 - `form:<formID>`: the stored mobile form used to reconcile replies and cancels.
 
@@ -146,7 +151,8 @@ check.
 - **Desktop:** the GUI renders the native pill and card. While the session is
   mounted it sends a presence heartbeat; a note produced then is stored as
   plugin-local state and stays pending until **Ask agent**, **Knew this** or
-  **Dismiss**.
+  **Dismiss**. A note queued before the GUI mounted is adopted into that state
+  and removed from the inbox on the next heartbeat.
 - **Native mobile with a push device:** `mobile.js` discovers the local service
   from its registration file and creates a server form. The phone shows the
   field title (the note tag), the field description (the note line) and the

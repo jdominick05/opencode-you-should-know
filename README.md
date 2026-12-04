@@ -87,13 +87,16 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   This needs a registered push device and the server part; the native app does
   not load GUI plugins.
 - When the desktop GUI has the session open, it suppresses new mobile forms for
-  that session; a form that already exists is left for you to dismiss. A typed
-  mobile answer is sent to the main agent together with the note.
+  that session; a form from an earlier note is left for you to dismiss, except
+  when that note is adopted into the desktop pill. A typed mobile answer is sent
+  to the main agent together with the note.
 
 The desktop note is not a queued session message. It lives in plugin storage
 until you act, so it is visible again after a reload and from another loaded
-plugin instance. Outside AFK, a synthetic inbox note is used only when no
-desktop GUI is present.
+plugin instance. If a note was produced before the desktop GUI opened, the next
+presence heartbeat adopts the queued inbox note into the same plugin state and
+cancels the inbox item, so an unrelated prompt cannot deliver it. Outside AFK, a
+synthetic inbox note is used only when no desktop GUI is present.
 
 The pretty pill and card are a desktop GUI part. The mobile app renders the
 server form itself and shows "Needs your input" in the timeline; that layout

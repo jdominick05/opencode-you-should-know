@@ -61,8 +61,9 @@ export const YskRpc = Rpc.define({
         type: "object",
         properties: {
           sessionID: { type: "string" },
+          line: { type: "string" },
         },
-        required: ["sessionID"],
+        required: ["sessionID", "line"],
         additionalProperties: false,
       },
       output: {

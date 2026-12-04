@@ -848,7 +848,7 @@ test("a desktop note skips the inbox and form, survives a prompt and clears on a
 
       // Ask keeps the note in the composer and dismisses the plugin copy.
       const composer = status.note
-      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION }), { ok: true })
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: NOTE.line }), { ok: true })
       assert.equal(composer?.line, NOTE.line)
       assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
       assert.equal(state.saved?.seen?.includes(NOTE.line), true)
@@ -859,6 +859,107 @@ test("a desktop note skips the inbox and form, survives a prompt and clears on a
       await until(() => state.generateCount === 2, "the check after dismiss")
       await untilIdle(state)
       assert.equal(fake.state.forms.length, 0)
+    },
+    { options: { every: 2, minMessages: 2 } },
+  )
+})
+
+test("presence adopts a queued inbox note and the sticky note keeps its actions", async () => {
+  await withMobilePlugin(
+    async ({ fake, state, storage }) => {
+      // Without desktop presence the note is the normal synthetic inbox item
+      // and a mobile form is created for it.
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the queued mobile form")
+      await untilIdle(state)
+      assert.equal(state.syntheticCalls, 1)
+      assert.equal(storedForms(storage).length, 1)
+
+      // The host now holds the plugin's synthetic note in the inbox.
+      fake.state.inbox = [
+        {
+          id: "item_1",
+          type: "synthetic",
+          payload: {
+            metadata: {
+              source: "you-should-know",
+              tag: NOTE.tag,
+              line: NOTE.line,
+              explanation: NOTE.explanation,
+            },
+          },
+        },
+      ]
+
+      await state.rpc.presence({ sessionID: SESSION })
+      await until(() => fake.state.inboxCancels.length === 1, "the adopted inbox cancel")
+      assert.deepEqual(fake.state.inboxCancels[0], { sessionID: SESSION, inboxID: "item_1" })
+      await until(() => fake.state.formCancels.length === 1, "the paired form cancel")
+      assert.equal(fake.state.formCancels[0].formID, "form_1")
+      await until(
+        async () => (await state.rpc.status({ sessionID: SESSION })).note?.line === NOTE.line,
+        "the adopted sticky note",
+      )
+      assert.equal(storedForms(storage).length, 0)
+      fake.state.inbox = []
+
+      // A prompt does not deliver or clear the adopted note.
+      state.messages.push({ type: "user", text: "Please continue." }, ...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await untilIdle(state)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      assert.equal(state.generateCount, 1, "the adopted note must block the next check")
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
+
+      // Dismiss clears it with the displayed line and leaves the line in seen.
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: NOTE.line }), { ok: true })
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+      assert.equal(state.saved?.seen?.includes(NOTE.line), true)
+
+      // The adopted note's waiting marker is gone, so the cadence can run.
+      state.messages.push(...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await until(() => state.generateCount === 2, "the check after adoption dismiss")
+      await untilIdle(state)
+
+      const queue = async (id, line) => {
+        fake.state.inbox = [
+          {
+            id,
+            type: "synthetic",
+            payload: {
+              metadata: { source: "you-should-know", tag: "You should know", line, explanation: "" },
+            },
+          },
+        ]
+        await state.rpc.presence({ sessionID: SESSION })
+        await until(
+          async () => (await state.rpc.status({ sessionID: SESSION })).note?.line === line,
+          `the adopted note ${id}`,
+        )
+      }
+
+      // Knew this marks known and clears the adopted note.
+      const knownLine = "A note known after desktop adoption."
+      await queue("item_2", knownLine)
+      await state.rpc.markKnown({ sessionID: SESSION, line: knownLine })
+      await state.rpc.dismiss({ sessionID: SESSION, line: knownLine })
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+      assert.equal(state.saved?.known?.includes(knownLine), true)
+
+      // Ask keeps the composer copy and clears only the adopted note.
+      const askLine = "A note asked after desktop adoption."
+      await queue("item_3", askLine)
+      const composer = (await state.rpc.status({ sessionID: SESSION })).note
+      assert.ok(composer)
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: askLine }), { ok: true })
+      assert.equal(composer.line, askLine)
+      assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
+
+      assert.deepEqual(
+        fake.state.inboxCancels.map((entry) => entry.inboxID),
+        ["item_1", "item_2", "item_3"],
+      )
     },
     { options: { every: 2, minMessages: 2 } },
   )

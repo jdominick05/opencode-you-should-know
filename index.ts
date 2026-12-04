@@ -286,6 +286,17 @@ function readDesktopPending(value: any): DesktopPending | null {
   }
 }
 
+function noteFromInboxItem(value: any): Note | null {
+  const meta = value?.payload?.metadata
+  if (meta?.source !== PLUGIN_NAME || meta?.kind === "settings") return null
+  const line = typeof meta.line === "string" ? meta.line.trim() : ""
+  if (!line) return null
+  const tag =
+    typeof meta.tag === "string" && meta.tag.trim() ? meta.tag.trim() : TAG_YOU_SHOULD_KNOW
+  const explanation = typeof meta.explanation === "string" ? meta.explanation : ""
+  return { line, tag, ...(explanation ? { explanation } : {}) }
+}
+
 function readPresenceAt(value: any): number | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   return typeof value.at === "number" && Number.isFinite(value.at) ? value.at : null
@@ -1143,6 +1154,66 @@ export default Plugin.define({
       }
     }
 
+    const adopting = new Set<string>()
+
+    // A note produced before the desktop GUI mounted is sitting in the session
+    // inbox. Adopt the latest one into the same plugin-owned store so the
+    // pill/card can read it, then cancel the queued item so the next prompt
+    // cannot deliver it a second time.
+    async function adoptQueuedInboxNote(sessionID: string): Promise<void> {
+      if (!sessionID || adopting.has(sessionID)) return
+      adopting.add(sessionID)
+      try {
+        if (await readDesktopNote(sessionID)) return
+        const client = await mobile()
+        if (!client) return
+
+        let items: any[]
+        try {
+          items = await listInbox(client, sessionID)
+        } catch (error) {
+          log(`inbox adoption read failed in ${sessionID}: ${safeError(error)}`)
+          return
+        }
+
+        let selected: { item: any; note: Note } | undefined
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          const item = items[index]
+          const note = noteFromInboxItem(item)
+          if (note && typeof item?.id === "string" && item.id) {
+            selected = { item, note }
+            break
+          }
+        }
+        if (!selected) return
+
+        // A check could have stored a newer desktop note while the inbox was
+        // being read. Never replace it with an older queued note.
+        if (await readDesktopNote(sessionID)) return
+
+        const inboxID = selected.item.id
+        const note = selected.note
+        await storeDesktopNote(sessionID, note)
+        try {
+          await client.cancelInbox(sessionID, inboxID)
+        } catch (error) {
+          // Do not leave the note both sticky and queued: withdraw the sticky
+          // copy and let the next heartbeat retry the adoption.
+          log(`queued note adoption deferred in ${sessionID}: ${safeError(error)}`)
+          await clearDesktopNote(sessionID, note.line)
+          return
+        }
+
+        if (waiting.get(sessionID) === inboxID) waiting.delete(sessionID)
+        await cancelMobileForms(sessionID, inboxID)
+        log(`adopted queued inbox note in ${sessionID}`)
+      } catch (error) {
+        log(`queued note adoption failed in ${sessionID}: ${safeError(error)}`)
+      } finally {
+        adopting.delete(sessionID)
+      }
+    }
+
     async function cancelInboxNote(sessionID: string, inboxID: string): Promise<void> {
       if (!inboxID) return
       // Clear the local block first. A form answer must never leave `waiting`
@@ -1692,12 +1763,16 @@ export default Plugin.define({
           },
           dismiss: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
-            if (sessionID) await clearDesktopNote(sessionID)
+            const line = String(input?.line ?? "").trim()
+            if (sessionID && line) await clearDesktopNote(sessionID, line)
             return { ok: true }
           },
           presence: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
-            if (sessionID) await rememberDesktopPresence(sessionID)
+            if (sessionID) {
+              await rememberDesktopPresence(sessionID)
+              await adoptQueuedInboxNote(sessionID)
+            }
             return { ok: true }
           },
         }),

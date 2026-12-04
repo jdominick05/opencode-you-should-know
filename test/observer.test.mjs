@@ -986,7 +986,7 @@ test("dismiss clears a desktop note and keeps the line in seen", async () => {
       return status.note?.line === NOTE_LINE && status.checking === false
     }, "the desktop note")
 
-    assert.deepEqual(await state.rpc.dismiss({ sessionID }), { ok: true })
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: NOTE_LINE }), { ok: true })
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
     assert.equal(desktopRecord(storage, sessionID), undefined)
     assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
@@ -1084,12 +1084,54 @@ test("Ask keeps the note in the composer and dismiss clears the plugin note", as
       title: current.line,
       subject: `${current.tag}: ${current.line}\n\n${current.explanation ?? ""}`.trim(),
     })
-    assert.deepEqual(await state.rpc.dismiss({ sessionID }), { ok: true })
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: current.line }), { ok: true })
 
     assert.equal(composer[0].title, NOTE_LINE)
     assert.match(composer[0].subject, /old key stops working/)
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
     assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("dismissing a displayed note leaves a newer desktop note pending", async () => {
+  const sessionID = "ses_desktop_stale_dismiss"
+  let calls = 0
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return calls === 1 ? NOTE_RAW : NOTE_RAW_2
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the displayed desktop note")
+    const displayed = (await state.rpc.status({ sessionID })).note
+    assert.ok(displayed)
+
+    // A forced check replaces the store while the GUI still shows the old
+    // cached note. Dismissing the old note must not delete the new one.
+    await state.tools.you_should_know_check.execute({}, { sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE_2 && status.checking === false
+    }, "the newer desktop note")
+    assert.equal(calls, 2)
+
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: displayed.line }), { ok: true })
+    assert.equal((await state.rpc.status({ sessionID })).note?.line, NOTE_LINE_2)
+    assert.equal(desktopRecord(storage, sessionID)?.note?.line, NOTE_LINE_2)
+
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: NOTE_LINE_2 }), { ok: true })
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
   } finally {
     await teardown()
     await removeLease(sessionID)

@@ -249,7 +249,7 @@ try {
 
   // Ask: the GUI attaches a copy to the composer, then clears the server note.
   attach(state, afterPrompt.note)
-  assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION }), { ok: true })
+  assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: NOTE_1.line }), { ok: true })
   assert.equal(state.composer[0].title, NOTE_1.line)
   assert.match(state.composer[0].subject, /old key stops working/)
   assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
@@ -263,7 +263,7 @@ try {
     return status.note?.line === NOTE_2.line && status.checking === false
   }, "the second desktop note")
   assert.equal(storedSeen(storage).includes(NOTE_2.line), true)
-  assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION }), { ok: true })
+  assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: NOTE_2.line }), { ok: true })
   assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
   assert.equal(storedSeen(storage).includes(NOTE_2.line), true)
 

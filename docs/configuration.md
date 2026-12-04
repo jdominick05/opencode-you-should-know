@@ -100,9 +100,11 @@ GUI sends a presence heartbeat on mount, on session change and about every 30
 seconds. If that session had desktop presence in the last 90 seconds, a new note
 is stored as plugin-local `desktop-note:<sessionID>` state instead of an inbox
 item or a mobile form; it stays pending until **Ask agent**, **Knew this** or
-**Dismiss**, across prompts, image pastes and reloads. Presence does not cancel
-or otherwise touch a form that already exists, and it never touches an existing
-inbox note; an existing form is left for the person to dismiss on the phone.
+**Dismiss**, across prompts, image pastes and reloads. A plugin note that was
+already queued in the inbox before the GUI mounted is adopted into that state
+and cancelled from the inbox on the next heartbeat. Otherwise presence leaves an
+existing form and its inbox note alone; only a plugin note being adopted into
+desktop state has its paired form and inbox item cancelled.
 
 The plugin asks the local OpenCode service for registered push devices before
 it creates a form. If there is no device, it sends nothing extra and mobile keeps

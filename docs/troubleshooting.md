@@ -47,6 +47,15 @@ clear it. Update the plugin and reload the desktop GUI. If the note still
 disappears, check the server and renderer logs for `desktop note` and confirm
 the GUI bundle is the current `dist/gui-experimental.cjs`.
 
+## A note was queued before I opened the desktop
+
+The presence heartbeat adopts the latest queued plugin note from the session
+inbox into the desktop pending store, cancels the inbox item, clears its waiting
+marker and cancels its paired mobile form. The note then behaves like any other
+desktop note: it survives prompts and is cleared by **Ask agent**, **Knew this**
+or **Dismiss**. If the inbox cancel fails, the sticky copy is withdrawn and the
+next heartbeat retries, so the note is not both sticky and queued.
+
 ## Checks stop after a long session or a compaction
 
 The observer stores the assistant-message count at its last check. Compaction
@@ -92,12 +101,12 @@ expecting a phone form for the same session.
 ## The mobile form did not go away
 
 The plugin cancels the form when the desktop card is dismissed, marked known or
-asked, when the inbox note is delivered, or when the form is closed on the
-phone. It does not cancel an existing form just because the desktop GUI mounts:
-presence suppresses new forms, and a form that already exists is left for you to
-close on the phone. Closing it sends `form.cancelled`, which also cancels the
-queued inbox note. A free-text answer is sent to the agent with the note; an
-empty answer dismisses the note.
+asked, when the inbox note is delivered, when its queued note is adopted into the
+desktop pending store as the session mounts, or when the form is closed on the
+phone. Presence alone leaves a form for another note for you to close on the
+phone. Closing it sends `form.cancelled`, which also cancels the queued inbox
+note. A free-text answer is sent to the agent with the note; an empty answer
+dismisses the note.
 
 A desktop note never creates a mobile form, even if desktop presence expires
 while it is pending. It stays plugin-local on the desktop for you to answer when

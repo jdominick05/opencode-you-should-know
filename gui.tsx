@@ -3,7 +3,7 @@
 
 import { ComposerPill, Plugin, createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Show, createSignal, onCleanup } from "solid-js"
-import { pillFor } from "./lib.js"
+import { noteKey, pillFor } from "./lib.js"
 import { YskRpc } from "./rpc.ts"
 
 type YskNote = {
@@ -24,7 +24,7 @@ function NoteCard(props: {
   session: any
   note: YskNote | undefined
   close: () => void
-  cleared: () => void
+  cleared: (line: string) => void
 }) {
   const ctx = usePlugin()
   const note = () => props.note
@@ -40,8 +40,9 @@ function NoteCard(props: {
     try {
       await (props.session.server.client as any).rpc(YskRpc).dismiss({
         sessionID: props.session.id,
+        line: current.line,
       })
-      props.cleared()
+      props.cleared(current.line)
     } catch (error) {
       ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
     } finally {
@@ -60,8 +61,8 @@ function NoteCard(props: {
         sessionID: props.session.id,
         line: current.line,
       })
-      await client.dismiss({ sessionID: props.session.id })
-      props.cleared()
+      await client.dismiss({ sessionID: props.session.id, line: current.line })
+      props.cleared(current.line)
     } catch (error) {
       ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
     } finally {
@@ -90,8 +91,8 @@ function NoteCard(props: {
     screen.composer.focus()
     void (props.session.server.client as any)
       .rpc(YskRpc)
-      .dismiss({ sessionID: props.session.id })
-      .then(() => props.cleared())
+      .dismiss({ sessionID: props.session.id, line: current.line })
+      .then(() => props.cleared(current.line))
       .catch(() => {})
     props.close()
   }
@@ -179,8 +180,12 @@ export default Plugin.define({
     const [notes, setNotes] = createSignal<Record<string, YskNote>>({})
     const generations = new Map<string, number>()
 
-    const clearKey = (key: string) => {
+    const clearKey = (key: string, line?: string) => {
       generations.set(key, (generations.get(key) ?? 0) + 1)
+      const current = notes()[key]
+      // A newer note may have arrived while the card showed an older one. Only
+      // remove the cached note the person actually acted on.
+      if (line && current && noteKey(current.line) !== noteKey(line)) return
       setNotes((previous) => {
         if (!(key in previous)) return previous
         const next = { ...previous }
@@ -262,7 +267,7 @@ export default Plugin.define({
           session={input.session}
           note={notes()[input.session.key]}
           close={input.close}
-          cleared={() => clearKey(input.session.key)}
+          cleared={(line) => clearKey(input.session.key, line)}
         />
       ),
     })
