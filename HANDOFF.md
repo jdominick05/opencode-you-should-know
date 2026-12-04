@@ -35,9 +35,8 @@
   independently" in `test/lease.test.mjs`, "a side call past the timeout posts
   nothing and releases the lease" in `test/mobile.test.mjs`, and "a live lease
   makes a second instance skip the check" in `test/observer.test.mjs`.
-- Issue #10, "Add /ysk to view and change observer settings", is PR #12 on
-  `feat/10-ysk-command` (https://github.com/jdominick05/opencode-you-should-know/pull/12).
-  `/ysk` is a real plugin command registered
+- Issue #10, "Add /ysk to view and change observer settings", merged as
+  `91e082e` (PR #12). `/ysk` is a real plugin command registered
   with `ctx.command.transform`; it shows status/help, sets bounded integers and
   booleans, adds/removes/sets absolute project paths, and resets one key or all.
   Overrides live under one versioned `settings` storage key and are applied over
@@ -61,6 +60,23 @@
   private OpenCode 2.4.3 server's
   `GET /api/command` listed `ysk` exactly once. Tests:
   `test/settings.test.mjs`, including the three-instance command test.
+- Issue #13, "Add an optional observer model", is PR #14 on
+  `feat/13-observer-model`
+  (https://github.com/jdominick05/opencode-you-should-know/pull/14).
+  `observerModel` accepts `"providerID/modelID"` (first `/`
+  splits, optional `#variant`) or `{ providerID, id, variant? }`, normalised by
+  one helper in `settings.js` shared with `/ysk`. Set, `callSideModel` passes it
+  to `generate.text` and skips the session/default lookup; a configured-model
+  failure logs and posts no note instead of falling back. Unset keeps the
+  session model. `/ysk observerModel <provider/model>` sets the override,
+  `reset observerModel` clears it, and status shows the model or `same as
+  session` with the existing override marker. The object override rides the
+  existing versioned settings record, merge and `settings:write` lease.
+  Proving tests: the four model-selection cases in `test/observer.test.mjs`,
+  and set/status/reset/refusal, reload and two-instance merge in
+  `test/settings.test.mjs`. `scripts/demo-settings.mjs` runs a fake side call on
+  the override and another after reset. CI exposed a race in the existing mobile
+  reload test; it now waits for the persisted form write before reloading.
 - `0.1.0`, `0.1.1` and the `0.0.0-stage` placeholder stay on npm until 1.0.0:
   the package is not being promoted yet, so there is no unpublish now.
 
@@ -68,7 +84,7 @@
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
 - Scope allowlist and `exclude`; parser/scope/observer/mobile/lease/settings
-  tests (94).
+  tests (101).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
@@ -100,10 +116,14 @@
   and "three instances expose one command, post one card and write once" in
   `test/settings.test.mjs`.
 - `settings.js`: versioned overrides, command parsing, bounds/path validation,
-  status/help text, and merge/apply helpers. `/ysk` is registered by every
-  instance, guarded by a short command lease, and posts a settings-kind synthetic
-  card. The observer ignores settings cards in the transcript, the inbox
-  waiting map and the ignored-note heuristic.
+  the observer-model normaliser, status/help text, and merge/apply helpers.
+  `/ysk` is registered by every instance, guarded by a short command lease, and
+  posts a settings-kind synthetic card. The observer ignores settings cards in
+  the transcript, the inbox waiting map and the ignored-note heuristic.
+- `observerModel`: optional model for the side call, from `opencode.json` or
+  `/ysk`, normalised to `{ providerID, id, variant? }`. Unset uses the session
+  model; invalid config is logged and ignored; an invalid command is refused; a
+  configured-call failure returns no note without falling back.
 - `scripts/demo-mobile.mjs`, `scripts/demo-settings.mjs` and
   `tools/docs-check.mjs`, all wired into CI.
 - Release docs pass: README npm badge cache-buster and the HANDOFF version line
@@ -114,8 +134,8 @@
 
 ## Next step
 
-1. Review and merge issue #10 on `feat/10-ysk-command`; the three-instance
-   command test and `scripts/demo-settings.mjs` are the proof.
+1. Review and merge issue #13 on `feat/13-observer-model`; the model-selection
+   tests and `scripts/demo-settings.mjs` are the proof.
 2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
    the early-access marker to stable wording, and decide what to do with the
    old npm versions.
@@ -156,6 +176,11 @@
   commands in one session do not block each other. The status card uses
   `metadata.kind = "settings"` so the observer's inbox and ignored-note paths do
   not treat it as a note.
+- `observerModel` is global, not per-session or auto-selected. A configured
+  model that fails at call time posts no note rather than falling back to the
+  session model, because a silent fallback can turn a cheap-observer choice into
+  premium spend. The override is an ordinary settings key and keeps the same
+  versioned merge and `settings:write` lease.
 - Status and confirmations show counts and override keys only, never project
   paths, tokens or secrets.
 - Side-call timeout tradeoff: a call that exceeds 90 seconds is counted against

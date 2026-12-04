@@ -17,8 +17,10 @@ import {
   applyListChange,
   applyOverrides,
   formatHelp,
+  formatModelRef,
   formatStatus,
   mergeSettings,
+  normalizeModelRef,
   parseCommand,
   readSettings,
 } from "../settings.js"
@@ -340,6 +342,21 @@ test("command parsing handles status, help, sets, lists and resets", () => {
     key: "mobileForms",
     value: false,
   })
+  assert.deepEqual(parseCommand("observerModel demo/observer"), {
+    kind: "set",
+    key: "observerModel",
+    value: { providerID: "demo", id: "observer" },
+  })
+  assert.deepEqual(parseCommand("observerModel demo/observer#fast"), {
+    kind: "set",
+    key: "observerModel",
+    value: { providerID: "demo", id: "observer", variant: "fast" },
+  })
+  assert.deepEqual(parseCommand("observerModel openrouter/anthropic/claude-sonnet-4"), {
+    kind: "set",
+    key: "observerModel",
+    value: { providerID: "openrouter", id: "anthropic/claude-sonnet-4" },
+  })
   assert.deepEqual(parseCommand("enabled on"), { kind: "set", key: "enabled", value: true })
   assert.deepEqual(parseCommand("projects add /work/app"), {
     kind: "list",
@@ -377,6 +394,11 @@ test("command parsing handles status, help, sets, lists and resets", () => {
     all: false,
     key: "maxTranscriptChars",
   })
+  assert.deepEqual(parseCommand("reset observerModel"), {
+    kind: "reset",
+    all: false,
+    key: "observerModel",
+  })
 })
 
 test("invalid values are refused with the accepted range and no action", () => {
@@ -391,6 +413,12 @@ test("invalid values are refused with the accepted range and no action", () => {
     ["minMessages 101", "2 to 100"],
     ["mobileForms maybe", "on or off"],
     ["enabled 1", "on or off"],
+    ["observerModel", "provider/model"],
+    ["observerModel demo", "provider/model"],
+    ["observerModel /observer", "provider/model"],
+    ["observerModel demo/", "provider/model"],
+    ["observerModel demo/observer model", "provider/model"],
+    ["observerModel demo/observer#", "provider/model"],
     ["projects add relative/path", "absolute"],
     ["exclude set ..", "absolute"],
     ["projects add", "absolute"],
@@ -412,6 +440,7 @@ test("status and help never print a path and mark overrides", () => {
   const options = {
     enabled: true,
     mobileForms: true,
+    observerModel: { providerID: "demo", id: "observer", variant: "fast" },
     every: 6,
     minMessages: 8,
     maxChecks: 10,
@@ -419,7 +448,12 @@ test("status and help never print a path and mark overrides", () => {
     projects: ["/work/other"],
     exclude: ["/work/private"],
   }
-  const overrides = { maxChecks: 10, mobileForms: true, projects: ["/work/other"] }
+  const overrides = {
+    maxChecks: 10,
+    mobileForms: true,
+    observerModel: { providerID: "demo", id: "observer", variant: "fast" },
+    projects: ["/work/other"],
+  }
   const status = formatStatus({ options, overrides, checks: 3 })
 
   assert.match(status, /enabled: on/)
@@ -427,15 +461,24 @@ test("status and help never print a path and mark overrides", () => {
   assert.match(status, /cadence: first at 8, then every 6/)
   assert.match(status, /transcript: 60000 characters/)
   assert.match(status, /mobile forms: on \(override\)/)
+  assert.match(status, /observer model: demo\/observer#fast \(override\)/)
   assert.match(status, /projects allowlist: 1 entry \(override\)/)
   assert.match(status, /exclude: 1 entry/)
-  assert.match(status, /overrides: mobile forms, maxChecks, projects allowlist/)
+  assert.match(status, /overrides: mobile forms, observer model, maxChecks, projects allowlist/)
   assert.equal(status.includes("/work/"), false, "status must not print machine paths")
+
+  const same = formatStatus({
+    options: { ...options, observerModel: undefined },
+    overrides: {},
+    checks: 0,
+  })
+  assert.match(same, /observer model: same as session/)
 
   const help = formatHelp()
   for (const form of [
     "/ysk enabled on|off",
     "/ysk mobileForms on|off",
+    "/ysk observerModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
     "/ysk maxChecks <1-200>",
@@ -446,6 +489,40 @@ test("status and help never print a path and mark overrides", () => {
   ]) {
     assert.ok(help.includes(form), form)
   }
+})
+
+test("the observer model normalizer accepts strings and objects with one rule set", () => {
+  assert.deepEqual(normalizeModelRef("demo/observer"), { providerID: "demo", id: "observer" })
+  assert.deepEqual(normalizeModelRef(" demo/observer#fast "), {
+    providerID: "demo",
+    id: "observer",
+    variant: "fast",
+  })
+  assert.deepEqual(normalizeModelRef("openrouter/anthropic/claude-sonnet-4"), {
+    providerID: "openrouter",
+    id: "anthropic/claude-sonnet-4",
+  })
+  assert.deepEqual(normalizeModelRef({ providerID: "demo", id: "observer", variant: "fast" }), {
+    providerID: "demo",
+    id: "observer",
+    variant: "fast",
+  })
+  assert.deepEqual(normalizeModelRef({ providerID: "demo", id: "observer", variant: "" }), {
+    providerID: "demo",
+    id: "observer",
+  })
+  assert.equal(normalizeModelRef(""), undefined)
+  assert.equal(normalizeModelRef("   "), undefined)
+  assert.equal(normalizeModelRef(undefined), undefined)
+  assert.equal(normalizeModelRef("demo"), undefined)
+  assert.equal(normalizeModelRef("/observer"), undefined)
+  assert.equal(normalizeModelRef("demo/"), undefined)
+  assert.equal(normalizeModelRef("demo /observer"), undefined)
+  assert.deepEqual(normalizeModelRef("demo/observer\n"), { providerID: "demo", id: "observer" })
+  assert.equal(normalizeModelRef("demo/observer#"), undefined)
+  assert.equal(normalizeModelRef({ providerID: "", id: "observer" }), undefined)
+  assert.equal(normalizeModelRef({ providerID: "demo", id: "observer", variant: 1 }), undefined)
+  assert.equal(formatModelRef({ providerID: "demo", id: "observer", variant: "fast" }), "demo/observer#fast")
 })
 
 test("stored settings are versioned, bounded and merged over the latest write", () => {
@@ -471,13 +548,18 @@ test("stored settings are versioned, bounded and merged over the latest write", 
       maxChecks: 10,
       every: 0,
       mobileForms: "yes",
+      observerModel: { providerID: "demo", id: "observer", variant: "fast" },
       projects: ["relative"],
       exclude: ["/work/private", "/work/private"],
       unknown: true,
     },
   })
   assert.equal(parsed.updatedAt, 10)
-  assert.deepEqual(parsed.overrides, { maxChecks: 10, exclude: ["/work/private"] })
+  assert.deepEqual(parsed.overrides, {
+    maxChecks: 10,
+    observerModel: { providerID: "demo", id: "observer", variant: "fast" },
+    exclude: ["/work/private"],
+  })
 
   const latest = { version: SETTINGS_VERSION, updatedAt: 50, overrides: { maxChecks: 5 } }
   const merged = mergeSettings(latest, { minMessages: 3, maxChecks: 9 })
@@ -491,10 +573,18 @@ test("stored settings are versioned, bounded and merged over the latest write", 
 
   const applied = applyOverrides(
     { enabled: true, maxChecks: 20, projects: ["/work/app"] },
-    { maxChecks: 4, projects: ["/work/other"] },
+    { maxChecks: 4, projects: ["/work/other"], observerModel: "demo/observer" },
   )
   assert.equal(applied.maxChecks, 4)
   assert.deepEqual(applied.projects, ["/work/other"])
+  assert.deepEqual(applied.observerModel, { providerID: "demo", id: "observer" })
+
+  const badModel = readSettings({
+    version: SETTINGS_VERSION,
+    updatedAt: 1,
+    overrides: { observerModel: "not-a-model" },
+  })
+  assert.deepEqual(badModel.overrides, {}, "an invalid stored model is ignored")
 })
 
 test("list changes add, remove and set without duplicates", () => {
@@ -591,6 +681,76 @@ test("a change applies to the next check without a reload", async () => {
   }
 })
 
+test("the observer model sets, shows, resets and refuses invalid values", async () => {
+  const context = makeContext({
+    options: { every: 2, minMessages: 2, observerModel: "config/default" },
+  })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    const initial = await runCommand(context, "")
+    assert.match(initial.text, /observer model: config\/default/)
+    assert.doesNotMatch(initial.text, /observer model: config\/default \(override\)/)
+
+    for (const text of [
+      "observerModel",
+      "observerModel demo",
+      "observerModel /observer",
+      "observerModel demo/",
+      "observerModel demo/observer model",
+      "observerModel demo/observer#",
+    ]) {
+      const card = await runCommand(context, text)
+      assert.match(card.text, /Refused:/, text)
+    }
+    assert.equal(settingsWrites(context.storage), 0)
+    assert.equal(context.storage.values.has(SETTINGS_KEY), false)
+
+    const set = await runCommand(context, "observerModel demo/observer")
+    assert.equal(set.text, "observer model set to demo/observer (override).")
+    assert.deepEqual(storageOverrides(context.storage).observerModel, {
+      providerID: "demo",
+      id: "observer",
+    })
+
+    const status = await runCommand(context, "")
+    assert.match(status.text, /observer model: demo\/observer \(override\)/)
+    assert.match(status.text, /overrides: observer model/)
+
+    const reset = await runCommand(context, "reset observerModel")
+    assert.equal(reset.text, "observer model reset to config: config/default.")
+    const cleared = await runCommand(context, "")
+    assert.match(cleared.text, /observer model: config\/default/)
+    assert.doesNotMatch(cleared.text, /observer model: config\/default \(override\)/)
+    assert.deepEqual(storageOverrides(context.storage), {})
+  } finally {
+    await teardown()
+  }
+})
+
+test("an observer model override survives a plugin reload", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2, observerModel: "config/default" }
+  const first = makeContext({ storage, options })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    const set = await runCommand(first, "observerModel demo/observer#fast")
+    assert.equal(set.text, "observer model set to demo/observer#fast (override).")
+  } finally {
+    await teardownFirst()
+  }
+
+  const second = makeContext({ storage, options })
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const status = await runCommand(second, "")
+    assert.match(status.text, /observer model: demo\/observer#fast \(override\)/)
+    const reset = await runCommand(second, "reset observerModel")
+    assert.equal(reset.text, "observer model reset to config: config/default.")
+  } finally {
+    await teardownSecond()
+  }
+})
+
 test("refused values change nothing and write no settings", async () => {
   const context = makeContext({ options: { every: 2, minMessages: 2 } })
   const teardown = await plugin.setup(context.ctx)
@@ -603,6 +763,9 @@ test("refused values change nothing and write no settings", async () => {
       "minMessages 101",
       "mobileForms maybe",
       "enabled 1",
+      "observerModel demo",
+      "observerModel /observer",
+      "observerModel demo/",
       "projects add relative/path",
       "exclude set ..",
       "reset unknown",
@@ -659,11 +822,13 @@ test("two instances see a newer write and a stale instance does not clobber it",
   const teardownSecond = await plugin.setup(second.ctx)
   try {
     await runCommand(first, "maxChecks 5")
+    await runCommand(first, "observerModel first/observer")
     const firstWrite = clone(storage.values.get(SETTINGS_KEY))
 
     const seen = await runCommand(second, "")
     assert.match(seen.text, /checks: 0 \/ 5/)
-    assert.match(seen.text, /overrides: maxChecks/)
+    assert.match(seen.text, /overrides: observer model, maxChecks/)
+    assert.match(seen.text, /observer model: first\/observer \(override\)/)
 
     // Make the second instance's refresh fail so it acts on its stale snapshot.
     // The save path must still re-read and merge instead of replacing the newer
@@ -680,11 +845,15 @@ test("two instances see a newer write and a stale instance does not clobber it",
     const final = clone(storage.values.get(SETTINGS_KEY))
     assert.equal(final.overrides.maxChecks, 5)
     assert.equal(final.overrides.minMessages, 3)
+    assert.deepEqual(final.overrides.observerModel, { providerID: "first", id: "observer" })
     assert.deepEqual(final.overrides.projects, ["/work/one", "/work/two"])
     assert.ok(final.updatedAt > firstWrite.updatedAt)
 
     const status = await runCommand(first, "")
-    assert.match(status.text, /overrides: minMessages, maxChecks, projects allowlist/)
+    assert.match(
+      status.text,
+      /overrides: observer model, minMessages, maxChecks, projects allowlist/,
+    )
     assert.match(status.text, /checks: 0 \/ 5/)
   } finally {
     await teardownSecond()
@@ -692,18 +861,22 @@ test("two instances see a newer write and a stale instance does not clobber it",
   }
 })
 
-test("concurrent settings writes from two instances keep both overrides", async () => {
+test("concurrent settings writes from two instances keep every override", async () => {
   const storage = memoryStorage()
   const options = { every: 2, minMessages: 2, maxChecks: 20 }
   const first = makeContext({ storage, options })
   const second = makeContext({ storage, options })
+  const third = makeContext({ storage, options })
   const teardownFirst = await plugin.setup(first.ctx)
   const teardownSecond = await plugin.setup(second.ctx)
+  const teardownThird = await plugin.setup(third.ctx)
   try {
     const firstCommand = first.commands.definitions.get("ysk")
     const secondCommand = second.commands.definitions.get("ysk")
+    const thirdCommand = third.commands.definitions.get("ysk")
     assert.ok(firstCommand)
     assert.ok(secondCommand)
+    assert.ok(thirdCommand)
 
     await Promise.all([
       firstCommand.execute({
@@ -716,15 +889,27 @@ test("concurrent settings writes from two instances keep both overrides", async 
         prompt: { text: "enabled off" },
         delivery: "queue",
       }),
+      thirdCommand.execute({
+        sessionID: "ses_settings_lock_c",
+        prompt: { text: "observerModel demo/observer" },
+        delivery: "queue",
+      }),
     ])
 
     const stored = storage.values.get(SETTINGS_KEY)
     assert.equal(stored.overrides.maxChecks, 5, "the budget override must survive")
     assert.equal(stored.overrides.enabled, false, "the enabled override must survive")
-    assert.equal(settingsWrites(storage), 2)
+    assert.deepEqual(
+      stored.overrides.observerModel,
+      { providerID: "demo", id: "observer" },
+      "the observer model override must survive",
+    )
+    assert.equal(settingsWrites(storage), 3)
     assert.match(first.state.cards.at(-1).text, /maxChecks set to 5/)
     assert.match(second.state.cards.at(-1).text, /enabled off/)
+    assert.match(third.state.cards.at(-1).text, /observer model set to demo\/observer/)
   } finally {
+    await teardownThird()
     await teardownSecond()
     await teardownFirst()
   }
@@ -802,13 +987,15 @@ test("reset falls back to config and reset all clears every override", async () 
   try {
     await runCommand(context, "maxChecks 7")
     await runCommand(context, "projects add /work/other")
-    assert.equal(settingsWrites(context.storage), 2)
+    await runCommand(context, "observerModel demo/observer")
+    assert.equal(settingsWrites(context.storage), 3)
 
     const reset = await runCommand(context, "reset maxChecks")
     assert.match(reset.text, /maxChecks reset to config: 20/)
     const status = await runCommand(context, "")
     assert.match(status.text, /checks: 0 \/ 20/)
-    assert.match(status.text, /overrides: projects allowlist/)
+    assert.match(status.text, /observer model: demo\/observer \(override\)/)
+    assert.match(status.text, /overrides: observer model, projects allowlist/)
 
     const all = await runCommand(context, "reset all")
     assert.match(all.text, /All overrides cleared/)

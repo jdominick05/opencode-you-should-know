@@ -23,6 +23,7 @@ export const SETTING_LIMITS = {
 export const SETTING_KEYS = [
   "enabled",
   "mobileForms",
+  "observerModel",
   "every",
   "minMessages",
   "maxChecks",
@@ -34,6 +35,7 @@ export const SETTING_KEYS = [
 const BOOLEAN_KEYS = new Set(["enabled", "mobileForms"])
 const INTEGER_KEYS = new Set(["every", "minMessages", "maxChecks", "maxTranscriptChars"])
 const LIST_KEYS = new Set(["projects", "exclude"])
+const MODEL_KEYS = new Set(["observerModel"])
 
 const COMMAND_ALIASES = {
   maxchecks: "maxChecks",
@@ -42,6 +44,7 @@ const COMMAND_ALIASES = {
   every: "every",
   minmessages: "minMessages",
   mobileforms: "mobileForms",
+  observermodel: "observerModel",
   enabled: "enabled",
   projects: "projects",
   exclude: "exclude",
@@ -50,6 +53,7 @@ const COMMAND_ALIASES = {
 const LABELS = {
   enabled: "enabled",
   mobileForms: "mobile forms",
+  observerModel: "observer model",
   every: "every",
   minMessages: "minMessages",
   maxChecks: "maxChecks",
@@ -61,6 +65,7 @@ const LABELS = {
 const USAGE = {
   enabled: "/ysk enabled on|off",
   mobileForms: "/ysk mobileForms on|off",
+  observerModel: "/ysk observerModel <provider/model>",
   every: "/ysk every <2-100>",
   minMessages: "/ysk minMessages <2-100>",
   maxChecks: "/ysk maxChecks <1-200>",
@@ -75,6 +80,75 @@ function hasOwn(value, key) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function modelPart(value) {
+  if (typeof value !== "string") return undefined
+  const text = value.trim()
+  if (!text) return undefined
+  if (/[\s\u0000-\u001f\u007f]/.test(text)) return undefined
+  return text
+}
+
+function rawModelPart(value) {
+  if (typeof value !== "string" || !value) return undefined
+  if (/[\s\u0000-\u001f\u007f]/.test(value)) return undefined
+  return value
+}
+
+/**
+ * Normalise an observer model reference. Config and `/ysk` both accept a
+ * `"providerID/modelID"` string (split at the first `/`, with an optional
+ * `#variant` suffix) or `{ providerID, id, variant? }`. The returned object is
+ * the shape `generate.text` expects. Absent, empty or invalid input returns
+ * undefined so the caller can fall back to the session model.
+ *
+ * @param {unknown} value
+ * @returns {{ providerID: string, id: string, variant?: string } | undefined}
+ */
+export function normalizeModelRef(value) {
+  if (typeof value === "string") {
+    const text = value.trim()
+    if (!text) return undefined
+    const slash = text.indexOf("/")
+    if (slash <= 0 || slash === text.length - 1) return undefined
+    const providerID = rawModelPart(text.slice(0, slash))
+    let id = text.slice(slash + 1)
+    let variant
+    const hash = id.indexOf("#")
+    if (hash >= 0) {
+      variant = rawModelPart(id.slice(hash + 1))
+      id = id.slice(0, hash)
+      if (!variant) return undefined
+    }
+    const modelID = rawModelPart(id)
+    if (!providerID || !modelID) return undefined
+    return { providerID, id: modelID, ...(variant ? { variant } : {}) }
+  }
+  if (!isPlainObject(value)) return undefined
+  const providerID = modelPart(value.providerID)
+  const id = modelPart(value.id)
+  if (!providerID || !id) return undefined
+  if (value.variant === undefined || value.variant === null || value.variant === "") {
+    return { providerID, id }
+  }
+  const variant = modelPart(value.variant)
+  if (!variant) return undefined
+  return { providerID, id, variant }
+}
+
+/**
+ * The `provider/model` form shown by status and confirmations. A variant is
+ * appended as `#variant`; no machine path or secret is included.
+ *
+ * @param {{ providerID?: unknown, id?: unknown, variant?: unknown } | undefined} value
+ */
+export function formatModelRef(value) {
+  const providerID = typeof value?.providerID === "string" ? value.providerID : ""
+  const id = typeof value?.id === "string" ? value.id : ""
+  if (!providerID || !id) return ""
+  const variant = typeof value?.variant === "string" && value.variant ? `#${value.variant}` : ""
+  return `${providerID}/${id}${variant}`
 }
 
 /**
@@ -149,6 +223,9 @@ export function normalizeOverride(key, value) {
     }
     return list
   }
+  if (MODEL_KEYS.has(key)) {
+    return normalizeModelRef(value)
+  }
   return undefined
 }
 
@@ -191,7 +268,7 @@ export function applyOverrides(base, overrides) {
     if (!hasOwn(overrides, key)) continue
     const value = normalizeOverride(key, overrides[key])
     if (value === undefined) continue
-    result[key] = Array.isArray(value) ? [...value] : value
+    result[key] = Array.isArray(value) ? [...value] : isPlainObject(value) ? { ...value } : value
   }
   return result
 }
@@ -339,6 +416,15 @@ export function parseCommand(text) {
     return parseList(key, action, path)
   }
 
+  if (MODEL_KEYS.has(key)) {
+    if (!rest || /\s/.test(rest)) return error(`Usage: ${usageFor(key)}`, key)
+    const model = normalizeModelRef(rest)
+    if (!model) {
+      return error("Observer model must be provider/model with no spaces or control characters.", key)
+    }
+    return { kind: "set", key, value: model }
+  }
+
   return error("Unknown setting.", "help")
 }
 
@@ -347,7 +433,7 @@ export function parseCommand(text) {
  * paths; no machine path, token or secret appears here.
  *
  * @param {{
- *   options: { enabled: boolean, mobileForms: boolean, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
+ *   options: { enabled: boolean, mobileForms: boolean, observerModel?: { providerID: string, id: string, variant?: string }, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
  *   overrides: Record<string, unknown>,
  *   checks: number,
  * }} input
@@ -360,6 +446,7 @@ export function formatStatus(input) {
     const number = Array.isArray(value) ? value.length : 0
     return `${number} ${number === 1 ? "entry" : "entries"}`
   }
+  const observer = formatModelRef(options.observerModel) || "same as session"
   return [
     "You should know settings",
     "",
@@ -368,6 +455,7 @@ export function formatStatus(input) {
     `cadence: first at ${options.minMessages}, then every ${options.every} assistant messages`,
     `transcript: ${options.maxTranscriptChars} characters${mark("maxTranscriptChars")}`,
     `mobile forms: ${options.mobileForms ? "on" : "off"}${mark("mobileForms")}`,
+    `observer model: ${observer}${mark("observerModel")}`,
     `projects allowlist: ${count(options.projects)}${mark("projects")}`,
     `exclude: ${count(options.exclude)}${mark("exclude")}`,
     `overrides: ${keys.length ? keys.map((key) => LABELS[key]).join(", ") : "none"}`,
@@ -387,6 +475,7 @@ export function formatHelp() {
     "/ysk help — show this list",
     "/ysk enabled on|off",
     "/ysk mobileForms on|off",
+    "/ysk observerModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
     "/ysk maxChecks <1-200>",
@@ -439,6 +528,9 @@ export function applyListChange(current, action) {
 export function formatChange(action, state) {
   const { options, overrides } = state
   if (action.kind === "set") {
+    if (action.key === "observerModel") {
+      return `${LABELS[action.key]} set to ${formatModelRef(action.value)} (override).`
+    }
     if (action.key === "enabled" || action.key === "mobileForms") {
       return `${LABELS[action.key]} ${action.value ? "on" : "off"} (override).`
     }
@@ -457,6 +549,9 @@ export function formatChange(action, state) {
   if (action.kind === "reset") {
     if (action.all) return "All overrides cleared; settings come from opencode.json."
     const key = action.key
+    if (key === "observerModel") {
+      return `${LABELS[key]} reset to config: ${formatModelRef(options.observerModel) || "same as session"}.`
+    }
     if (key === "projects" || key === "exclude") {
       const count = options[key].length
       return `${LABELS[key]} reset to config: ${count} ${count === 1 ? "entry" : "entries"}.`

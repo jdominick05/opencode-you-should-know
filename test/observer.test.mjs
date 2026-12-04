@@ -141,6 +141,9 @@ function makeContext({
     idle: undefined,
     saved: undefined,
     commands: new Map(),
+    tools: {},
+    modelDefaultCalls: 0,
+    syntheticCalls: 0,
   }
   let currentMessages = initialMessages
   const ctx = {
@@ -174,11 +177,13 @@ function makeContext({
         return { data: currentMessages }
       },
       async synthetic() {
+        state.syntheticCalls += 1
         return { id: "item-1" }
       },
     },
     model: {
       async default() {
+        state.modelDefaultCalls += 1
         return { providerID: "test", id: "model" }
       },
     },
@@ -201,7 +206,9 @@ function makeContext({
     tool: {
       async transform(callback) {
         callback({
-          add() {},
+          add(definition) {
+            state.tools[definition.name] = definition
+          },
         })
         return {}
       },
@@ -337,6 +344,87 @@ test("a failed check still clears checking", async () => {
       async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
       "the failed check to clear",
     )
+  } finally {
+    await teardown()
+  }
+})
+
+test("a configured observer model is passed to the side call, not the session model", async () => {
+  const models = []
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, observerModel: "demo/observer" },
+    generate: (input) => {
+      models.push(clone(input.model))
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID: SESSION })
+    await until(() => models.length === 1, "the configured-model side call")
+    assert.deepEqual(models[0], { providerID: "demo", id: "observer" })
+    assert.equal(state.modelDefaultCalls, 0, "the session/default model must not be looked up")
+  } finally {
+    await teardown()
+  }
+})
+
+test("an unset observer model uses the session model", async () => {
+  const models = []
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: (input) => {
+      models.push(clone(input.model))
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID: SESSION })
+    await until(() => models.length === 1, "the session-model side call")
+    assert.deepEqual(models[0], { providerID: "test", id: "model" })
+    assert.equal(state.modelDefaultCalls, 1)
+  } finally {
+    await teardown()
+  }
+})
+
+test("an invalid observer model in config falls back to the session model", async () => {
+  const models = []
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, observerModel: "not-a-model" },
+    generate: (input) => {
+      models.push(clone(input.model))
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID: SESSION })
+    await until(() => models.length === 1, "the fallback side call")
+    assert.deepEqual(models[0], { providerID: "test", id: "model" })
+    assert.equal(state.modelDefaultCalls, 1)
+  } finally {
+    await teardown()
+  }
+})
+
+test("a configured observer model failure posts no note and does not fall back", async () => {
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, observerModel: "demo/observer" },
+    generate: async () => {
+      calls += 1
+      throw new Error("configured model failed")
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const result = await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+    assert.equal(result.content, "Nothing cleared the bar right now.")
+    assert.equal(calls, 1)
+    assert.equal(state.modelDefaultCalls, 0, "a failure must not fall back to the session model")
+    assert.equal(state.syntheticCalls, 0, "a failed configured call must post no note")
   } finally {
     await teardown()
   }

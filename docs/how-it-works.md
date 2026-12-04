@@ -136,6 +136,7 @@ password from every log and error.
 
 - The side call has no tools and does not edit files or run commands.
 - It is a single stateless request, not a forked session with prompt caching.
-- It uses the session's current model; there is no separate model option yet.
+- It uses the session's current model unless `observerModel` selects a separate
+  model for the side call.
 - It checks at idle, so a long single-turn loop waits until the turn ends.
 - The note is capped by the parser, not by a separate severity model.
