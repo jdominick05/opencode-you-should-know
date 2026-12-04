@@ -237,6 +237,7 @@ function makePluginState() {
 function makePluginContext(state, channelName, options = {}) {
   state.messages = assistantMessages(options.messages ?? 8)
   state.notes = options.notes ?? [NOTE_RAW]
+  const storage = options.storage ?? { value: undefined }
 
   return {
     app: { name: "OpenCode", version: "test", channel: channelName },
@@ -244,10 +245,11 @@ function makePluginContext(state, channelName, options = {}) {
     location: { directory: "/work/app" },
     storage: {
       async get() {
-        return undefined
+        return storage.value === undefined ? undefined : JSON.parse(JSON.stringify(storage.value))
       },
       async set(_key, value) {
-        state.saved = JSON.parse(JSON.stringify(value))
+        storage.value = JSON.parse(JSON.stringify(value))
+        state.saved = storage.value
       },
     },
     session: {
@@ -328,6 +330,44 @@ async function withMobilePlugin(run, options = {}) {
     await run({ fake, state: pluginState })
   } finally {
     await teardown()
+    if (previous === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previous
+    await fs.promises.rm(root, { recursive: true, force: true })
+    await fake.close()
+  }
+}
+
+async function withRestartableMobilePlugin(run, options = {}) {
+  const fake = await startFakeApi({ devices: options.devices, inbox: options.inbox })
+  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ysk-mobile-"))
+  const channelName = "testch"
+  await writeServiceRegistration(root, channelName, fake.url)
+  const previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = root
+  const storage = { value: undefined }
+  const instances = []
+
+  const start = async () => {
+    const pluginState = makePluginState()
+    const context = makePluginContext(pluginState, channelName, { ...options, storage })
+    const teardown = await plugin.setup(context)
+    let closed = false
+    const instance = {
+      state: pluginState,
+      async teardown() {
+        if (closed) return
+        closed = true
+        await teardown()
+      },
+    }
+    instances.push(instance)
+    return instance
+  }
+
+  try {
+    await run({ fake, start, storage })
+  } finally {
+    for (const instance of instances.reverse()) await instance.teardown()
     if (previous === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = previous
     await fs.promises.rm(root, { recursive: true, force: true })
@@ -654,6 +694,80 @@ test("a form answer received before creation returns is replayed", async () => {
     await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
     assert.match(state.prompts[0].text, /The build writes to the release directory/)
     assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+  })
+})
+
+test("a pending form survives a plugin reload and still answers", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    const formID = fake.state.forms[0].response.id
+    assert.equal(storage.value.forms.length, 1)
+    await first.teardown()
+
+    const second = await start()
+    second.state.events.push({
+      type: "form.replied",
+      data: { id: formID, sessionID: SESSION, answer: { action: "ask" } },
+    })
+
+    await until(() => second.state.prompts.length === 1, "the restored ask prompt")
+    await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    await until(() => storage.value.forms.length === 0, "the stored form removal")
+  })
+})
+
+test("an answered form is settled when the plugin reloads", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    const formID = fake.state.forms[0].response.id
+    await first.teardown()
+
+    fake.state.formState = { status: "answered", answer: { action: "know" } }
+    const second = await start()
+    await until(() => second.state.saved?.known?.includes(NOTE.line) === true, "the restored known save")
+    await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
+    await until(() => storage.value.forms.length === 0, "the settled form removal")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(second.state.prompts.length, 0)
+    assert.equal(fake.state.formCancels.some((entry) => entry.formID === formID), false)
+  })
+})
+
+test("a cancelled form is settled when the plugin reloads", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    await first.teardown()
+
+    fake.state.formState = { status: "cancelled" }
+    const second = await start()
+    await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
+    await until(() => storage.value.forms.length === 0, "the cancelled form removal")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(second.state.prompts.length, 0)
+  })
+})
+
+test("a restored form whose inbox item is gone is cancelled", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    const formID = fake.state.forms[0].response.id
+    await first.teardown()
+
+    fake.state.inbox = []
+    const second = await start()
+    await until(() => fake.state.formCancels.length === 1, "the restored form cancel")
+    await until(() => storage.value.forms.length === 0, "the restored form removal")
+    assert.equal(fake.state.formCancels[0].formID, formID)
+    assert.equal(second.state.prompts.length, 0)
   })
 })
 

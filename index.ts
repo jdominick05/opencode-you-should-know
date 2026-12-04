@@ -8,6 +8,7 @@ import {
   PLUGIN_NAME,
   SEEN_MAX,
   SESSIONS_MAX,
+  TAG_YOU_SHOULD_KNOW,
   buildTranscript,
   createChecking,
   formatNote,
@@ -49,12 +50,22 @@ type SessionRecord = {
   lastCheckAt?: number
 }
 
+type StoredForm = {
+  formID: string
+  sessionID: string
+  inboxID: string
+  note: Note
+}
+
 type State = {
   enabled: boolean
   known: string[]
   seen: string[]
   sessions: Record<string, SessionRecord>
+  forms: StoredForm[]
 }
+
+const FORMS_MAX = 20
 
 type Options = {
   enabled: boolean
@@ -156,7 +167,27 @@ function readOptions(raw: any): Options {
 }
 
 function defaultState(): State {
-  return { enabled: true, known: [], seen: [], sessions: {} }
+  return { enabled: true, known: [], seen: [], sessions: {}, forms: [] }
+}
+
+function readStoredForm(value: any): StoredForm | null {
+  if (!value || typeof value !== "object") return null
+  const formID = typeof value.formID === "string" ? value.formID : ""
+  const sessionID = typeof value.sessionID === "string" ? value.sessionID : ""
+  const inboxID = typeof value.inboxID === "string" ? value.inboxID : ""
+  const line = typeof value.note?.line === "string" ? value.note.line.trim() : ""
+  if (!formID || !sessionID || !inboxID || !line) return null
+  const tag =
+    typeof value.note?.tag === "string" && value.note.tag.trim()
+      ? value.note.tag.trim()
+      : TAG_YOU_SHOULD_KNOW
+  const explanation = typeof value.note?.explanation === "string" ? value.note.explanation : ""
+  return {
+    formID,
+    sessionID,
+    inboxID,
+    note: { line, tag, ...(explanation ? { explanation } : {}) },
+  }
 }
 
 async function loadState(ctx: any): Promise<State> {
@@ -170,6 +201,12 @@ async function loadState(ctx: any): Promise<State> {
     if (stored.sessions && typeof stored.sessions === "object") {
       state.sessions = stored.sessions
     }
+    if (Array.isArray(stored.forms)) {
+      state.forms = stored.forms
+        .map(readStoredForm)
+        .filter((form): form is StoredForm => Boolean(form))
+        .slice(-FORMS_MAX)
+    }
   } catch (error) {
     log(`state load failed: ${String(error)}`)
   }
@@ -179,6 +216,7 @@ async function loadState(ctx: any): Promise<State> {
 function prune(state: State): void {
   state.known = state.known.slice(-KNOWN_MAX)
   state.seen = state.seen.slice(-SEEN_MAX)
+  state.forms = state.forms.slice(-FORMS_MAX)
   const ids = Object.keys(state.sessions)
   if (ids.length <= SESSIONS_MAX) return
   ids.sort((a, b) => (state.sessions[a]?.lastCheckAt ?? 0) - (state.sessions[b]?.lastCheckAt ?? 0))
@@ -280,6 +318,35 @@ export default Plugin.define({
       return event.sessionID === sessionID ? event : undefined
     }
 
+    for (const form of state.forms) {
+      mobileByForm.set(form.formID, {
+        sessionID: form.sessionID,
+        note: form.note,
+        inboxID: form.inboxID,
+      })
+      mobileByInbox.set(inboxKey(form.sessionID, form.inboxID), form.formID)
+    }
+    for (const form of state.forms) waiting.set(form.sessionID, form.inboxID)
+
+    async function rememberStoredForm(formID: string, pending: MobileForm): Promise<void> {
+      state.forms = [
+        ...state.forms.filter((form) => form.formID !== formID),
+        {
+          formID,
+          sessionID: pending.sessionID,
+          inboxID: pending.inboxID,
+          note: pending.note,
+        },
+      ].slice(-FORMS_MAX)
+      await persist()
+    }
+
+    async function forgetStoredForm(formID: string): Promise<void> {
+      const before = state.forms.length
+      state.forms = state.forms.filter((form) => form.formID !== formID)
+      if (state.forms.length !== before) await persist()
+    }
+
     async function mobile(): Promise<any | null> {
       if (mobileClient) return mobileClient
       if (mobileClient === null && Date.now() - mobileFailedAt < 60_000) return null
@@ -328,6 +395,7 @@ export default Plugin.define({
         // that arrived during the create call cannot be lost.
         mobileByForm.set(formID, { sessionID, note, inboxID })
         mobileByInbox.set(inboxKey(sessionID, inboxID), formID)
+        await rememberStoredForm(formID, { sessionID, note, inboxID })
 
         const early = takeEarlyFormEvent(formID, sessionID)
         if (early) {
@@ -369,7 +437,7 @@ export default Plugin.define({
         }
         if (!mobileByForm.has(formID)) return
         if (!present) {
-          forgetMobileForm(formID)
+          await forgetMobileForm(formID)
           try {
             await client.cancelForm(sessionID, formID)
           } catch (error) {
@@ -401,6 +469,10 @@ export default Plugin.define({
         mobileByForm.delete(formID)
         mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
       }
+      const removed = new Set(entries.map(([formID]) => formID))
+      const before = state.forms.length
+      state.forms = state.forms.filter((form) => !removed.has(form.formID))
+      if (state.forms.length !== before) await persist()
       const client = await mobile()
       if (!client) return
       for (const [formID] of entries) {
@@ -446,16 +518,17 @@ export default Plugin.define({
       }
     }
 
-    function forgetMobileForm(formID: string): MobileForm | undefined {
+    async function forgetMobileForm(formID: string): Promise<MobileForm | undefined> {
       const pending = mobileByForm.get(formID)
       if (!pending) return undefined
       mobileByForm.delete(formID)
       mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
+      await forgetStoredForm(formID)
       return pending
     }
 
     async function handleFormReply(formID: string, sessionID: string, answer: unknown): Promise<void> {
-      const pending = forgetMobileForm(formID)
+      const pending = await forgetMobileForm(formID)
       if (!pending) return
       const action = answerAction(answer)
       // Cancel the inbox item that belongs to this form, not whichever item
@@ -479,9 +552,49 @@ export default Plugin.define({
     }
 
     async function handleFormCancelled(formID: string, sessionID: string): Promise<void> {
-      const pending = forgetMobileForm(formID)
+      const pending = await forgetMobileForm(formID)
       if (!pending) return
       await cancelInboxNote(sessionID, pending.inboxID)
+    }
+
+    async function reconcilePersistedForms(): Promise<void> {
+      if (state.forms.length === 0) return
+      const client = await mobile()
+      if (!client) {
+        log("mobile form reconcile skipped: service unavailable")
+        return
+      }
+
+      for (const stored of [...state.forms]) {
+        if (!mobileByForm.has(stored.formID)) continue
+        let formState: any
+        try {
+          formState = await client.getForm(stored.sessionID, stored.formID)
+        } catch (error) {
+          log(`restored form check failed in ${stored.sessionID}: ${safeError(error)}`)
+          continue
+        }
+        if (!mobileByForm.has(stored.formID)) continue
+
+        if (formState?.status === "answered") {
+          await handleFormReply(stored.formID, stored.sessionID, formState.answer)
+          continue
+        }
+        if (formState?.status === "cancelled") {
+          await handleFormCancelled(stored.formID, stored.sessionID)
+          continue
+        }
+
+        try {
+          const items = await listInbox(client, stored.sessionID)
+          if (items.some((item: any) => item?.id === stored.inboxID)) continue
+          if (waiting.get(stored.sessionID) === stored.inboxID) waiting.delete(stored.sessionID)
+          await cancelMobileForms(stored.sessionID, stored.inboxID)
+          log(`restored mobile form discarded in ${stored.sessionID}: inbox missing`)
+        } catch (error) {
+          log(`restored inbox check failed in ${stored.sessionID}: ${safeError(error)}`)
+        }
+      }
     }
 
     async function callSideModel(sessionID: string): Promise<Note | null> {
@@ -786,6 +899,13 @@ export default Plugin.define({
       )
     } catch (error) {
       log(`rpc registration failed: ${String(error)}`)
+    }
+
+    if (state.forms.length > 0) {
+      startBackground(
+        () => reconcilePersistedForms(),
+        (error) => log(`mobile form reconcile failed: ${safeError(error)}`),
+      )
     }
 
     log(

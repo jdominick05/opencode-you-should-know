@@ -15,12 +15,14 @@
 ## What landed
 
 - Server plugin, RPC, desktop GUI part and prebuilt GUI bundle.
-- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (47).
+- Scope allowlist and `exclude`; parser/scope/observer/mobile tests (51).
 - Background checks and the `You should know · checking…` pill; the idle hook
   does not hold the session open.
 - `mobile.js`: local service discovery, push-device check, server question
   forms, form reply/cancel handling, and inbox pairing. The native app cannot
   load GUI plugins, so this path uses the local HTTP API and never the RPC.
+- Forms persist in plugin state across reloads; startup reconciliation reads the
+  live form and inbox state and settles answered, cancelled or orphaned forms.
 - Observer reliability: a shrunk context resets the cadence high-water mark
   (the live case went from 418 to 142 assistant messages), and a waiting note
   is reconciled against `GET /api/session/:id/inbox` so a missed delivery event
@@ -75,5 +77,3 @@ node tools/privacy-scan.mjs .
 
 - The mobile card layout is host-controlled and cannot be styled by the plugin.
 - Pre-1.0 cleanup: decide what to do with the old npm versions at 1.0.0.
-- A plugin restart does not recover an already-created mobile form; the form is
-  tracked only while the server process holds the pending note.
