@@ -23,6 +23,7 @@ export const SETTING_LIMITS = {
 export const SETTING_KEYS = [
   "enabled",
   "mobileForms",
+  "afk",
   "observerModel",
   "every",
   "minMessages",
@@ -32,7 +33,7 @@ export const SETTING_KEYS = [
   "exclude",
 ]
 
-const BOOLEAN_KEYS = new Set(["enabled", "mobileForms"])
+const BOOLEAN_KEYS = new Set(["enabled", "mobileForms", "afk"])
 const INTEGER_KEYS = new Set(["every", "minMessages", "maxChecks", "maxTranscriptChars"])
 const LIST_KEYS = new Set(["projects", "exclude"])
 const MODEL_KEYS = new Set(["observerModel"])
@@ -44,6 +45,7 @@ const COMMAND_ALIASES = {
   every: "every",
   minmessages: "minMessages",
   mobileforms: "mobileForms",
+  afk: "afk",
   observermodel: "observerModel",
   enabled: "enabled",
   projects: "projects",
@@ -53,6 +55,7 @@ const COMMAND_ALIASES = {
 const LABELS = {
   enabled: "enabled",
   mobileForms: "mobile forms",
+  afk: "afk",
   observerModel: "observer model",
   every: "every",
   minMessages: "minMessages",
@@ -65,6 +68,7 @@ const LABELS = {
 const USAGE = {
   enabled: "/ysk enabled on|off",
   mobileForms: "/ysk mobileForms on|off",
+  afk: "/ysk afk on|off",
   observerModel: "/ysk observerModel <provider/model>",
   every: "/ysk every <2-100>",
   minMessages: "/ysk minMessages <2-100>",
@@ -433,7 +437,7 @@ export function parseCommand(text) {
  * paths; no machine path, token or secret appears here.
  *
  * @param {{
- *   options: { enabled: boolean, mobileForms: boolean, observerModel?: { providerID: string, id: string, variant?: string }, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
+ *   options: { enabled: boolean, mobileForms: boolean, afk: boolean, observerModel?: { providerID: string, id: string, variant?: string }, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
  *   overrides: Record<string, unknown>,
  *   checks: number,
  * }} input
@@ -455,6 +459,7 @@ export function formatStatus(input) {
     `cadence: first at ${options.minMessages}, then every ${options.every} assistant messages`,
     `transcript: ${options.maxTranscriptChars} characters${mark("maxTranscriptChars")}`,
     `mobile forms: ${options.mobileForms ? "on" : "off"}${mark("mobileForms")}`,
+    `afk: ${options.afk ? "on" : "off"}${mark("afk")}`,
     `observer model: ${observer}${mark("observerModel")}`,
     `projects allowlist: ${count(options.projects)}${mark("projects")}`,
     `exclude: ${count(options.exclude)}${mark("exclude")}`,
@@ -475,6 +480,7 @@ export function formatHelp() {
     "/ysk help — show this list",
     "/ysk enabled on|off",
     "/ysk mobileForms on|off",
+    "/ysk afk on|off",
     "/ysk observerModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
@@ -531,7 +537,7 @@ export function formatChange(action, state) {
     if (action.key === "observerModel") {
       return `${LABELS[action.key]} set to ${formatModelRef(action.value)} (override).`
     }
-    if (action.key === "enabled" || action.key === "mobileForms") {
+    if (action.key === "enabled" || action.key === "mobileForms" || action.key === "afk") {
       return `${LABELS[action.key]} ${action.value ? "on" : "off"} (override).`
     }
     return `${LABELS[action.key]} set to ${action.value} (override).`
@@ -556,7 +562,7 @@ export function formatChange(action, state) {
       const count = options[key].length
       return `${LABELS[key]} reset to config: ${count} ${count === 1 ? "entry" : "entries"}.`
     }
-    if (key === "enabled" || key === "mobileForms") {
+    if (key === "enabled" || key === "mobileForms" || key === "afk") {
       return `${LABELS[key]} reset to config: ${options[key] ? "on" : "off"}.`
     }
     const suffix = key === "maxTranscriptChars" ? " characters" : ""

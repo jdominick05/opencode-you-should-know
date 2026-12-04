@@ -85,9 +85,31 @@ and synthetic-note behavior.
 
 ## The note did not interrupt the agent
 
-That is intentional. Notes are posted with `resume: false` and wait for the
-next prompt. Use `Ask agent` to attach the note to the composer, then type your
-question and send it.
+That is intentional by default. Notes are posted with `resume: false` and wait
+for the next prompt. Use `Ask agent` to attach the note to the composer, then
+type your question and send it.
+
+With `afk` on, the note is a real prompt and does start a main-agent turn. That
+is the delivery mechanism, not an interruption bug.
+
+## AFK mode changed files or ran commands while I was away
+
+That can happen by design. AFK adds one main-agent turn per note and gives it the
+session's tools, so the agent may edit files or run commands without asking. It
+usually costs more than the side call too. Turn it off with `/ysk afk off` when
+you are back; notes created while it is off return to the synthetic note and
+mobile form paths.
+
+Notes that were already pending when you enabled AFK are not triaged
+retroactively. Answer or dismiss those as before.
+
+## AFK is on but I do not see a note card
+
+AFK does not create the synthetic inbox note or the mobile form. It sends the
+note as a prompt to the main agent, which should triage it in that turn. Look at
+the session transcript for the note line. If the prompt could not be sent, the
+plugin falls back to the normal synthetic note/form path, so check the log for
+`AFK delivery failed`.
 
 ## `Ask agent` appears to do nothing
 
@@ -103,6 +125,8 @@ question and press send. The attached note and your question go together.
 - Allowlist fewer projects.
 - Raise `every` or `minMessages`.
 - Set `enabled: false` when you do not want it.
+- Turn off `afk`; each note then costs only the side call instead of a
+  main-agent triage turn.
 - Run `node scripts/cost-estimate.mjs` with your actual caps.
 
 ## The same topic keeps appearing

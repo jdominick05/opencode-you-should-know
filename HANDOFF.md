@@ -32,15 +32,27 @@
 - Early-access docs: README status and the "Not available until 1.0.0" list,
   plus the release docs gate (badge cache-buster and handoff version).
 
+## Current slice (issue #17, AFK mode)
+
+- Branch: `feat/17-afk-mode`, from `b3cd30f` (0.1.4). Version stays `0.1.4`;
+  no publish.
+- New global `afk` setting (default `false`): config, `/ysk afk on|off`,
+  status/help/reset, and `reset all`.
+- While AFK is on, a new note is sent to the main agent as one session prompt
+  with the tag, line, explanation and triage instructions. No synthetic note,
+  mobile form or waiting marker is created. The line still goes to `seen`;
+  `you_should_know_mark_known` moves it to `known`.
+- A failed prompt falls back to the existing synthetic note/form path. Notes
+  already pending when AFK was enabled are not auto-triaged.
+- Proving demo: `node scripts/demo-afk.mjs` -> `RESULT afk ok`.
+- Verification: `npm test` (108 tests), every demo, docs check, privacy scan
+  and `npm run build:gui`.
+- PR: pending.
+
 ## Next step
 
-1. Merge the `0.1.4` release PR (issue #15), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.1.4` and provenance
-   is present.
-2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
-   the early-access marker to stable wording, and decide what to do with the old
-   npm versions.
-3. Keep the release docs pass for every release.
+1. Open the PR for issue #17, request review, and stop for the agent-review
+   marker or owner approval.
 
 ## Decisions not to relitigate
 
@@ -72,6 +84,7 @@ node scripts/demo.mjs
 node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
 node scripts/demo-settings.mjs
+node scripts/demo-afk.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui

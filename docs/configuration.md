@@ -38,6 +38,7 @@ A clone or a local build uses a path instead:
 |---|---|---:|---|
 | `enabled` | boolean | `true` | Turn the observer off without removing the plugin. |
 | `mobileForms` | boolean | `true` | Send a server question form to a registered mobile push device. |
+| `afk` | boolean | `false` | Hand each new note to the main agent to triage with its own model, context and tools. |
 | `observerModel` | string or object | unset | Model for the side call: `"provider/model"` or `{ "providerID": "...", "id": "...", "variant": "..." }`. Unset uses the session model. |
 | `projects` | string[] | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
 | `exclude` | string[] | `[]` | Absolute prefixes to skip even when allowed. |
@@ -62,6 +63,7 @@ config remains the default.
 | `/ysk help` | The accepted forms. |
 | `/ysk enabled on\|off` | Turn automatic checks on or off. |
 | `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
+| `/ysk afk on\|off` | Hand new notes to the main agent instead of waiting for a card. |
 | `/ysk observerModel <provider/model>` | Use this model for the side call. Add `#variant` for a precise variant. |
 | `/ysk every <2-100>` | New assistant messages between checks. |
 | `/ysk minMessages <2-100>` | Assistant messages before the first check. |
@@ -102,6 +104,38 @@ Set `"mobileForms": false` to keep all notes on the synthetic-message path.
 Discovery and API failures are logged without credentials and never block the
 desktop pill or the note itself.
 
+## AFK mode
+
+`afk` is a global setting, off by default. Turn it on with `/ysk afk on` (or
+`"afk": true` in the options) when you are stepping away.
+
+While it is on, a newly produced note is not posted as a synthetic inbox item.
+Instead the plugin sends one prompt to the note's session:
+
+- the note tag, line and explanation;
+- if you already knew it, call `you_should_know_mark_known` with the exact note
+  line and briefly say so;
+- otherwise, if it is valid and actionable, act on it now without asking;
+- if it is noise or not actionable, say so and do nothing.
+
+The main agent answers with its own model, session context and tools. The
+`observerModel` setting still applies only to the observer's separate side call;
+AFK never changes the main agent's model.
+
+No synthetic note, mobile form or waiting marker is created. The line is still
+recorded in `seen`, so the observer does not offer it again; a
+`you_should_know_mark_known` call moves it to `known`. If the prompt cannot be
+sent, the plugin falls back to the normal synthetic note and mobile form, so the
+note is not lost.
+
+AFK affects notes created while it is on. Notes that were already pending when
+you enabled it are not triaged retroactively. The triage turn follows the normal
+cadence, so a later check can still run after the agent finishes.
+
+> **Warning:** AFK adds one main-agent turn per note, usually on the session's
+> more expensive model, and the agent can edit files or run commands without
+> asking. Turn it off with `/ysk afk off` when you are back.
+
 ## Scope
 
 `projects` and `exclude` are matched against the **session's directory**, not
@@ -127,6 +161,8 @@ Checks run only at the end of a turn, from OpenCode's `experimental.idle` hook.
 - First check at `minMessages` assistant messages (default 8).
 - Then one check per `every` new assistant messages (default 6).
 - No check while a note is waiting in that session's inbox.
+- With `afk` on, a note delivered to the main agent does not create a waiting
+  inbox item; the next check still follows the cadence after the triage turn.
 - No check for child/subagent sessions.
 - Stop after `maxChecks` checks in a session.
 - Ignored notes add backoff: the skip count is
