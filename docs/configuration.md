@@ -38,6 +38,7 @@ A clone or a local build uses a path instead:
 |---|---|---:|---|
 | `enabled` | boolean | `true` | Turn the observer off without removing the plugin. |
 | `mobileForms` | boolean | `true` | Send a server question form to a registered mobile push device. |
+| `observerModel` | string or object | unset | Model for the side call: `"provider/model"` or `{ "providerID": "...", "id": "...", "variant": "..." }`. Unset uses the session model. |
 | `projects` | string[] | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
 | `exclude` | string[] | `[]` | Absolute prefixes to skip even when allowed. |
 | `every` | integer | `6` | New assistant messages between checks. Minimum 2. |
@@ -61,6 +62,7 @@ config remains the default.
 | `/ysk help` | The accepted forms. |
 | `/ysk enabled on\|off` | Turn automatic checks on or off. |
 | `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
+| `/ysk observerModel <provider/model>` | Use this model for the side call. Add `#variant` for a precise variant. |
 | `/ysk every <2-100>` | New assistant messages between checks. |
 | `/ysk minMessages <2-100>` | Assistant messages before the first check. |
 | `/ysk maxChecks <1-200>` | Hard cap per session. Lowering it below the current count stops new checks. |
@@ -144,6 +146,7 @@ This is the cost/privacy balance the project uses:
       "package": "opencode-you-should-know",
       "options": {
         "projects": ["/absolute/path/to/your/repo"],
+        "observerModel": "opencode-go/deepseek-v4.1-flash",
         "maxTranscriptChars": 20000,
         "maxChecks": 20
       }
@@ -157,9 +160,44 @@ JSON (`C:\\work\\app`).
 
 ## Model
 
-The side call uses the **session's selected model**. There is no separate model
-option yet; switch the session to a cheaper or local model if you want the
-observer to use that model too.
+The side call uses the **session's selected model** by default. `observerModel`
+lets the observer use a different model without changing the session:
+
+```jsonc
+{
+  "observerModel": "opencode-go/deepseek-v4.1-flash"
+}
+```
+
+The string form is `providerID/modelID`; the first `/` separates the two, so
+model IDs that contain `/` keep working (`openrouter/anthropic/claude-sonnet-4`).
+Add an optional `#variant` suffix, or use the object form for a precise variant:
+
+```jsonc
+{
+  "observerModel": {
+    "providerID": "opencode-go",
+    "id": "deepseek-v4.1-flash",
+    "variant": "fast"
+  }
+}
+```
+
+An absent or empty value means the session model, exactly as before. Provider,
+model ID and variant must be non-empty and contain no whitespace or control
+characters. An invalid config value is logged and ignored, so the observer
+falls back to the session model. An invalid `/ysk observerModel` value is
+refused and changes nothing.
+
+When a configured model is present, the observer passes it straight to
+`generate.text` and does not look up the session or default model. If that call
+fails, the error is logged and the check posts no note; it never silently falls
+back to the session model, which would hide a cost surprise. Use
+`/ysk observerModel <provider/model>` to set the override and
+`/ysk reset observerModel` to return to the config.
+
+`/ysk` shows `observer model: provider/model` or `observer model: same as
+session`, with `(override)` when the value came from the command.
 
 ## Disable
 

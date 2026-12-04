@@ -1,8 +1,9 @@
 # What it costs
 
-The observer makes one extra model request per eligible check. It uses the
-session's selected model and a stateless `generate.text` call, so there is no
-tool loop and no separate agent session.
+The observer makes one extra model request per eligible check. By default it
+uses the session's selected model and a stateless `generate.text` call, so there
+is no tool loop and no separate agent session. Setting `observerModel` decouples
+the two: a premium coding session can keep a cheap, fast observer.
 
 ## Assumptions
 
@@ -19,6 +20,26 @@ The calculator uses:
 
 These are estimates. Tokenizers vary, code is often closer to 3.5 characters
 per token, and providers may bill reasoning tokens as output.
+
+## A cheaper observer than the session
+
+`observerModel` picks the model for the side call only:
+
+```jsonc
+{
+  "observerModel": "opencode-go/deepseek-v4.1-flash"
+}
+```
+
+At the recommended `20000` characters and `20` checks, a premium session model
+would pay about $0.32 for the observer. Pointing `observerModel` at DeepSeek V4.1
+Flash drops that to about $0.023 while the session stays on the premium model.
+The observer does not need the session model's coding ability for a short note.
+
+If a configured observer model fails, that check posts no note. There is no
+fallback to the session model, so a broken cheap model cannot quietly turn into
+premium observer spend. Reset with `/ysk reset observerModel` to return to the
+session model.
 
 ## Recommended setup (`20000` chars, `20` checks)
 
@@ -82,5 +103,6 @@ Options: `--transcript`, `--prompt`, `--lists`, `--output`, `--checks`,
 - Lower `maxTranscriptChars` (the biggest lever).
 - Lower `maxChecks`; a session stops after that many checks.
 - Raise `every`/`minMessages` to check less often.
+- Set `observerModel` to a cheaper or local model for the observer only.
 - Use a cheaper or local model for the session.
 - Set `enabled: false` when you do not want the observer at all.

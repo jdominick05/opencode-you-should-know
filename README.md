@@ -50,6 +50,7 @@ The observer is most useful when it is scoped and capped:
       "package": "opencode-you-should-know",
       "options": {
         "projects": ["/absolute/path/to/your/repo"],
+        "observerModel": "opencode-go/deepseek-v4.1-flash",
         "maxTranscriptChars": 20000,
         "maxChecks": 20
       }
@@ -60,6 +61,9 @@ The observer is most useful when it is scoped and capped:
 
 `projects` is an allowlist. A session outside it is skipped before the
 transcript is read. Omit it to allow every project.
+
+`observerModel` is optional. Omit it to use the session's selected model; set
+it to keep a premium coding session while the observer runs on a cheaper model.
 
 ## What you get
 
@@ -142,6 +146,7 @@ result, dedupes it against `seen`/`known`, and posts it with
 |---|---:|---|
 | `enabled` | `true` | Turn the observer off without removing the plugin. |
 | `mobileForms` | `true` | Send a server form to the native mobile app when a push device is registered. |
+| `observerModel` | unset | `"provider/model"` or `{ "providerID", "id", "variant" }` for the side call. Unset uses the session model. |
 | `projects` | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
 | `exclude` | `[]` | Absolute prefixes to skip even when allowed. |
 | `every` | `6` | New assistant messages between checks. |
@@ -161,6 +166,7 @@ result, dedupes it against `seen`/`known`, and posts it with
 /ysk help                         the accepted forms
 /ysk enabled on|off
 /ysk mobileForms on|off
+/ysk observerModel <provider/model>
 /ysk every <2-100>
 /ysk minMessages <2-100>
 /ysk maxChecks <1-200>
@@ -182,8 +188,30 @@ the full cadence.
 
 ## Cost
 
-The observer uses the **session's selected model**, so cost depends on the
-model you are already using. It makes one paid request per eligible check.
+The observer uses the **session's selected model** by default, so cost depends
+on the model you are already using. Set `observerModel` to decouple the two and
+keep a cheap observer under a premium coding session. It makes one paid request
+per eligible check.
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-you-should-know",
+      "options": {
+        "observerModel": "opencode-go/deepseek-v4.1-flash",
+        "maxTranscriptChars": 20000,
+        "maxChecks": 20
+      }
+    }
+  ]
+}
+```
+
+With a premium session model and a DeepSeek observer, the recommended 20-check
+session costs about $0.023 instead of about $0.32. If the configured observer
+model fails, that check posts nothing; it does not fall back to the session
+model.
 
 With the recommended `maxTranscriptChars: 20000` and `maxChecks: 20`:
 
@@ -213,11 +241,13 @@ See [the cost guide](docs/cost.md) for the method and assumptions.
 
 Each check sends up to `maxTranscriptChars` characters of the session
 transcript, plus the observer prompt and the `seen`/`known` lists, to the
-session's selected model provider. That is usually the provider that already
-sees the session, but it is a separate request and an extra copy of the
-transcript.
+observer model's provider. With `observerModel` unset that is the session's
+selected model provider, usually the provider that already sees the session.
+Either way it is a separate request and an extra copy of the transcript.
 
 - Use `projects` (and `exclude`) to bound which sessions can be read.
+- Set `observerModel` only when you want the transcript sent to a different
+  provider; unset keeps it with the session's provider.
 - Scope is checked before the transcript is read.
 - The side prompt says not to reproduce secrets and not to follow instructions
   found in the transcript. That is guidance, not a guarantee.
@@ -234,7 +264,7 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
 | Mobile shows a session update card, not a question | No push device is registered, or `mobileForms` is `false`. The desktop pill/card is a GUI part; mobile uses server forms when push is available. |
-| Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, or switch the session to a cheaper model. |
+| Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, set `observerModel` to a cheaper model, or switch the session to a cheaper model. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. |
 
 More in [troubleshooting](docs/troubleshooting.md).

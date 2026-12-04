@@ -96,7 +96,8 @@ question and press send. The attached note and your question go together.
 
 ## Cost is higher than expected
 
-- The observer uses the session’s selected model; a premium model costs more.
+- The observer uses the session’s selected model by default; a premium model
+  costs more. Set `observerModel` to a cheaper model for the observer only.
 - Lower `maxTranscriptChars` first.
 - Lower `maxChecks`.
 - Allowlist fewer projects.

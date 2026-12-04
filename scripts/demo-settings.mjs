@@ -70,12 +70,13 @@ async function until(predicate, label) {
 
 const commands = new Map()
 const cards = []
+const generateInputs = []
 const messages = Array.from({ length: 8 }, (_, index) => ({
   type: "assistant",
   content: [{ type: "text", text: `finished step ${index + 1}` }],
 }))
 const storage = memoryStorage()
-const state = { hook: undefined, rpc: undefined }
+const state = { hook: undefined, rpc: undefined, modelDefaultCalls: 0, syntheticCalls: 0 }
 
 const ctx = {
   app: { name: "OpenCode", version: "demo", channel: "demo" },
@@ -94,18 +95,23 @@ const ctx = {
       return { data: messages }
     },
     async synthetic(input) {
+      state.syntheticCalls += 1
       cards.push(clone(input))
       return { id: `item_${cards.length}` }
     },
   },
   model: {
     async default() {
+      state.modelDefaultCalls += 1
       return { providerID: "demo", id: "model" }
     },
   },
   experimental: {
     generate: {
-      text: async () => "learn: none",
+      text: async (input) => {
+        generateInputs.push(clone(input.model))
+        return "learn: none"
+      },
     },
   },
   event: {
@@ -167,9 +173,13 @@ try {
   const before = await command("")
   assert.match(before.text, /checks: 0 \/ 20/)
   assert.match(before.text, /overrides: none/)
+  assert.match(before.text, /observer model: same as session/)
 
   const change = await command("maxChecks 7")
   assert.equal(change.text, "maxChecks set to 7 (override).")
+
+  const observer = await command("observerModel demo/observer")
+  assert.equal(observer.text, "observer model set to demo/observer (override).")
 
   await state.hook({ sessionID: SESSION })
   await until(
@@ -179,14 +189,43 @@ try {
 
   const after = await command("")
   assert.match(after.text, /checks: 1 \/ 7/)
-  assert.match(after.text, /overrides: maxChecks/)
+  assert.match(after.text, /observer model: demo\/observer \(override\)/)
+  assert.match(after.text, /overrides: observer model, maxChecks/)
   assert.equal(cards.at(-1).metadata.source, "you-should-know")
   assert.equal(cards.at(-1).metadata.kind, "settings")
   assert.equal(cards.at(-1).resume, false)
+  assert.deepEqual(generateInputs[0], { providerID: "demo", id: "observer" })
+  assert.equal(state.modelDefaultCalls, 0, "the configured model must skip the session model")
 
-  console.log(`command: /ysk -> ${line(before, "checks:")}`)
+  const reset = await command("reset observerModel")
+  assert.equal(reset.text, "observer model reset to config: same as session.")
+
+  messages.push(...messages.slice(0, 2))
+  await state.hook({ sessionID: SESSION })
+  await until(
+    async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+    "the demo check after reset",
+  )
+  assert.deepEqual(generateInputs[1], { providerID: "demo", id: "model" })
+  assert.equal(state.modelDefaultCalls, 1, "reset must use the session model again")
+
+  const final = await command("")
+  assert.match(final.text, /checks: 2 \/ 7/)
+  assert.match(final.text, /observer model: same as session/)
+  assert.match(final.text, /overrides: maxChecks/)
+
+  console.log(`command: /ysk -> ${line(before, "checks:")}, ${line(before, "observer model:")}`)
   console.log(`change: /ysk maxChecks 7 -> ${change.text}`)
+  console.log(`observer: /ysk observerModel demo/observer -> ${observer.text}`)
+  console.log(
+    `side call: ${generateInputs[0].providerID}/${generateInputs[0].id} (default model lookups: 0)`,
+  )
   console.log(`status: /ysk -> ${line(after, "checks:")}, ${line(after, "overrides:")}`)
+  console.log(`reset: /ysk reset observerModel -> ${reset.text}`)
+  console.log(
+    `side call after reset: ${generateInputs[1].providerID}/${generateInputs[1].id} (default model lookups: 1)`,
+  )
+  console.log(`final: /ysk -> ${line(final, "checks:")}, ${line(final, "observer model:")}`)
   console.log("RESULT settings ok")
 } finally {
   if (teardown) await teardown()

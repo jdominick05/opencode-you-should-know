@@ -12,6 +12,7 @@ exposed, revoke it first, then report the exposure.
 ## Scope reminder
 
 The observer sends up to `maxTranscriptChars` characters of a session
-transcript to that session's selected model provider. It is allowlisted by
+transcript to the observer model's provider: the session's selected model by
+default, or the configured `observerModel` when set. It is allowlisted by
 project; sessions outside the allowlist stop before the transcript is read.
 Review the `projects`/`exclude` options before using it on sensitive code.

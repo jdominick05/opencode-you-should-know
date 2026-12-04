@@ -47,6 +47,7 @@ import {
   formatHelp,
   formatStatus,
   mergeSettings,
+  normalizeModelRef,
   parseCommand,
   readSettings,
 } from "./settings.js"
@@ -106,6 +107,7 @@ const SETTINGS_WRITE_RETRY_MS = 25
 type Options = {
   enabled: boolean
   mobileForms: boolean
+  observerModel?: { providerID: string; id: string; variant?: string }
   every: number
   minMessages: number
   maxChecks: number
@@ -191,10 +193,19 @@ function stringList(value: unknown): string[] {
     .filter((item) => item.length > 0)
 }
 
+function modelIsUnset(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "")
+}
+
 function readOptions(raw: any): Options {
+  const observerModel = normalizeModelRef(raw?.observerModel)
+  if (observerModel === undefined && !modelIsUnset(raw?.observerModel)) {
+    log("ignoring invalid observerModel in config; using the session model")
+  }
   return {
     enabled: raw?.enabled !== false,
     mobileForms: raw?.mobileForms !== false,
+    ...(observerModel ? { observerModel } : {}),
     every: boundedInt(raw?.every, DEFAULT_OPTIONS.every, SETTING_LIMITS.every.min, SETTING_LIMITS.every.max),
     minMessages: boundedInt(
       raw?.minMessages,
@@ -741,6 +752,7 @@ export default Plugin.define({
               ? {
                   enabled: null,
                   mobileForms: null,
+                  observerModel: null,
                   every: null,
                   minMessages: null,
                   maxChecks: null,
@@ -1115,18 +1127,27 @@ export default Plugin.define({
     }
 
     async function callSideModel(sessionID: string): Promise<Note | null> {
-      const session = unwrap(await ctx.session.get({ sessionID }))
+      let model: { providerID: string; id: string; variant?: string } | undefined
+      if (options.observerModel) {
+        // A configured observer model never consults the session or the
+        // default model: the whole point is to decouple observer cost from the
+        // model the person is working in.
+        model = options.observerModel
+      }
+      const session = options.observerModel ? undefined : unwrap(await ctx.session.get({ sessionID }))
       const messages = unwrap(await ctx.session.context({ sessionID })) ?? []
       const transcript = buildTranscript(messages, { maxChars: options.maxTranscriptChars })
       if (!transcript.trim()) return null
 
-      let fallback: any
-      try {
-        fallback = await ctx.model.default()
-      } catch {
-        fallback = undefined
+      if (!model) {
+        let fallback: any
+        try {
+          fallback = await ctx.model.default()
+        } catch {
+          fallback = undefined
+        }
+        model = modelRef(session, fallback)
       }
-      const model = modelRef(session, fallback)
       if (!model) {
         log("no model available for the side call")
         return null
@@ -1154,6 +1175,12 @@ export default Plugin.define({
       } catch (error) {
         if (error instanceof SideCallTimeout) {
           log(`side call timed out in ${sessionID} after ${options.sideCallTimeoutMs}ms`)
+          return null
+        }
+        if (options.observerModel) {
+          // Do not fall back to the session model: that would spend on the
+          // model the person explicitly moved the observer away from.
+          log(`observer model call failed in ${sessionID}: ${String(error)}`)
           return null
         }
         throw error
