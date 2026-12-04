@@ -1,6 +1,6 @@
 # You should know, for OpenCode
 
-[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm)](https://www.npmjs.com/package/opencode-you-should-know)
+[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm&v=0.1.2)](https://www.npmjs.com/package/opencode-you-should-know)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![CI](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml/badge.svg)](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml)
 
@@ -62,10 +62,14 @@ transcript is read. Omit it to allow every project.
   - **Ask agent** — attach the note to your prompt; you add the question and
     send it.
 - The note waits for your next prompt. It does not interrupt the running agent.
+- On the native mobile app, the same note arrives as a server question form
+  with **Ask agent**, **Knew this** and **Dismiss**. This needs a registered
+  push device and the server part; the native app does not load GUI plugins.
 
-The card is a desktop GUI part. Other clients, including mobile, render the
-underlying synthetic note as a session update card instead; that layout belongs
-to the host client.
+The pretty pill and card are a desktop GUI part. The mobile app renders the
+server form itself and shows "Needs your input" in the timeline; that layout
+belongs to the host client. When no push device is registered, mobile keeps the
+host’s synthetic session-update card and the plugin sends no form.
 
 ## How it decides
 
@@ -100,6 +104,7 @@ result, dedupes it against `seen`/`known`, and posts it with
 | Option | Default | What it does |
 |---|---:|---|
 | `enabled` | `true` | Turn the observer off without removing the plugin. |
+| `mobileForms` | `true` | Send a server form to the native mobile app when a push device is registered. |
 | `projects` | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
 | `exclude` | `[]` | Absolute prefixes to skip even when allowed. |
 | `every` | `6` | New assistant messages between checks. |
@@ -163,7 +168,7 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | No pill | Fewer than 8 assistant messages, a note already waiting, out of scope, disabled, or the session hit `maxChecks`. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
-| Pill appears, mobile shows a session update card | Expected. The pretty pill/card is a desktop GUI part; mobile uses the host's synthetic-message rendering. |
+| Mobile shows a session update card, not a question | No push device is registered, or `mobileForms` is `false`. The desktop pill/card is a GUI part; mobile uses server forms when push is available. |
 | Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, or switch the session to a cheaper model. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. |
 
@@ -174,6 +179,9 @@ More in [troubleshooting](docs/troubleshooting.md).
 ```bash
 npm test
 node scripts/demo.mjs
+node scripts/demo-background.mjs
+node scripts/demo-mobile.mjs
+node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs
 ```

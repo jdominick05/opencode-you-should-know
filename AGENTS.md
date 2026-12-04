@@ -8,10 +8,12 @@ an RPC (`rpc.ts`), a desktop GUI part (`gui.tsx`), and a prebuilt GUI bundle
 and are tested with plain Node.
 
 - Runtime: Node 24+ for tools; OpenCode 2.4.3 provides `@opencode/plugin`.
-- Tests: `npm test` (26 tests).
+- Tests: `npm test` (51 tests).
 - Demos: `node scripts/demo.mjs` -> `RESULT demo ok`;
-  `node scripts/demo-background.mjs` -> `RESULT background ok`.
+  `node scripts/demo-background.mjs` -> `RESULT background ok`;
+  `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`.
 - Build: `npm run build:gui` -> `dist/gui-experimental.cjs`.
+- Docs check: `node tools/docs-check.mjs` (also `--self-test`).
 - Privacy: `node tools/privacy-scan.mjs .` and, before visibility changes,
   `node tools/privacy-scan.mjs --refs`.
 - License: AGPL-3.0-or-later. Do not add code under another license.
@@ -28,8 +30,8 @@ A worker owns exactly one issue:
 1. Create `<type>/<issue>-<slug>` from `main` (`feat/`, `fix/`, `docs/`,
    `test/`).
 2. Implement, add the test or demo that proves it, and run the local checks:
-   `npm test`, `node scripts/demo.mjs`, `npm run build:gui`, and
-   `node tools/privacy-scan.mjs .`.
+   `npm test`, `node scripts/demo.mjs`, `node tools/docs-check.mjs`,
+   `npm run build:gui`, and `node tools/privacy-scan.mjs .`.
 3. Open a PR with `Closes #N` (plain text), the evidence lines, and the
    verification. Request a review from a second read-only agent or the owner.
 4. Report back (“PR up, review requested”) and stop. The orchestrator
@@ -84,6 +86,19 @@ observed result, not a unit test alone. Every new end-to-end demo is added to
 CI in the same PR. A PR that adds more lines than it removes needs non-empty
 `Reuses:` and `Removes:` lines; `Reuses: nothing existing` must name the terms
 and paths searched.
+
+## Release docs pass
+
+Every release runs a docs pass before publishing:
+
+- bump `package.json` and `package-lock.json`;
+- update the README npm badge cache-buster to `&v=<version>`;
+- update `HANDOFF.md` (current version, what is live on npm, next step);
+- update any docs that name the current version;
+- run `node tools/docs-check.mjs` and require `RESULT PASS`.
+
+The docs check binds the README badge and the HANDOFF version line to
+`package.json`, so a missed cache-buster or stale handoff fails CI.
 
 ## Adversarial tests
 

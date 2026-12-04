@@ -1,0 +1,865 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 jdominick05
+
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import http from "node:http"
+import os from "node:os"
+import path from "node:path"
+import { test } from "node:test"
+import plugin from "../index.ts"
+import {
+  ACTION_OPTIONS,
+  answerAction,
+  askPrompt,
+  basicAuth,
+  createMobileClient,
+  discoverService,
+  formPayload,
+  loadServiceRegistration,
+  normalizeServiceUrl,
+  parseRegistration,
+  safeError,
+  serviceDirectory,
+  serviceFileCandidates,
+} from "../mobile.js"
+
+const SESSION = "ses_phone"
+const PASSWORD = ["local", "bridge", "pass"].join("-")
+const NOTE = {
+  line: "The build writes to the release directory before tests pass.",
+  tag: "Heads up",
+  explanation: "**Release order**\n- The artifact is written before the test gate.",
+}
+const NOTE_RAW = [
+  `learn: ${NOTE.line}`,
+  "tag: Heads up",
+  "explain:",
+  "**Release order**",
+  "- The artifact is written before the test gate.",
+].join("\n")
+const NOTE_2 = {
+  line: "The mobile bridge reads the inbox before it blocks a check.",
+  tag: "You should know",
+  explanation: "**Inbox before blocking**\n- The check reconciles the pending note.",
+}
+const NOTE_RAW_2 = [
+  `learn: ${NOTE_2.line}`,
+  "tag: You should know",
+  "explain:",
+  "**Inbox before blocking**",
+  "- The check reconciles the pending note.",
+].join("\n")
+
+const CLOSED = Symbol("closed")
+
+function channel() {
+  const values = []
+  const waiters = []
+  let closed = false
+
+  return {
+    push(value) {
+      if (closed) return
+      const waiter = waiters.shift()
+      if (waiter) waiter(value)
+      else values.push(value)
+    },
+    close() {
+      if (closed) return
+      closed = true
+      while (waiters.length) waiters.shift()(CLOSED)
+    },
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        if (values.length) {
+          yield values.shift()
+          continue
+        }
+        if (closed) return
+        const next = await new Promise((resolve) => waiters.push(resolve))
+        if (next === CLOSED) return
+        yield next
+      }
+    },
+  }
+}
+
+async function until(predicate, label, attempts = 300) {
+  for (let index = 0; index < attempts; index++) {
+    if (await predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  assert.fail(`timed out waiting for ${label}`)
+}
+
+async function readBody(request) {
+  const chunks = []
+  for await (const chunk of request) chunks.push(chunk)
+  return Buffer.concat(chunks).toString("utf8")
+}
+
+function sendJSON(response, status, value) {
+  const body = JSON.stringify(value)
+  response.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(body) })
+  response.end(body)
+}
+
+function sendEmpty(response) {
+  response.writeHead(204)
+  response.end()
+}
+
+async function startFakeApi(options = {}) {
+  const state = {
+    devices: options.devices ?? [{ id: "device-1" }],
+    inbox: options.inbox ?? [{ id: "item_1" }],
+    formState: options.formState ?? { status: "pending" },
+    formGate: null,
+    formRequests: [],
+    forms: [],
+    formCancels: [],
+    inboxCancels: [],
+    requests: [],
+  }
+
+  const server = http.createServer(async (request, response) => {
+    state.requests.push({
+      method: request.method,
+      url: request.url,
+      authorization: request.headers.authorization,
+    })
+
+    if (request.headers.authorization !== basicAuth(PASSWORD)) {
+      sendJSON(response, 401, { error: "unauthorized" })
+      return
+    }
+
+    const pathname = new URL(request.url, "http://127.0.0.1").pathname
+    if (request.method === "GET" && pathname === "/api/experimental/push") {
+      sendJSON(response, 200, { data: { settings: { paused: false }, devices: state.devices } })
+      return
+    }
+
+    const create = pathname.match(/^\/api\/session\/([^/]+)\/form$/)
+    if (request.method === "POST" && create) {
+      const body = JSON.parse(await readBody(request))
+      state.formRequests.push(body)
+      if (state.formGate) await state.formGate
+      const id = `form_${state.forms.length + 1}`
+      const record = { sessionID: decodeURIComponent(create[1]), body, response: { id, ...body } }
+      state.forms.push(record)
+      sendJSON(response, 200, record.response)
+      return
+    }
+
+    const form = pathname.match(/^\/api\/session\/([^/]+)\/form\/([^/]+)$/)
+    if (request.method === "GET" && form) {
+      const sessionID = decodeURIComponent(form[1])
+      const formID = decodeURIComponent(form[2])
+      sendJSON(response, 200, {
+        data: {
+          id: formID,
+          sessionID,
+          title: "You should know",
+          fields: [],
+          state: state.formState,
+        },
+      })
+      return
+    }
+    if (request.method === "DELETE" && form) {
+      state.formCancels.push({ sessionID: decodeURIComponent(form[1]), formID: decodeURIComponent(form[2]) })
+      sendEmpty(response)
+      return
+    }
+
+    const inboxList = pathname.match(/^\/api\/session\/([^/]+)\/inbox$/)
+    if (request.method === "GET" && inboxList) {
+      sendJSON(response, 200, { data: state.inbox })
+      return
+    }
+
+    const inbox = pathname.match(/^\/api\/session\/([^/]+)\/inbox\/([^/]+)$/)
+    if (request.method === "DELETE" && inbox) {
+      state.inboxCancels.push({ sessionID: decodeURIComponent(inbox[1]), inboxID: decodeURIComponent(inbox[2]) })
+      sendEmpty(response)
+      return
+    }
+
+    sendJSON(response, 404, { error: "not found" })
+  })
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    state,
+    async close() {
+      server.closeAllConnections?.()
+      await new Promise((resolve) => server.close(resolve))
+    },
+  }
+}
+
+async function writeServiceRegistration(root, channelName, url) {
+  const directory = path.join(root, "opencode")
+  await fs.promises.mkdir(directory, { recursive: true })
+  const file = path.join(directory, `service-${channelName}.json`)
+  await fs.promises.writeFile(file, JSON.stringify({ url, password: PASSWORD }), "utf8")
+  return file
+}
+
+function assistantMessages(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    type: "assistant",
+    content: [{ type: "text", text: `finished step ${index + 1}` }],
+  }))
+}
+
+function makePluginState() {
+  return {
+    hook: undefined,
+    rpc: undefined,
+    events: undefined,
+    eventChannels: [],
+    messages: [],
+    notes: [NOTE_RAW],
+    generateCount: 0,
+    inboxSeq: 1,
+    prompts: [],
+    saved: undefined,
+    tools: {},
+  }
+}
+
+function makePluginContext(state, channelName, options = {}) {
+  state.messages = assistantMessages(options.messages ?? 8)
+  state.notes = options.notes ?? [NOTE_RAW]
+  const storage = options.storage ?? { value: undefined }
+
+  return {
+    app: { name: "OpenCode", version: "test", channel: channelName },
+    options: { mobileForms: true, ...(options.options ?? {}) },
+    location: { directory: "/work/app" },
+    storage: {
+      async get() {
+        return storage.value === undefined ? undefined : JSON.parse(JSON.stringify(storage.value))
+      },
+      async set(_key, value) {
+        storage.value = JSON.parse(JSON.stringify(value))
+        state.saved = storage.value
+      },
+    },
+    session: {
+      async hook(_name, handler) {
+        state.hook = handler
+        return { async dispose() {} }
+      },
+      async get({ sessionID }) {
+        return { data: { id: sessionID, location: { directory: "/work/app" } } }
+      },
+      async context() {
+        return { data: state.messages }
+      },
+      async synthetic() {
+        return { id: `item_${state.inboxSeq++}` }
+      },
+      async prompt(input) {
+        state.prompts.push(input)
+        return { id: "message_1" }
+      },
+    },
+    model: {
+      async default() {
+        return { providerID: "test", id: "model" }
+      },
+    },
+    experimental: {
+      generate: {
+        text: async () => {
+          const note = state.notes[Math.min(state.generateCount, state.notes.length - 1)]
+          state.generateCount += 1
+          return note
+        },
+      },
+    },
+    event: {
+      subscribe({ types = [], signal }) {
+        const events = channel()
+        state.eventChannels.push(events)
+        if (types.includes("form.replied")) state.events = events
+        if (signal) {
+          if (signal.aborted) events.close()
+          else signal.addEventListener("abort", () => events.close(), { once: true })
+        }
+        return events
+      },
+    },
+    tool: {
+      async transform(callback) {
+        callback({
+          add(definition) {
+            state.tools[definition.name] = definition
+          },
+        })
+        return {}
+      },
+    },
+    rpc: {
+      async register(_definition, implementation) {
+        state.rpc = implementation
+        return {}
+      },
+    },
+  }
+}
+
+async function withMobilePlugin(run, options = {}) {
+  const fake = await startFakeApi({ devices: options.devices, inbox: options.inbox })
+  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ysk-mobile-"))
+  const channelName = "testch"
+  await writeServiceRegistration(root, channelName, fake.url)
+  const previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = root
+  const pluginState = makePluginState()
+  const context = makePluginContext(pluginState, channelName, options)
+  const teardown = await plugin.setup(context)
+  try {
+    await run({ fake, state: pluginState })
+  } finally {
+    await teardown()
+    if (previous === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previous
+    await fs.promises.rm(root, { recursive: true, force: true })
+    await fake.close()
+  }
+}
+
+async function withRestartableMobilePlugin(run, options = {}) {
+  const fake = await startFakeApi({ devices: options.devices, inbox: options.inbox })
+  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ysk-mobile-"))
+  const channelName = "testch"
+  await writeServiceRegistration(root, channelName, fake.url)
+  const previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = root
+  const storage = { value: undefined }
+  const instances = []
+
+  const start = async () => {
+    const pluginState = makePluginState()
+    const context = makePluginContext(pluginState, channelName, { ...options, storage })
+    const teardown = await plugin.setup(context)
+    let closed = false
+    const instance = {
+      state: pluginState,
+      async teardown() {
+        if (closed) return
+        closed = true
+        await teardown()
+      },
+    }
+    instances.push(instance)
+    return instance
+  }
+
+  try {
+    await run({ fake, start, storage })
+  } finally {
+    for (const instance of instances.reverse()) await instance.teardown()
+    if (previous === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previous
+    await fs.promises.rm(root, { recursive: true, force: true })
+    await fake.close()
+  }
+}
+
+test("service paths prefer XDG and the channel registration file", () => {
+  const home = path.join("fixtures", "home")
+  const xdg = path.join("fixtures", "state")
+
+  assert.equal(
+    serviceDirectory({ env: { XDG_STATE_HOME: xdg }, home }),
+    path.join(xdg, "opencode"),
+  )
+  assert.equal(
+    serviceDirectory({ env: {}, home }),
+    path.join(home, ".local", "state", "opencode"),
+  )
+
+  const channelFiles = serviceFileCandidates({ env: { XDG_STATE_HOME: xdg }, channel: "stable" })
+  assert.deepEqual(channelFiles, [
+    path.join(xdg, "opencode", "service-stable.json"),
+    path.join(xdg, "opencode", "service.json"),
+  ])
+  assert.deepEqual(serviceFileCandidates({ env: { XDG_STATE_HOME: xdg } }), [
+    path.join(xdg, "opencode", "service.json"),
+  ])
+
+  const seen = []
+  return loadServiceRegistration({
+    candidates: channelFiles,
+    readFile: async (file) => {
+      seen.push(path.basename(file))
+      if (path.basename(file) === "service-stable.json") {
+        const error = new Error("missing")
+        error.code = "ENOENT"
+        throw error
+      }
+      return JSON.stringify({ url: "http://0.0.0.0:4096", password: PASSWORD })
+    },
+  }).then((registration) => {
+    assert.deepEqual(seen, ["service-stable.json", "service.json"])
+    assert.equal(registration.url, "http://127.0.0.1:4096")
+  })
+})
+
+test("registration parsing normalizes loopback URLs and hides credentials", () => {
+  assert.equal(normalizeServiceUrl("http://0.0.0.0:4096/"), "http://127.0.0.1:4096")
+  assert.equal(normalizeServiceUrl("http://[::]:4096"), "http://127.0.0.1:4096")
+  assert.equal(normalizeServiceUrl("http://user:secret@127.0.0.1:4096/base/"), "http://127.0.0.1:4096/base")
+
+  const registration = parseRegistration(JSON.stringify({ url: "http://0.0.0.0:4096", password: PASSWORD }))
+  assert.equal(registration.url, "http://127.0.0.1:4096")
+  assert.equal(registration.password, PASSWORD)
+
+  assert.throws(() => parseRegistration("not json"), /not valid JSON/)
+  assert.throws(() => parseRegistration(JSON.stringify({ url: "http://127.0.0.1" })), /no password/)
+  assert.throws(() => parseRegistration(JSON.stringify({ password: PASSWORD })), /no url/)
+})
+
+test("basic auth uses the opencode service user", () => {
+  assert.equal(basicAuth(PASSWORD), `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}`)
+  const decoded = Buffer.from(basicAuth(PASSWORD).slice("Basic ".length), "base64").toString("utf8")
+  assert.equal(decoded, `opencode:${PASSWORD}`)
+})
+
+test("the form payload uses the field title and description the phone shows", () => {
+  const payload = formPayload(NOTE)
+  assert.equal(payload.title, "You should know")
+  assert.deepEqual(payload.metadata, { kind: "question", plugin: "you-should-know" })
+  assert.equal(payload.fields.length, 1)
+
+  const field = payload.fields[0]
+  assert.equal(field.key, "action")
+  assert.equal(field.type, "string")
+  assert.equal(field.title, "Heads up")
+  assert.equal(field.description, NOTE.line)
+  assert.equal(field.custom, false)
+  assert.deepEqual(field.options, ACTION_OPTIONS)
+  assert.deepEqual(
+    field.options.map((option) => option.label),
+    ["Ask agent", "Knew this", "Dismiss"],
+  )
+
+  assert.equal(formPayload({ line: "A plain line.", tag: "You should know" }).fields[0].title, "You should know")
+})
+
+test("answers map to ask, know or dismiss and never throw", () => {
+  assert.equal(answerAction({ action: "ask" }), "ask")
+  assert.equal(answerAction({ action: "know" }), "know")
+  assert.equal(answerAction({ action: "dismiss" }), "dismiss")
+  assert.equal(answerAction({ action: ["know"] }), "know")
+  assert.equal(answerAction({ action: "tell it what to do instead" }), "dismiss")
+  assert.equal(answerAction({ action: "" }), "dismiss")
+  assert.equal(answerAction({}), "dismiss")
+  assert.equal(answerAction(null), "dismiss")
+  assert.equal(answerAction(undefined), "dismiss")
+  assert.equal(answerAction(42), "dismiss")
+})
+
+test("the ask prompt carries the note line and the explanation", () => {
+  const prompt = askPrompt(NOTE)
+  assert.match(prompt, /The build writes to the release directory/)
+  assert.match(prompt, /artifact is written before the test gate/)
+  assert.match(prompt, /Please explain/)
+})
+
+test("HTTP calls create, read, cancel and check push devices", async () => {
+  const fake = await startFakeApi({ formState: { status: "answered", answer: { action: "know" } } })
+  try {
+    const client = createMobileClient({ url: fake.url, password: PASSWORD })
+    const push = await client.pushInfo()
+    assert.equal(push.devices.length, 1)
+
+    const created = await client.createForm(SESSION, formPayload(NOTE))
+    assert.equal(created.id, "form_1")
+    assert.equal(fake.state.forms.length, 1)
+    assert.equal(fake.state.forms[0].sessionID, SESSION)
+    assert.equal(fake.state.forms[0].body.fields[0].title, "Heads up")
+    assert.equal(fake.state.forms[0].body.fields[0].description, NOTE.line)
+
+    const formState = await client.getForm(SESSION, created.id)
+    assert.equal(formState.status, "answered")
+    assert.deepEqual(formState.answer, { action: "know" })
+
+    const inbox = await client.listInbox(SESSION)
+    assert.deepEqual(inbox, [{ id: "item_1" }])
+
+    await client.cancelForm(SESSION, created.id)
+    assert.deepEqual(fake.state.formCancels, [{ sessionID: SESSION, formID: created.id }])
+
+    await client.cancelInbox(SESSION, "item_1")
+    assert.deepEqual(fake.state.inboxCancels, [{ sessionID: SESSION, inboxID: "item_1" }])
+
+    assert.equal(fake.state.requests.every((entry) => entry.authorization === basicAuth(PASSWORD)), true)
+  } finally {
+    await fake.close()
+  }
+})
+
+test("a 401 and a transport failure never expose the password", async () => {
+  const fake = await startFakeApi()
+  try {
+    const wrong = createMobileClient({ url: fake.url, password: `${PASSWORD}-wrong` })
+    let message = ""
+    try {
+      await wrong.pushInfo()
+      assert.fail("the unauthorized call should fail")
+    } catch (error) {
+      message = error.message
+    }
+    assert.match(message, /returned 401/)
+    assert.equal(message.includes(PASSWORD), false)
+
+    const broken = createMobileClient({
+      url: "http://127.0.0.1:1",
+      password: PASSWORD,
+      fetchImpl: async () => {
+        throw new Error(`transport failed with ${PASSWORD}`)
+      },
+    })
+    let transportMessage = ""
+    try {
+      await broken.pushInfo()
+      assert.fail("the transport call should fail")
+    } catch (error) {
+      transportMessage = error.message
+    }
+    assert.match(transportMessage, /failed/)
+    assert.equal(transportMessage.includes(PASSWORD), false)
+    assert.equal(safeError(new Error(`Basic ${PASSWORD}`)).includes(PASSWORD), false)
+  } finally {
+    await fake.close()
+  }
+})
+
+test("discoverService reads the registration and returns a working client", async () => {
+  const fake = await startFakeApi()
+  try {
+    const client = await discoverService({
+      candidates: [path.join("fixtures", "service.json")],
+      readFile: async () => JSON.stringify({ url: fake.url, password: PASSWORD }),
+    })
+    const push = await client.pushInfo()
+    assert.equal(push.devices.length, 1)
+  } finally {
+    await fake.close()
+  }
+})
+
+test("a form reply of ask cancels the inbox note and prompts the agent", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+    assert.equal(fake.state.forms[0].body.title, "You should know")
+    assert.equal(fake.state.forms[0].body.fields[0].title, "Heads up")
+    assert.equal(fake.state.forms[0].body.fields[0].description, NOTE.line)
+
+    state.events.push({
+      type: "form.replied",
+      data: { id: fake.state.forms[0].response.id, sessionID: SESSION, answer: { action: "ask" } },
+    })
+
+    await until(() => state.prompts.length === 1, "the ask prompt")
+    assert.match(state.prompts[0].text, /The build writes to the release directory/)
+    assert.match(state.prompts[0].text, /artifact is written before the test gate/)
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+  })
+})
+
+test("a form reply of know records the line and cancels the inbox note", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+
+    state.events.push({
+      type: "form.replied",
+      data: { id: fake.state.forms[0].response.id, sessionID: SESSION, answer: { action: "know" } },
+    })
+
+    await until(() => state.saved?.known?.includes(NOTE.line) === true, "the known state")
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.equal(state.prompts.length, 0)
+  })
+})
+
+test("an unknown or free-text form answer dismisses the note without throwing", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+
+    state.events.push({
+      type: "form.replied",
+      data: {
+        id: fake.state.forms[0].response.id,
+        sessionID: SESSION,
+        answer: { action: "tell it what to do instead" },
+      },
+    })
+
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.equal(state.prompts.length, 0)
+    assert.equal(state.saved?.known?.length ?? 0, 0)
+  })
+})
+
+test("form.cancelled cancels the queued inbox note", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+
+    state.events.push({
+      type: "form.cancelled",
+      data: { id: fake.state.forms[0].response.id, sessionID: SESSION },
+    })
+
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.equal(state.saved?.known?.length ?? 0, 0)
+  })
+})
+
+test("delivering the inbox note cancels the mobile form", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+
+    state.events.push({
+      type: "session.inbox.delivered",
+      data: { sessionID: SESSION, inboxID: "item_1" },
+    })
+
+    await until(() => fake.state.formCancels.length === 1, "the form cancel")
+    assert.equal(fake.state.formCancels[0].formID, fake.state.forms[0].response.id)
+    assert.equal(state.prompts.length, 0)
+  })
+})
+
+test("a form that arrives after the inbox note settled is cancelled", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state }) => {
+    fake.state.formGate = gate
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    state.events.push({
+      type: "session.inbox.delivered",
+      data: { sessionID: SESSION, inboxID: "item_1" },
+    })
+    fake.state.inbox = []
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    releaseForm()
+    await until(() => fake.state.formCancels.length === 1, "the late form cancel")
+    assert.equal(fake.state.formCancels[0].formID, "form_1")
+    assert.equal(state.prompts.length, 0)
+  })
+})
+
+test("a form answer received before creation returns is replayed", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state }) => {
+    fake.state.formGate = gate
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    state.events.push({
+      type: "form.replied",
+      data: { id: "form_1", sessionID: SESSION, answer: { action: "ask" } },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    releaseForm()
+    await until(() => state.prompts.length === 1, "the replayed ask prompt")
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.match(state.prompts[0].text, /The build writes to the release directory/)
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+  })
+})
+
+test("a pending form survives a plugin reload and still answers", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    const formID = fake.state.forms[0].response.id
+    assert.equal(storage.value.forms.length, 1)
+    await first.teardown()
+
+    const second = await start()
+    second.state.events.push({
+      type: "form.replied",
+      data: { id: formID, sessionID: SESSION, answer: { action: "ask" } },
+    })
+
+    await until(() => second.state.prompts.length === 1, "the restored ask prompt")
+    await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    await until(() => storage.value.forms.length === 0, "the stored form removal")
+  })
+})
+
+test("an answered form is settled when the plugin reloads", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    const formID = fake.state.forms[0].response.id
+    await first.teardown()
+
+    fake.state.formState = { status: "answered", answer: { action: "know" } }
+    const second = await start()
+    await until(() => second.state.saved?.known?.includes(NOTE.line) === true, "the restored known save")
+    await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
+    await until(() => storage.value.forms.length === 0, "the settled form removal")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(second.state.prompts.length, 0)
+    assert.equal(fake.state.formCancels.some((entry) => entry.formID === formID), false)
+  })
+})
+
+test("a cancelled form is settled when the plugin reloads", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    await first.teardown()
+
+    fake.state.formState = { status: "cancelled" }
+    const second = await start()
+    await until(() => fake.state.inboxCancels.length === 1, "the restored inbox cancel")
+    await until(() => storage.value.forms.length === 0, "the cancelled form removal")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(second.state.prompts.length, 0)
+  })
+})
+
+test("a restored form whose inbox item is gone is cancelled", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    await first.state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the first mobile form")
+    const formID = fake.state.forms[0].response.id
+    await first.teardown()
+
+    fake.state.inbox = []
+    const second = await start()
+    await until(() => fake.state.formCancels.length === 1, "the restored form cancel")
+    await until(() => storage.value.forms.length === 0, "the restored form removal")
+    assert.equal(fake.state.formCancels[0].formID, formID)
+    assert.equal(second.state.prompts.length, 0)
+  })
+})
+
+test("no form is created when no push device is registered", async () => {
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(
+        async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+        "the check to finish",
+      )
+      assert.equal(fake.state.forms.length, 0)
+      assert.equal(state.saved?.seen?.length, 1)
+    },
+    { devices: [] },
+  )
+})
+
+test("an older form cancels its own inbox item, not the newest pending note", async () => {
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      const firstFormID = fake.state.forms[0].response.id
+
+      // A forced check can create a second note/form while the first awaits an
+      // answer. waiting now points at item_2, but form_1 still belongs to item_1.
+      await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+      await until(() => fake.state.forms.length === 2, "the second mobile form")
+
+      state.events.push({
+        type: "form.replied",
+        data: { id: firstFormID, sessionID: SESSION, answer: { action: "dismiss" } },
+      })
+
+      await until(() => fake.state.inboxCancels.length === 1, "the first inbox cancel")
+      assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+      assert.equal(fake.state.inboxCancels.some((entry) => entry.inboxID === "item_2"), false)
+    },
+    { notes: [NOTE_RAW, NOTE_RAW_2] },
+  )
+})
+
+test("reconciling a missing inbox note cancels only its paired form", async () => {
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      const firstFormID = fake.state.forms[0].response.id
+
+      await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+      await until(() => fake.state.forms.length === 2, "the second mobile form")
+      const secondFormID = fake.state.forms[1].response.id
+
+      // The fake inbox still has item_1, so item_2 is the missing tracked item.
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.formCancels.length === 1, "the paired form cancel")
+      assert.equal(fake.state.formCancels[0].formID, secondFormID)
+      assert.equal(
+        fake.state.formCancels.some((entry) => entry.formID === firstFormID),
+        false,
+      )
+    },
+    { notes: [NOTE_RAW, NOTE_RAW_2] },
+  )
+})
+
+test("a stale waiting note is reconciled against the real inbox", async () => {
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      const firstFormID = fake.state.forms[0].response.id
+
+      // A delivery event was missed: the inbox is empty but `waiting` still
+      // holds the old item. The next idle must reconcile and continue.
+      fake.state.inbox = []
+      state.messages.push(...assistantMessages(2))
+
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 2, "the check after reconciliation")
+      assert.equal(fake.state.forms[1].body.fields[0].description, NOTE_2.line)
+      assert.equal(
+        fake.state.formCancels.some((entry) => entry.formID === firstFormID),
+        true,
+      )
+      assert.equal(fake.state.inboxCancels.length, 0)
+    },
+    {
+      messages: 20,
+      options: { every: 2, minMessages: 2 },
+      notes: [NOTE_RAW, NOTE_RAW_2],
+    },
+  )
+})

@@ -5,9 +5,11 @@
 | Part | File | Job |
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
+| Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
 | RPC | `rpc.ts` | `markKnown` bridge for the GUI card |
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
+| Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -18,9 +20,11 @@ single GUI file. Rebuild it with `npm run build:gui`.
 1. A session finishes a turn and OpenCode fires `experimental.idle`. The hook
    schedules the check and returns, so the session goes idle and accepts
    steers.
-2. The background check skips the session if it is disabled, already has a
-   waiting note, is a subagent, is outside the project allowlist, is under the
-   cadence, has hit `maxChecks`, or is in ignored-note backoff.
+2. The background check skips the session if it is disabled, is a subagent, is
+   outside the project allowlist, is under the cadence, has hit `maxChecks`, or
+   is in ignored-note backoff. A waiting note is reconciled against the real
+   inbox first: if the tracked item is gone, the stale marker is cleared and
+   the check continues.
 3. It reads the session context and flattens it into a transcript, keeping the
    opening task and the most recent work up to `maxTranscriptChars`.
 4. It calls `experimental.generate.text` with the observer prompt, the
@@ -33,6 +37,20 @@ single GUI file. Rebuild it with `npm run build:gui`.
    punctuation are ignored).
 7. It posts the note as a synthetic message with `resume: false` and stores its
    structured metadata on the item.
+8. If `mobileForms` is on, it discovers the local service, checks for a
+   registered push device (cached for about 60 seconds), and creates one
+   `question` form in the same session. No device means no form.
+9. A form reply is mapped without trusting the text: `ask` cancels the inbox
+   note and prompts the agent, `know` records the line in `known`, and every
+   other answer is a dismiss. `form.cancelled` and inbox delivery/cancellation
+   cancel the counterpart, so the desktop card and the phone card cannot drift.
+
+Context compaction can make the stored transcript shorter than the persisted
+`lastAssistant` mark. When that happens the observer resets the mark to `0`
+before applying the cadence, so a shrunk context does not leave a negative
+difference that blocks every later check. Form answers and cancellations clear
+the local waiting marker before any HTTP cancel, so an unavailable form API
+cannot reintroduce the stall.
 
 ## Why `resume: false`
 
@@ -99,9 +117,20 @@ check.
 ## Desktop and mobile
 
 - **Desktop:** the GUI part renders the native pill and card.
+- **Native mobile with a push device:** `mobile.js` discovers the local service
+  from its registration file and creates a server form. The phone shows the
+  field title (the note tag), the field description (the note line) and the
+  three choices, with a close button for dismiss.
+- **Native mobile without a push device:** no form is created; the host renders
+  the synthetic message as a session update card. The plugin cannot restyle
+  that view.
 - **Other clients:** they do not load the GUI part; the host renders the
-  synthetic message as a session update card. The plugin cannot restyle that
-  view.
+  synthetic message. Server forms may appear where the client supports them.
+
+The mobile bridge never uses the plugin RPC; the native app cannot call it. It
+reads `service-<channel>.json` and then `service.json` from the OpenCode state
+directory, calls the local HTTP API with Basic auth as `opencode`, and drops the
+password from every log and error.
 
 ## Limits
 
