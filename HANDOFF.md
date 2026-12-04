@@ -15,8 +15,8 @@
   live under their own storage keys, so a stale instance cannot overwrite
   another instance's progress. `known`/`seen` stay in the global key and are
   merged on every write. No version bump; `0.1.3` remains live.
-- Issue #9, "Add a per-session check lease across plugin instances", is branch
-  `fix/9-check-lease`. A non-forced check takes an atomic filesystem lease in
+- Issue #9, "Add a per-session check lease across plugin instances", is PR #11
+  on `fix/9-check-lease`. A non-forced check takes an atomic filesystem lease in
   the OS temp directory (hashed session id, owner, 120-second expiry) before it
   reads the session record, so only one plugin copy can spend a side call or
   post a note and form. A live lease skips, an expired one is reclaimed once,
@@ -66,8 +66,8 @@
 
 ## Next step
 
-1. Review and merge the issue #9 fix on `fix/9-check-lease`; the two-instance
-   lease regression and the expired/release tests are the proof.
+1. Review and merge the issue #9 fix in PR #11 (`fix/9-check-lease`); the
+   two-instance lease regression and the expired/release tests are the proof.
 2. Then 1.0.0: set the release criteria, flip the docs-check requirement from
    the early-access marker to stable wording, and decide what to do with the
    old npm versions.
