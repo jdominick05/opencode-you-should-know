@@ -220,6 +220,11 @@ export function createMobileClient(options = {}) {
       if (!detail || typeof detail !== "object") return undefined
       return detail.state ?? detail
     },
+    async listInbox(sessionID) {
+      const payload = await request("GET", `/api/session/${encodeURIComponent(String(sessionID))}/inbox`)
+      const data = payload?.data ?? payload
+      return Array.isArray(data) ? data : []
+    },
     async cancelForm(sessionID, formID) {
       await request(
         "DELETE",
@@ -250,6 +255,20 @@ export async function discoverService(options = {}) {
     url: registration.url,
     password: registration.password,
   })
+}
+
+/**
+ * Read the session inbox through an existing client. Kept as a named helper
+ * so the observer's stale-waiting reconciliation has one call site.
+ *
+ * @param {{ listInbox: (sessionID: string) => Promise<any[]> }} endpoint
+ * @param {string} sessionID
+ */
+export async function listInbox(endpoint, sessionID) {
+  if (!endpoint || typeof endpoint.listInbox !== "function") {
+    throw new MobileBridgeError("mobile bridge has no inbox reader")
+  }
+  return endpoint.listInbox(sessionID)
 }
 
 /**

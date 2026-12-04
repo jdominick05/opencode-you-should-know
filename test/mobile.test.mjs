@@ -38,6 +38,18 @@ const NOTE_RAW = [
   "**Release order**",
   "- The artifact is written before the test gate.",
 ].join("\n")
+const NOTE_2 = {
+  line: "The mobile bridge reads the inbox before it blocks a check.",
+  tag: "You should know",
+  explanation: "**Inbox before blocking**\n- The check reconciles the pending note.",
+}
+const NOTE_RAW_2 = [
+  `learn: ${NOTE_2.line}`,
+  "tag: You should know",
+  "explain:",
+  "**Inbox before blocking**",
+  "- The check reconciles the pending note.",
+].join("\n")
 
 const CLOSED = Symbol("closed")
 
@@ -101,7 +113,10 @@ function sendEmpty(response) {
 async function startFakeApi(options = {}) {
   const state = {
     devices: options.devices ?? [{ id: "device-1" }],
+    inbox: options.inbox ?? [{ id: "item_1" }],
     formState: { status: "answered", answer: { action: "know" } },
+    formGate: null,
+    formRequests: [],
     forms: [],
     formCancels: [],
     inboxCancels: [],
@@ -129,6 +144,8 @@ async function startFakeApi(options = {}) {
     const create = pathname.match(/^\/api\/session\/([^/]+)\/form$/)
     if (request.method === "POST" && create) {
       const body = JSON.parse(await readBody(request))
+      state.formRequests.push(body)
+      if (state.formGate) await state.formGate
       const id = `form_${state.forms.length + 1}`
       const record = { sessionID: decodeURIComponent(create[1]), body, response: { id, ...body } }
       state.forms.push(record)
@@ -154,6 +171,12 @@ async function startFakeApi(options = {}) {
     if (request.method === "DELETE" && form) {
       state.formCancels.push({ sessionID: decodeURIComponent(form[1]), formID: decodeURIComponent(form[2]) })
       sendEmpty(response)
+      return
+    }
+
+    const inboxList = pathname.match(/^\/api\/session\/([^/]+)\/inbox$/)
+    if (request.method === "GET" && inboxList) {
+      sendJSON(response, 200, { data: state.inbox })
       return
     }
 
@@ -188,27 +211,35 @@ async function writeServiceRegistration(root, channelName, url) {
   return file
 }
 
+function assistantMessages(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    type: "assistant",
+    content: [{ type: "text", text: `finished step ${index + 1}` }],
+  }))
+}
+
 function makePluginState() {
   return {
     hook: undefined,
     rpc: undefined,
     events: undefined,
     eventChannels: [],
-    inboxID: "item_1",
+    messages: [],
+    notes: [NOTE_RAW],
+    generateCount: 0,
+    inboxSeq: 1,
     prompts: [],
     saved: undefined,
   }
 }
 
-function makePluginContext(state, channelName) {
-  const messages = Array.from({ length: 8 }, (_, index) => ({
-    type: "assistant",
-    content: [{ type: "text", text: `finished step ${index + 1}` }],
-  }))
+function makePluginContext(state, channelName, options = {}) {
+  state.messages = assistantMessages(options.messages ?? 8)
+  state.notes = options.notes ?? [NOTE_RAW]
 
   return {
     app: { name: "OpenCode", version: "test", channel: channelName },
-    options: { mobileForms: true },
+    options: { mobileForms: true, ...(options.options ?? {}) },
     location: { directory: "/work/app" },
     storage: {
       async get() {
@@ -227,10 +258,10 @@ function makePluginContext(state, channelName) {
         return { data: { id: sessionID, location: { directory: "/work/app" } } }
       },
       async context() {
-        return { data: messages }
+        return { data: state.messages }
       },
       async synthetic() {
-        return { id: state.inboxID }
+        return { id: `item_${state.inboxSeq++}` }
       },
       async prompt(input) {
         state.prompts.push(input)
@@ -244,7 +275,11 @@ function makePluginContext(state, channelName) {
     },
     experimental: {
       generate: {
-        text: async () => NOTE_RAW,
+        text: async () => {
+          const note = state.notes[Math.min(state.generateCount, state.notes.length - 1)]
+          state.generateCount += 1
+          return note
+        },
       },
     },
     event: {
@@ -275,14 +310,14 @@ function makePluginContext(state, channelName) {
 }
 
 async function withMobilePlugin(run, options = {}) {
-  const fake = await startFakeApi(options)
+  const fake = await startFakeApi({ devices: options.devices, inbox: options.inbox })
   const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ysk-mobile-"))
   const channelName = "testch"
   await writeServiceRegistration(root, channelName, fake.url)
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = root
   const pluginState = makePluginState()
-  const context = makePluginContext(pluginState, channelName)
+  const context = makePluginContext(pluginState, channelName, options)
   const teardown = await plugin.setup(context)
   try {
     await run({ fake, state: pluginState })
@@ -413,6 +448,9 @@ test("HTTP calls create, read, cancel and check push devices", async () => {
     const formState = await client.getForm(SESSION, created.id)
     assert.equal(formState.status, "answered")
     assert.deepEqual(formState.answer, { action: "know" })
+
+    const inbox = await client.listInbox(SESSION)
+    assert.deepEqual(inbox, [{ id: "item_1" }])
 
     await client.cancelForm(SESSION, created.id)
     assert.deepEqual(fake.state.formCancels, [{ sessionID: SESSION, formID: created.id }])
@@ -564,6 +602,30 @@ test("delivering the inbox note cancels the mobile form", async () => {
   })
 })
 
+test("a form that arrives after the inbox note settled is cancelled", async () => {
+  let releaseForm
+  const gate = new Promise((resolve) => {
+    releaseForm = resolve
+  })
+
+  await withMobilePlugin(async ({ fake, state }) => {
+    fake.state.formGate = gate
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.formRequests.length === 1, "the in-flight form request")
+
+    state.events.push({
+      type: "session.inbox.delivered",
+      data: { sessionID: SESSION, inboxID: "item_1" },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    releaseForm()
+    await until(() => fake.state.formCancels.length === 1, "the late form cancel")
+    assert.equal(fake.state.formCancels[0].formID, "form_1")
+    assert.equal(state.prompts.length, 0)
+  })
+})
+
 test("no form is created when no push device is registered", async () => {
   await withMobilePlugin(
     async ({ fake, state }) => {
@@ -576,5 +638,34 @@ test("no form is created when no push device is registered", async () => {
       assert.equal(state.saved?.seen?.length, 1)
     },
     { devices: [] },
+  )
+})
+
+test("a stale waiting note is reconciled against the real inbox", async () => {
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      const firstFormID = fake.state.forms[0].response.id
+
+      // A delivery event was missed: the inbox is empty but `waiting` still
+      // holds the old item. The next idle must reconcile and continue.
+      fake.state.inbox = []
+      state.messages.push(...assistantMessages(2))
+
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 2, "the check after reconciliation")
+      assert.equal(fake.state.forms[1].body.fields[0].description, NOTE_2.line)
+      assert.equal(
+        fake.state.formCancels.some((entry) => entry.formID === firstFormID),
+        true,
+      )
+      assert.equal(fake.state.inboxCancels.length, 0)
+    },
+    {
+      messages: 20,
+      options: { every: 2, minMessages: 2 },
+      notes: [NOTE_RAW, NOTE_RAW_2],
+    },
   )
 })

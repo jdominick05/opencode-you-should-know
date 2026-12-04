@@ -20,9 +20,11 @@ single GUI file. Rebuild it with `npm run build:gui`.
 1. A session finishes a turn and OpenCode fires `experimental.idle`. The hook
    schedules the check and returns, so the session goes idle and accepts
    steers.
-2. The background check skips the session if it is disabled, already has a
-   waiting note, is a subagent, is outside the project allowlist, is under the
-   cadence, has hit `maxChecks`, or is in ignored-note backoff.
+2. The background check skips the session if it is disabled, is a subagent, is
+   outside the project allowlist, is under the cadence, has hit `maxChecks`, or
+   is in ignored-note backoff. A waiting note is reconciled against the real
+   inbox first: if the tracked item is gone, the stale marker is cleared and
+   the check continues.
 3. It reads the session context and flattens it into a transcript, keeping the
    opening task and the most recent work up to `maxTranscriptChars`.
 4. It calls `experimental.generate.text` with the observer prompt, the
@@ -42,6 +44,13 @@ single GUI file. Rebuild it with `npm run build:gui`.
    note and prompts the agent, `know` records the line in `known`, and every
    other answer is a dismiss. `form.cancelled` and inbox delivery/cancellation
    cancel the counterpart, so the desktop card and the phone card cannot drift.
+
+Context compaction can make the stored transcript shorter than the persisted
+`lastAssistant` mark. When that happens the observer resets the mark to `0`
+before applying the cadence, so a shrunk context does not leave a negative
+difference that blocks every later check. Form answers and cancellations clear
+the local waiting marker before any HTTP cancel, so an unavailable form API
+cannot reintroduce the stall.
 
 ## Why `resume: false`
 

@@ -23,6 +23,7 @@ import {
   askPrompt,
   discoverService,
   formPayload,
+  listInbox,
   safeError,
 } from "./mobile.js"
 
@@ -246,16 +247,18 @@ export default Plugin.define({
     const mobileBySession = new Map<string, MobilePending>()
     const mobileByForm = new Map<string, { sessionID: string; note: Note }>()
     let mobileClient: any | null | undefined
+    let mobileFailedAt = 0
     let mobileDeviceCheck: { at: number; available: boolean } | undefined
 
     async function mobile(): Promise<any | null> {
-      if (!options.mobileForms) return null
-      if (mobileClient !== undefined) return mobileClient
+      if (mobileClient) return mobileClient
+      if (mobileClient === null && Date.now() - mobileFailedAt < 60_000) return null
       try {
         mobileClient = await discoverService({ channel: ctx.app?.channel })
         return mobileClient
       } catch (error) {
         mobileClient = null
+        mobileFailedAt = Date.now()
         log(`mobile bridge unavailable: ${safeError(error)}`)
         return null
       }
@@ -278,7 +281,8 @@ export default Plugin.define({
       }
     }
 
-    async function attachMobileForm(sessionID: string, note: Note): Promise<void> {
+    async function attachMobileForm(sessionID: string, note: Note, inboxID: string): Promise<void> {
+      if (!options.mobileForms || !inboxID) return
       const client = await mobile()
       if (!client || !(await hasPushDevice(client))) return
       try {
@@ -288,6 +292,20 @@ export default Plugin.define({
           log(`mobile form failed in ${sessionID}: no id returned`)
           return
         }
+
+        // The inbox note can be delivered or dismissed while the create
+        // request is in flight. Register only if it is still the same pending
+        // item; otherwise cancel the form that just arrived late.
+        if (waiting.get(sessionID) !== inboxID) {
+          try {
+            await client.cancelForm(sessionID, formID)
+          } catch (error) {
+            log(`late mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+          }
+          log(`mobile form discarded in ${sessionID}: inbox already settled`)
+          return
+        }
+
         mobileBySession.set(sessionID, { formID, note })
         mobileByForm.set(formID, { sessionID, note })
         log(`mobile form ready in ${sessionID}`)
@@ -313,13 +331,35 @@ export default Plugin.define({
     async function cancelInboxNote(sessionID: string): Promise<void> {
       const inboxID = waiting.get(sessionID)
       if (!inboxID) return
+      // Clear the local block first. A form answer must never leave `waiting`
+      // stuck when the HTTP cancel fails or the service is restarting.
+      waiting.delete(sessionID)
       const client = await mobile()
       if (!client) return
       try {
         await client.cancelInbox(sessionID, inboxID)
-        waiting.delete(sessionID)
       } catch (error) {
         log(`inbox cancel failed in ${sessionID}: ${safeError(error)}`)
+      }
+    }
+
+    async function inboxHasNote(sessionID: string): Promise<boolean | undefined> {
+      const inboxID = waiting.get(sessionID)
+      if (!inboxID) return false
+      const client = await mobile()
+      if (!client) return undefined
+      try {
+        const items = await listInbox(client, sessionID)
+        if (items.some((item: any) => item?.id === inboxID)) return true
+        // A delivery or cancellation event was missed. Clear the block and the
+        // paired form so the next cadence can run.
+        waiting.delete(sessionID)
+        await cancelMobileForm(sessionID)
+        log(`inbox note missing in ${sessionID}; clearing waiting`)
+        return false
+      } catch (error) {
+        log(`inbox reconcile failed in ${sessionID}: ${safeError(error)}`)
+        return undefined
       }
     }
 
@@ -344,8 +384,14 @@ export default Plugin.define({
         }
         return
       }
-      if (action === "know") await markKnownLine(pending.note.line)
       await cancelInboxNote(sessionID)
+      if (action === "know") {
+        try {
+          await markKnownLine(pending.note.line)
+        } catch (error) {
+          log(`mobile known save failed in ${sessionID}: ${safeError(error)}`)
+        }
+      }
     }
 
     async function handleFormCancelled(formID: string, sessionID: string): Promise<void> {
@@ -412,8 +458,20 @@ export default Plugin.define({
           state.sessions[sessionID] ?? { lastAssistant: 0, checks: 0, ignored: 0, skip: 0 }
         state.sessions[sessionID] = record
 
+        if (assistantCount < record.lastAssistant) {
+          // Context compaction can shrink the stored transcript below the
+          // persisted high-water mark. Reset it or the difference stays
+          // negative and every later `every` check returns early.
+          record.lastAssistant = 0
+          await persist()
+          log(`context compacted in ${sessionID}; resetting cadence`)
+        }
+
         if (!force) {
-          if (waiting.has(sessionID)) return null
+          if (waiting.has(sessionID)) {
+            const present = await inboxHasNote(sessionID)
+            if (present !== false) return null
+          }
           if (assistantCount < options.minMessages) return null
           if (assistantCount - record.lastAssistant < options.every) return null
           if (record.checks >= options.maxChecks) return null
@@ -463,12 +521,13 @@ export default Plugin.define({
           resume: false,
           delivery: "queue",
         })
-        if (item?.id) waiting.set(sessionID, item.id)
+        const inboxID = typeof item?.id === "string" ? item.id : ""
+        if (inboxID) waiting.set(sessionID, inboxID)
 
         state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
         await persist()
         log(`check ${record.checks} in ${sessionID}: note (${note.tag})`)
-        await attachMobileForm(sessionID, note)
+        await attachMobileForm(sessionID, note, inboxID)
         return note
       } catch (error) {
         log(`check failed in ${sessionID}: ${String(error)}`)

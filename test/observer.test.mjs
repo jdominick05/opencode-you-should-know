@@ -57,16 +57,19 @@ function channel() {
   }
 }
 
-function makeContext({ hookThrows = false, generate }) {
-  const state = { hook: undefined, rpc: undefined, idle: undefined }
+function makeContext({ hookThrows = false, generate, options = {}, initialMessages = messages }) {
+  const state = { hook: undefined, rpc: undefined, idle: undefined, saved: undefined }
+  let currentMessages = initialMessages
   const ctx = {
-    options: { mobileForms: false },
+    options: { mobileForms: false, ...options },
     location: { directory: "/work/app" },
     storage: {
       async get() {
         return undefined
       },
-      async set() {},
+      async set(_key, value) {
+        state.saved = JSON.parse(JSON.stringify(value))
+      },
     },
     session: {
       async hook(_name, handler) {
@@ -78,7 +81,7 @@ function makeContext({ hookThrows = false, generate }) {
         return { data: { id: sessionID, location: { directory: "/work/app" } } }
       },
       async context() {
-        return { data: messages }
+        return { data: currentMessages }
       },
       async synthetic() {
         return { id: "item-1" }
@@ -120,7 +123,13 @@ function makeContext({ hookThrows = false, generate }) {
       },
     },
   }
-  return { ctx, state }
+  return {
+    ctx,
+    state,
+    setMessages(next) {
+      currentMessages = next
+    },
+  }
 }
 
 async function until(predicate, label, attempts = 200) {
@@ -178,6 +187,37 @@ test("a failed check still clears checking", async () => {
     await until(
       async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
       "the failed check to clear",
+    )
+  } finally {
+    await teardown()
+  }
+})
+
+test("a compacted context resets the cadence instead of blocking it", async () => {
+  let calls = 0
+  const { ctx, state, setMessages } = makeContext({
+    options: { every: 3, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID: SESSION })
+    await until(
+      () => calls === 1 && state.saved?.sessions?.[SESSION]?.lastAssistant === 8,
+      "the first check and its high-water mark",
+    )
+
+    // Compaction shrank the transcript from 8 assistant messages to 4. The
+    // persisted mark is still 8, so the raw difference is negative.
+    setMessages(messages.slice(0, 4))
+    await state.hook({ sessionID: SESSION })
+    await until(() => calls === 2, "the check after compaction")
+    await until(
+      () => state.saved?.sessions?.[SESSION]?.lastAssistant === 4,
+      "the reset high-water mark",
     )
   } finally {
     await teardown()

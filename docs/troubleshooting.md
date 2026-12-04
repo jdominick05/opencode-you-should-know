@@ -18,6 +18,8 @@ In order:
 
 1. The session has fewer than `minMessages` assistant messages (8 by default).
 2. A note is already waiting in that session; dismiss or deliver it first.
+   The plugin reconciles that marker against the real inbox on the next idle,
+   so a missed delivery event does not block checks forever.
 3. The session is outside `projects`, or inside `exclude`.
 4. The plugin is disabled.
 5. The session hit `maxChecks` (20 by default).
@@ -26,6 +28,19 @@ In order:
 
 The `you_should_know_check` tool can force a check in an in-scope session; it
 returns the note or says nothing cleared the bar.
+
+## Checks stop after a long session or a compaction
+
+The observer stores the assistant-message count at its last check. Compaction
+can shrink the transcript, which would otherwise make the difference negative
+and skip every later cadence check. On a shrink the plugin resets the mark to
+`0` and runs the next eligible check. The reset only affects this cadence
+counter; `seen`, `known` and the session counters are unchanged.
+
+If checks still stop, check whether the session has an inbox item the plugin
+believes is waiting. The next idle reads
+`GET /api/session/:id/inbox`; if the tracked item is absent, the plugin clears
+the waiting marker and continues.
 
 ## The session stays on “Working” and my steer waits
 
