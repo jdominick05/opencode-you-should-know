@@ -45,8 +45,10 @@
   heartbeat for the mounted session; the server stores the last desktop
   activity in shared plugin storage, skips or cancels the duplicate mobile form
   from any instance, and marks a desktop cancellation in shared storage so the
-  creating instance keeps the inbox note. A custom form answer is forwarded
-  to the agent with the note instead of being dismissed. Tests: 114.
+  creating instance keeps the inbox note. A failed or unavailable host DELETE
+  keeps the form record for the next heartbeat and treats 404/410 as already
+  gone. A custom form answer is forwarded to the agent with the note instead of
+  being dismissed. Tests: 117.
 - PR: [#24](https://github.com/jdominick05/opencode-you-should-know/pull/24),
   awaiting review.
 
@@ -75,7 +77,9 @@
   keeps the inbox note. Presence is per session, held in shared plugin storage
   so every loaded instance sees it, and lasts about 90 seconds. A desktop
   cancellation also writes a short-lived form marker, so the instance that
-  receives `form.cancelled` does not mistake it for a phone-side dismiss.
+  receives `form.cancelled` does not mistake it for a phone-side dismiss. A
+  failed desktop DELETE keeps the form record for the next heartbeat; 404/410
+  means the host form is already gone and the record is removed.
 - Exact form answers `ask`, `know` and `dismiss` keep their meaning. Any other
   non-empty string is the person's custom answer and goes to the agent as an
   `ask` instruction; an empty answer dismisses.

@@ -19,9 +19,10 @@ export const ACTION_OPTIONS = Object.freeze([
 ])
 
 export class MobileBridgeError extends Error {
-  constructor(message) {
+  constructor(message, status) {
     super(message)
     this.name = "MobileBridgeError"
+    if (typeof status === "number") this.status = status
   }
 }
 
@@ -179,7 +180,7 @@ export function createMobileClient(options = {}) {
       throw new MobileBridgeError(`mobile bridge ${method} ${route} returned no response`)
     }
     if (!response.ok) {
-      throw new MobileBridgeError(`mobile bridge ${method} ${route} returned ${response.status}`)
+      throw new MobileBridgeError(`mobile bridge ${method} ${route} returned ${response.status}`, response.status)
     }
     if (response.status === 204) return undefined
 
@@ -226,10 +227,16 @@ export function createMobileClient(options = {}) {
       return Array.isArray(data) ? data : []
     },
     async cancelForm(sessionID, formID) {
-      await request(
-        "DELETE",
-        `/api/session/${encodeURIComponent(String(sessionID))}/form/${encodeURIComponent(String(formID))}`,
-      )
+      try {
+        await request(
+          "DELETE",
+          `/api/session/${encodeURIComponent(String(sessionID))}/form/${encodeURIComponent(String(formID))}`,
+        )
+      } catch (error) {
+        // Already gone is the outcome this call wants.
+        if (error?.status === 404 || error?.status === 410) return
+        throw error
+      }
     },
     async cancelInbox(sessionID, inboxID) {
       await request(

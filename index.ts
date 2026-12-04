@@ -921,7 +921,7 @@ export default Plugin.define({
       }
     }
 
-    async function rememberPresenceCancel(formID: string): Promise<void> {
+    async function rememberPresenceCancel(formID: string): Promise<boolean> {
       const key = presenceCancelStorageKey(formID)
       let previous: number | null = null
       try {
@@ -935,9 +935,10 @@ export default Plugin.define({
         await ctx.storage.set(key, { at })
       } catch (error) {
         log(`presence cancel write failed: ${safeError(error)}`)
-        return
+        return false
       }
       await prunePresenceCancels(now)
+      return true
     }
 
     async function presenceCancelled(formID: string): Promise<boolean> {
@@ -1122,7 +1123,7 @@ export default Plugin.define({
       }
     }
 
-    async function cancelMobileForms(sessionID: string, inboxID?: string, desktop = false): Promise<void> {
+    async function cancelMobileForms(sessionID: string, inboxID?: string): Promise<void> {
       const entries: Array<[string, MobileForm]> = []
       if (inboxID) {
         const formID = mobileByInbox.get(inboxKey(sessionID, inboxID))
@@ -1134,16 +1135,6 @@ export default Plugin.define({
         }
       }
       if (entries.length === 0) return
-      let client: any | null | undefined
-      if (desktop) {
-        client = await mobile()
-        if (client) {
-          // The creating instance may receive the host's form.cancelled event.
-          // Mark the desktop cancellation before the DELETE so it keeps the
-          // inbox note instead of treating the event as a phone-side dismiss.
-          for (const [formID] of entries) await rememberPresenceCancel(formID)
-        }
-      }
       for (const [formID, pending] of entries) {
         mobileByForm.delete(formID)
         mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
@@ -1151,7 +1142,7 @@ export default Plugin.define({
       const removed = new Set(entries.map(([formID]) => formID))
       state.forms = state.forms.filter((form) => !removed.has(form.formID))
       for (const formID of removed) await removeStoredForm(formID)
-      if (!desktop) client = await mobile()
+      const client = await mobile()
       if (!client) return
       for (const [formID] of entries) {
         try {
@@ -1162,41 +1153,51 @@ export default Plugin.define({
       }
     }
 
-    async function cancelStoredFormsForSession(sessionID: string): Promise<void> {
-      let entries: Array<{ key: string; value: any }>
+    async function cancelDesktopFormsForSession(sessionID: string): Promise<void> {
+      // Include local tracking and the shared records so a retry after a reload
+      // can still find a form this instance did not create.
+      const forms = new Map<string, MobileForm>()
+      for (const [formID, pending] of mobileByForm) {
+        if (pending.sessionID === sessionID) forms.set(formID, pending)
+      }
       try {
-        entries = await scanStorage(ctx, FORM_PREFIX)
+        const entries = await scanStorage(ctx, FORM_PREFIX)
+        for (const entry of entries) {
+          const stored = readStoredForm(entry.value)
+          if (!stored || stored.sessionID !== sessionID || forms.has(stored.formID)) continue
+          forms.set(stored.formID, { sessionID, note: stored.note, inboxID: stored.inboxID })
+        }
       } catch (error) {
         log(`stored form scan failed in ${sessionID}: ${safeError(error)}`)
+      }
+      if (forms.size === 0) return
+
+      const client = await mobile()
+      if (!client) {
+        log(`desktop form cancel deferred in ${sessionID}: service unavailable`)
         return
       }
-      const matches: StoredForm[] = []
-      for (const entry of entries) {
-        const form = readStoredForm(entry.value)
-        if (form && form.sessionID === sessionID) matches.push(form)
-      }
-      if (matches.length === 0) return
 
-      // Forms are shared through plugin storage, so this instance may not have
-      // them in `mobileByForm`. Remove the stored record and cancel the host
-      // form for each; never touch the paired inbox note.
-      const client = await mobile()
-      for (const form of matches) {
-        mobileByForm.delete(form.formID)
-        mobileByInbox.delete(inboxKey(form.sessionID, form.inboxID))
-        await forgetStoredForm(form.formID)
-        if (!client) continue
-        // Mark this as a desktop cancellation before the DELETE. The instance
-        // that created the form may receive form.cancelled and must keep the
-        // inbox note the desktop card still uses.
-        await rememberPresenceCancel(form.formID)
-        try {
-          await client.cancelForm(sessionID, form.formID)
-        } catch (error) {
-          log(`stored mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+      for (const [formID, pending] of forms) {
+        // Refresh the marker on every retry. It must exist before the DELETE
+        // so any instance receiving form.cancelled keeps the inbox note.
+        if (!(await rememberPresenceCancel(formID))) {
+          log(`desktop form cancel deferred in ${sessionID}: marker unavailable`)
+          continue
         }
+        try {
+          await client.cancelForm(sessionID, formID)
+        } catch (error) {
+          // Keep both the shared record and local tracking so a later heartbeat
+          // can retry after a transient service failure.
+          log(`desktop form cancel failed in ${sessionID}: ${safeError(error)}`)
+          continue
+        }
+        mobileByForm.delete(formID)
+        mobileByInbox.delete(inboxKey(pending.sessionID, pending.inboxID))
+        await forgetStoredForm(formID)
+        log(`mobile form discarded in ${sessionID}: desktop present`)
       }
-      log(`mobile forms discarded in ${sessionID}: desktop present`)
     }
 
     async function cancelInboxNote(sessionID: string, inboxID: string): Promise<void> {
@@ -1740,8 +1741,7 @@ export default Plugin.define({
               // Cancel the duplicate mobile forms this session owns, including
               // ones created by another plugin instance. The inbox note stays,
               // so the desktop pill/card remains the surface for it.
-              await cancelMobileForms(sessionID, undefined, true)
-              await cancelStoredFormsForSession(sessionID)
+              await cancelDesktopFormsForSession(sessionID)
             }
             return { ok: true }
           },
