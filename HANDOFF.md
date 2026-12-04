@@ -42,10 +42,10 @@
 ## In flight (issue #21)
 
 - Branch `fix/21-form-ux` from `74b7dd9`. The desktop GUI sends a `presence`
-  heartbeat for the mounted session; the server remembers the last desktop
-  activity and skips or cancels the duplicate mobile form, keeping the inbox
-  note. A custom form answer is forwarded to the agent with the note instead of
-  being dismissed. Tests: 112.
+  heartbeat for the mounted session; the server stores the last desktop
+  activity in shared plugin storage, skips or cancels the duplicate mobile form
+  from any instance, and keeps the inbox note. A custom form answer is forwarded
+  to the agent with the note instead of being dismissed. Tests: 114.
 - PR: [#24](https://github.com/jdominick05/opencode-you-should-know/pull/24),
   awaiting review.
 
@@ -71,7 +71,8 @@
   device.
 - The desktop GUI is the preferred surface: its presence heartbeat suppresses
   the duplicate mobile form, and a desktop mount cancels an existing form but
-  keeps the inbox note. Presence is per session and lasts about 90 seconds.
+  keeps the inbox note. Presence is per session, held in shared plugin storage
+  so every loaded instance sees it, and lasts about 90 seconds.
 - Exact form answers `ask`, `know` and `dismiss` keep their meaning. Any other
   non-empty string is the person's custom answer and goes to the agent as an
   `ask` instruction; an empty answer dismisses.

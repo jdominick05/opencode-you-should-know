@@ -99,10 +99,12 @@ type Settings = ReturnType<typeof readSettings>
 
 const FORMS_MAX = 20
 const DESKTOP_PRESENCE_TTL_MS = 90_000
+const DESKTOP_PRESENCE_PRUNE_MS = 60_000
 const STATE_KEY = "state"
 const STATE_VERSION = 2
 const SESSION_PREFIX = "session:"
 const FORM_PREFIX = "form:"
+const PRESENCE_PREFIX = "presence:"
 const SETTINGS_WRITE_TTL_MS = 5_000
 const SETTINGS_WRITE_ATTEMPTS = 8
 const SETTINGS_WRITE_RETRY_MS = 25
@@ -252,6 +254,15 @@ function sessionStorageKey(sessionID: string): string {
 
 function formStorageKey(formID: string): string {
   return `${FORM_PREFIX}${encodeURIComponent(formID)}`
+}
+
+function presenceStorageKey(sessionID: string): string {
+  return `${PRESENCE_PREFIX}${encodeURIComponent(sessionID)}`
+}
+
+function readPresenceAt(value: any): number | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  return typeof value.at === "number" && Number.isFinite(value.at) ? value.at : null
 }
 
 function nonNegativeInt(value: unknown): number {
@@ -805,34 +816,81 @@ export default Plugin.define({
     const mobileByForm = new Map<string, MobileForm>()
     const mobileByInbox = new Map<string, string>()
     const earlyFormEvents = new Map<string, EarlyFormEvent>()
-    const desktopPresence = new Map<string, number>()
     const EARLY_FORM_TTL_MS = 60_000
     const EARLY_FORM_MAX = 20
     let mobileClient: any | null | undefined
     let mobileFailedAt = 0
     let mobileDeviceCheck: { at: number; available: boolean } | undefined
+    let lastPresencePruneAt = 0
 
     function inboxKey(sessionID: string, inboxID: string): string {
       return `${sessionID}\u0000${inboxID}`
     }
 
-    function rememberDesktopPresence(sessionID: string): void {
-      const now = Date.now()
-      desktopPresence.delete(sessionID)
-      desktopPresence.set(sessionID, now)
-      if (desktopPresence.size <= SESSIONS_MAX) return
-      const oldest = desktopPresence.keys().next().value
-      if (typeof oldest === "string") desktopPresence.delete(oldest)
+    async function pruneDesktopPresence(now: number): Promise<void> {
+      if (now - lastPresencePruneAt < DESKTOP_PRESENCE_PRUNE_MS) return
+      lastPresencePruneAt = now
+      let entries: Array<{ key: string; value: any }>
+      try {
+        entries = await scanStorage(ctx, PRESENCE_PREFIX)
+      } catch (error) {
+        log(`presence prune failed: ${safeError(error)}`)
+        return
+      }
+
+      const live: Array<{ key: string; at: number }> = []
+      for (const entry of entries) {
+        const at = readPresenceAt(entry.value)
+        if (at !== null && now - at <= DESKTOP_PRESENCE_TTL_MS) {
+          live.push({ key: entry.key, at })
+          continue
+        }
+        try {
+          await ctx.storage.remove(entry.key)
+        } catch (error) {
+          log(`presence remove failed: ${safeError(error)}`)
+        }
+      }
+      if (live.length <= SESSIONS_MAX) return
+      live.sort((a, b) => a.at - b.at)
+      for (const item of live.slice(0, live.length - SESSIONS_MAX)) {
+        try {
+          await ctx.storage.remove(item.key)
+        } catch (error) {
+          log(`presence remove failed: ${safeError(error)}`)
+        }
+      }
     }
 
-    function desktopPresent(sessionID: string): boolean {
-      const last = desktopPresence.get(sessionID)
-      if (last === undefined) return false
-      if (Date.now() - last > DESKTOP_PRESENCE_TTL_MS) {
-        desktopPresence.delete(sessionID)
+    async function rememberDesktopPresence(sessionID: string): Promise<void> {
+      const key = presenceStorageKey(sessionID)
+      let previous: number | null = null
+      try {
+        previous = readPresenceAt(await ctx.storage.get(key))
+      } catch {
+        // A missing or unreadable key is replaced below.
+      }
+      // Timestamp at the write, and never move the heartbeat backwards when a
+      // slower instance writes last.
+      const now = Date.now()
+      const at = previous !== null && previous > now ? previous : now
+      try {
+        await ctx.storage.set(key, { at })
+      } catch (error) {
+        log(`presence write failed in ${sessionID}: ${safeError(error)}`)
+        return
+      }
+      await pruneDesktopPresence(now)
+    }
+
+    async function desktopPresent(sessionID: string): Promise<boolean> {
+      try {
+        const at = readPresenceAt(await ctx.storage.get(presenceStorageKey(sessionID)))
+        return at !== null && Date.now() - at <= DESKTOP_PRESENCE_TTL_MS
+      } catch (error) {
+        log(`presence read failed in ${sessionID}: ${safeError(error)}`)
         return false
       }
-      return true
     }
 
     function rememberEarlyFormEvent(id: string, sessionID: string, type: string, answer?: unknown): void {
@@ -917,7 +975,7 @@ export default Plugin.define({
 
     async function attachMobileForm(sessionID: string, note: Note, inboxID: string): Promise<void> {
       if (!options.mobileForms || !inboxID) return
-      if (desktopPresent(sessionID)) {
+      if (await desktopPresent(sessionID)) {
         log(`mobile form skipped in ${sessionID}: desktop present`)
         return
       }
@@ -935,7 +993,7 @@ export default Plugin.define({
         // The desktop may have mounted while the create request was in flight.
         // Its presence cancel ran before this form had an id, so drop the form
         // here rather than leaving a duplicate next to the desktop card.
-        if (desktopPresent(sessionID)) {
+        if (await desktopPresent(sessionID)) {
           try {
             await client.cancelForm(sessionID, formID)
           } catch (error) {
@@ -1035,6 +1093,39 @@ export default Plugin.define({
           log(`mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
         }
       }
+    }
+
+    async function cancelStoredFormsForSession(sessionID: string): Promise<void> {
+      let entries: Array<{ key: string; value: any }>
+      try {
+        entries = await scanStorage(ctx, FORM_PREFIX)
+      } catch (error) {
+        log(`stored form scan failed in ${sessionID}: ${safeError(error)}`)
+        return
+      }
+      const matches: StoredForm[] = []
+      for (const entry of entries) {
+        const form = readStoredForm(entry.value)
+        if (form && form.sessionID === sessionID) matches.push(form)
+      }
+      if (matches.length === 0) return
+
+      // Forms are shared through plugin storage, so this instance may not have
+      // them in `mobileByForm`. Remove the stored record and cancel the host
+      // form for each; never touch the paired inbox note.
+      const client = await mobile()
+      for (const form of matches) {
+        mobileByForm.delete(form.formID)
+        mobileByInbox.delete(inboxKey(form.sessionID, form.inboxID))
+        await forgetStoredForm(form.formID)
+        if (!client) continue
+        try {
+          await client.cancelForm(sessionID, form.formID)
+        } catch (error) {
+          log(`stored mobile form cancel failed in ${sessionID}: ${safeError(error)}`)
+        }
+      }
+      log(`mobile forms discarded in ${sessionID}: desktop present`)
     }
 
     async function cancelInboxNote(sessionID: string, inboxID: string): Promise<void> {
@@ -1568,10 +1659,12 @@ export default Plugin.define({
           presence: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
             if (sessionID) {
-              rememberDesktopPresence(sessionID)
-              // The desktop card is the better surface while it is mounted.
-              // Remove a duplicate mobile form, but keep the inbox note.
+              await rememberDesktopPresence(sessionID)
+              // Cancel the duplicate mobile forms this session owns, including
+              // ones created by another plugin instance. The inbox note stays,
+              // so the desktop pill/card remains the surface for it.
               await cancelMobileForms(sessionID)
+              await cancelStoredFormsForSession(sessionID)
             }
             return { ok: true }
           },

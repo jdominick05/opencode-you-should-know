@@ -792,6 +792,39 @@ test("desktop presence cancels an existing form but keeps the inbox note", async
   })
 })
 
+test("desktop presence from one instance suppresses a form created by another", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    const second = await start()
+
+    await first.state.rpc.presence({ sessionID: SESSION })
+    await second.state.hook({ sessionID: SESSION })
+
+    await until(() => storage.values.get("state")?.seen?.length === 1, "the second instance's check")
+    assert.equal(fake.state.forms.length, 0, "the shared presence must suppress the form")
+    assert.equal(storedForms(storage).length, 0)
+  })
+})
+
+test("desktop presence from one instance cancels another instance's form and keeps the inbox note", async () => {
+  await withRestartableMobilePlugin(async ({ fake, start, storage }) => {
+    const first = await start()
+    const second = await start()
+
+    await second.state.hook({ sessionID: SESSION })
+    await until(() => storedForms(storage).length === 1, "the second instance's stored form")
+    const formID = storedForms(storage)[0].formID
+
+    await first.state.rpc.presence({ sessionID: SESSION })
+
+    await until(() => fake.state.formCancels.length === 1, "the cross-instance form cancel")
+    assert.equal(fake.state.formCancels[0].formID, formID)
+    assert.equal(storedForms(storage).length, 0, "the shared form record is removed")
+    assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
+    assert.deepEqual(fake.state.inbox, [{ id: "item_1" }])
+  })
+})
+
 test("form.cancelled cancels the queued inbox note", async () => {
   await withMobilePlugin(async ({ fake, state }) => {
     await state.hook({ sessionID: SESSION })
