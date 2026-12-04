@@ -819,9 +819,24 @@ test("desktop presence from one instance cancels another instance's form and kee
 
     await until(() => fake.state.formCancels.length === 1, "the cross-instance form cancel")
     assert.equal(fake.state.formCancels[0].formID, formID)
+
+    // The creating instance receives the host's form.cancelled event. The
+    // shared marker tells it this was the desktop, so the inbox note stays and
+    // a late reply to the forgotten form cannot prompt.
+    second.state.events.push({
+      type: "form.cancelled",
+      data: { id: formID, sessionID: SESSION },
+    })
+    second.state.events.push({
+      type: "form.replied",
+      data: { id: formID, sessionID: SESSION, answer: { action: "ask" } },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
     assert.equal(storedForms(storage).length, 0, "the shared form record is removed")
     assert.equal(fake.state.inboxCancels.length, 0, "the inbox note must survive")
     assert.deepEqual(fake.state.inbox, [{ id: "item_1" }])
+    assert.equal(second.state.prompts.length, 0, "the second instance forgot the form")
   })
 })
 
