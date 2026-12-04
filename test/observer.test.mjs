@@ -2,8 +2,23 @@
 // Copyright (C) 2026 jdominick05
 
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { test } from "node:test"
 import plugin from "../index.ts"
+import { acquireCheckLease, leaseDirectory, releaseCheckLease } from "../lease.js"
+
+// Keep the inbox pre-check away from a real local OpenCode service while the
+// suite runs. The plugin still exercises the "service unavailable" path.
+const STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ysk-observer-state-"))
+const previousStateHome = process.env.XDG_STATE_HOME
+process.env.XDG_STATE_HOME = STATE_HOME
+test.after(() => {
+  if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME
+  else process.env.XDG_STATE_HOME = previousStateHome
+  fs.rmSync(STATE_HOME, { recursive: true, force: true })
+})
 
 const SESSION = "ses_test"
 const OTHER = "ses_other"
@@ -210,6 +225,48 @@ async function until(predicate, label, attempts = 200) {
   assert.fail(`timed out waiting for ${label}`)
 }
 
+async function writeLease(sessionID, expiresAt, owner = "stale-owner") {
+  const directory = leaseDirectory(sessionID)
+  await fs.promises.mkdir(directory, { recursive: true })
+  const file = path.join(directory, `${owner}.lease`)
+  await fs.promises.writeFile(
+    file,
+    JSON.stringify({
+      owner,
+      createdAt: process.hrtime.bigint().toString(),
+      expiresAt,
+    }),
+    "utf8",
+  )
+  return file
+}
+
+function leaseFiles(sessionID) {
+  try {
+    return fs
+      .readdirSync(leaseDirectory(sessionID))
+      .filter((name) => name.endsWith(".lease"))
+  } catch {
+    return []
+  }
+}
+
+function hasLiveLease(sessionID) {
+  const directory = leaseDirectory(sessionID)
+  const now = Date.now()
+  for (const name of leaseFiles(sessionID)) {
+    try {
+      const value = JSON.parse(fs.readFileSync(path.join(directory, name), "utf8"))
+      if (value?.expiresAt > now) return true
+    } catch {}
+  }
+  return false
+}
+
+async function removeLease(sessionID) {
+  await fs.promises.rm(leaseDirectory(sessionID), { recursive: true, force: true })
+}
+
 test("an idle check runs in the background and status reports it", async () => {
   const pending = []
   const { ctx, state } = makeContext({
@@ -279,6 +336,11 @@ test("a compacted context resets the cadence instead of blocking it", async () =
       () => calls === 1 && sessionRecord(storage, SESSION)?.lastAssistant === 8,
       "the first check and its high-water mark",
     )
+    // Let the first check release the lease before starting the next one.
+    await until(
+      async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+      "the first check to finish",
+    )
 
     // Compaction shrank the transcript from 8 assistant messages to 4. The
     // persisted mark is still 8, so the raw difference is negative.
@@ -345,6 +407,10 @@ test("a stale instance cannot roll back session progress or reset the budget", a
     await until(
       () => calls === 1 && sessionRecord(storage, SESSION)?.checks === 1,
       "the first session check",
+    )
+    await until(
+      async () => (await first.state.rpc.status({ sessionID: SESSION })).checking === false,
+      "the first session check to finish",
     )
 
     // This instance loaded `checks: 1` and keeps that snapshot in memory.
@@ -445,5 +511,148 @@ test("a stale instance write keeps known and seen entries", async () => {
     }
   } finally {
     await teardownFirst()
+  }
+})
+
+test("a live lease makes a second instance skip the check", async () => {
+  const sessionID = "ses_lease_live"
+  let calls = 0
+  const live = await acquireCheckLease(sessionID)
+  assert.ok(live)
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the skipped check",
+    )
+    assert.equal(calls, 0, "a live lease must stop the side call")
+    assert.equal(hasLiveLease(sessionID), true, "the other lease must survive")
+  } finally {
+    await teardown()
+    await releaseCheckLease(live)
+    await removeLease(sessionID)
+  }
+})
+
+test("an expired lease is reclaimed and released", async () => {
+  const sessionID = "ses_lease_expired"
+  await writeLease(sessionID, Date.now() - 60_000)
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => calls === 1, "the reclaimed check")
+    await until(() => leaseFiles(sessionID).length === 0, "the released reclaimed lease")
+    assert.equal(calls, 1)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the lease is released when the side model fails", async () => {
+  const sessionID = "ses_lease_failure"
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      throw new Error("side model failed")
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the failed check",
+    )
+    assert.equal(calls, 1)
+    assert.equal(hasLiveLease(sessionID), false, "a failure must release the lease")
+    const again = await acquireCheckLease(sessionID)
+    assert.ok(again, "the next check must be able to take the lease")
+    await releaseCheckLease(again)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the lease is released after an early cap return", async () => {
+  const sessionID = "ses_lease_cap"
+  let calls = 0
+  const { ctx, state, storage, setMessages } = makeContext({
+    options: { every: 2, minMessages: 2, maxChecks: 1 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(
+      () => calls === 1 && sessionRecord(storage, sessionID)?.checks === 1,
+      "the first check",
+    )
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the first check to finish",
+    )
+    setMessages([...messages, ...messages.slice(0, 2)])
+    await state.hook({ sessionID })
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the capped check",
+    )
+    assert.equal(calls, 1)
+    assert.equal(hasLiveLease(sessionID), false, "a cap return must release the lease")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the lease is released after an early cadence return", async () => {
+  const sessionID = "ses_lease_cadence"
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 100 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the cadence return",
+    )
+    assert.equal(calls, 0)
+    assert.equal(
+      hasLiveLease(sessionID),
+      false,
+      "a cadence return must release the lease",
+    )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
   }
 })

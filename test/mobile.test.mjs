@@ -94,6 +94,23 @@ async function until(predicate, label, attempts = 300) {
   assert.fail(`timed out waiting for ${label}`)
 }
 
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+async function untilIdle(state, sessionID = SESSION) {
+  await until(
+    async () => (await state.rpc.status({ sessionID })).checking === false,
+    "the check to finish",
+  )
+}
+
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 }
@@ -130,6 +147,10 @@ function storedForms(storage) {
   return [...storage.values.entries()]
     .filter(([key]) => key.startsWith("form:"))
     .map(([, value]) => value)
+}
+
+function sessionRecord(storage, sessionID) {
+  return storage.values.get(`session:${encodeURIComponent(sessionID)}`)
 }
 
 async function readBody(request) {
@@ -308,7 +329,8 @@ function makePluginContext(state, channelName, options = {}) {
       async context() {
         return { data: state.messages }
       },
-      async synthetic() {
+      async synthetic(input) {
+        if (typeof options.synthetic === "function") return options.synthetic(input)
         return { id: `item_${state.inboxSeq++}` }
       },
       async prompt(input) {
@@ -323,7 +345,8 @@ function makePluginContext(state, channelName, options = {}) {
     },
     experimental: {
       generate: {
-        text: async () => {
+        text: async (...args) => {
+          if (typeof options.generate === "function") return options.generate(...args)
           const note = state.notes[Math.min(state.generateCount, state.notes.length - 1)]
           state.generateCount += 1
           return note
@@ -750,6 +773,7 @@ test("a pending form survives a plugin reload and still answers", async () => {
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
     assert.equal(storedForms(storage).length, 1)
+    await untilIdle(first.state)
     await first.teardown()
 
     const second = await start()
@@ -800,6 +824,7 @@ test("an answered form is settled when the plugin reloads", async () => {
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
+    await untilIdle(first.state)
     await first.teardown()
 
     fake.state.formState = { status: "answered", answer: { action: "know" } }
@@ -818,6 +843,7 @@ test("a cancelled form is settled when the plugin reloads", async () => {
     const first = await start()
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
+    await untilIdle(first.state)
     await first.teardown()
 
     fake.state.formState = { status: "cancelled" }
@@ -835,6 +861,7 @@ test("a restored form whose inbox item is gone is cancelled", async () => {
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
+    await untilIdle(first.state)
     await first.teardown()
 
     fake.state.inbox = []
@@ -852,6 +879,7 @@ test("a form removed by one instance is not resurrected by a stale instance", as
     await first.state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the first mobile form")
     const formID = fake.state.forms[0].response.id
+    await untilIdle(first.state)
 
     // Loaded after the form exists, so this instance keeps form 1 in memory.
     const second = await start()
@@ -907,6 +935,7 @@ test("an older form cancels its own inbox item, not the newest pending note", as
       await state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
       const firstFormID = fake.state.forms[0].response.id
+      await untilIdle(state)
 
       // A forced check can create a second note/form while the first awaits an
       // answer. waiting now points at item_2, but form_1 still belongs to item_1.
@@ -932,6 +961,7 @@ test("reconciling a missing inbox note cancels only its paired form", async () =
       await state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
       const firstFormID = fake.state.forms[0].response.id
+      await untilIdle(state)
 
       await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
       await until(() => fake.state.forms.length === 2, "the second mobile form")
@@ -956,6 +986,7 @@ test("a stale waiting note is reconciled against the real inbox", async () => {
       await state.hook({ sessionID: SESSION })
       await until(() => fake.state.forms.length === 1, "the first mobile form")
       const firstFormID = fake.state.forms[0].response.id
+      await untilIdle(state)
 
       // A delivery event was missed: the inbox is empty but `waiting` still
       // holds the old item. The next idle must reconcile and continue.
@@ -975,6 +1006,154 @@ test("a stale waiting note is reconciled against the real inbox", async () => {
       messages: 20,
       options: { every: 2, minMessages: 2 },
       notes: [NOTE_RAW, NOTE_RAW_2],
+    },
+  )
+})
+
+test("two instances starting together run one check, one note and one form", async () => {
+  let generateCalls = 0
+  let syntheticCalls = 0
+  const side = deferred()
+
+  await withRestartableMobilePlugin(
+    async ({ fake, start, storage }) => {
+      const first = await start()
+      const second = await start()
+
+      // Both idle hooks fire before either check can acquire the lease.
+      await Promise.all([
+        first.state.hook({ sessionID: SESSION }),
+        second.state.hook({ sessionID: SESSION }),
+      ])
+
+      await until(() => generateCalls === 1, "the single side call")
+      await until(async () => {
+        const a = await first.state.rpc.status({ sessionID: SESSION })
+        const b = await second.state.rpc.status({ sessionID: SESSION })
+        return !a.checking || !b.checking
+      }, "the losing instance to skip")
+
+      assert.equal(generateCalls, 1, "only one instance may call the side model")
+      assert.equal(syntheticCalls, 0)
+      assert.equal(fake.state.forms.length, 0)
+
+      side.resolve(NOTE_RAW)
+      await until(() => fake.state.forms.length === 1, "the single mobile form")
+      await until(async () => {
+        const a = await first.state.rpc.status({ sessionID: SESSION })
+        const b = await second.state.rpc.status({ sessionID: SESSION })
+        return !a.checking && !b.checking
+      }, "both checks to settle")
+
+      assert.equal(generateCalls, 1)
+      assert.equal(syntheticCalls, 1, "exactly one note may be queued")
+      assert.equal(fake.state.forms.length, 1)
+      assert.equal(storedForms(storage).length, 1)
+      assert.equal(storedForms(storage)[0].inboxID, "item_1")
+      assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
+    },
+    {
+      options: { every: 2, minMessages: 2, maxChecks: 20 },
+      generate: () => {
+        generateCalls += 1
+        return side.promise
+      },
+      synthetic: async () => {
+        syntheticCalls += 1
+        return { id: "item_1" }
+      },
+    },
+  )
+})
+
+test("the inbox pre-check blocks a check when another instance queued the note", async () => {
+  await withRestartableMobilePlugin(
+    async ({ fake, start, storage }) => {
+      // This instance loads before the note exists, so its waiting map is empty.
+      const second = await start()
+      const first = await start()
+
+      await first.state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the first mobile form")
+      assert.equal(first.state.generateCount, 1)
+      assert.equal(storedForms(storage)[0].inboxID, "item_1")
+      await untilIdle(first.state)
+
+      // The host has the synthetic note queued; this instance never saw it.
+      fake.state.inbox = [
+        {
+          id: "item_1",
+          type: "synthetic",
+          payload: { metadata: { source: "you-should-know" } },
+        },
+      ]
+      second.state.messages.push(...assistantMessages(2))
+      await second.state.hook({ sessionID: SESSION })
+      await until(
+        async () => (await second.state.rpc.status({ sessionID: SESSION })).checking === false,
+        "the inbox pre-check skip",
+      )
+
+      assert.equal(second.state.generateCount, 0, "the queued note must stop the side call")
+      assert.equal(fake.state.forms.length, 1)
+
+      // `waiting` now holds the foreign item, so a later idle still skips.
+      second.state.messages.push(...assistantMessages(2))
+      await second.state.hook({ sessionID: SESSION })
+      await until(
+        async () => (await second.state.rpc.status({ sessionID: SESSION })).checking === false,
+        "the waiting skip",
+      )
+      assert.equal(second.state.generateCount, 0)
+      assert.equal(fake.state.forms.length, 1)
+    },
+    {
+      options: { every: 2, minMessages: 2, maxChecks: 20 },
+    },
+  )
+})
+
+test("a side call past the timeout posts nothing and releases the lease", async () => {
+  let calls = 0
+  let notes = 0
+  let releaseFirst
+  const first = new Promise((resolve) => {
+    releaseFirst = resolve
+  })
+
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => calls === 1, "the timed-out side call")
+      await until(
+        async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+        "the side-call timeout",
+      )
+      assert.equal(notes, 0)
+      assert.equal(fake.state.forms.length, 0)
+
+      // Resolve after the timeout. The race has already settled, so this late
+      // result must not queue a note or create a form.
+      releaseFirst(NOTE_RAW)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      assert.equal(notes, 0, "a late side result must not post a note")
+      assert.equal(fake.state.forms.length, 0)
+
+      state.messages.push(...assistantMessages(2))
+      await state.hook({ sessionID: SESSION })
+      await until(() => calls === 2 && fake.state.forms.length === 1, "the later check")
+      assert.equal(notes, 1, "the next check must be able to take the lease")
+    },
+    {
+      options: { every: 2, minMessages: 2, sideCallTimeoutMs: 50 },
+      generate: () => {
+        calls += 1
+        return calls === 1 ? first : NOTE_RAW
+      },
+      synthetic: async () => {
+        notes += 1
+        return { id: "item_1" }
+      },
     },
   )
 })
