@@ -60,8 +60,10 @@
   private OpenCode 2.4.3 server's
   `GET /api/command` listed `ysk` exactly once. Tests:
   `test/settings.test.mjs`, including the three-instance command test.
-- Issue #13, "Add an optional observer model", is on `feat/13-observer-model`
-  (PR pending). `observerModel` accepts `"providerID/modelID"` (first `/`
+- Issue #13, "Add an optional observer model", is PR #14 on
+  `feat/13-observer-model`
+  (https://github.com/jdominick05/opencode-you-should-know/pull/14).
+  `observerModel` accepts `"providerID/modelID"` (first `/`
   splits, optional `#variant`) or `{ providerID, id, variant? }`, normalised by
   one helper in `settings.js` shared with `/ysk`. Set, `callSideModel` passes it
   to `generate.text` and skips the session/default lookup; a configured-model
