@@ -93,7 +93,9 @@ expose up to 12 `useful` and 12 `dismissed` examples. Each example is
 live in plugin storage next to `known` and `seen`, merge across plugin instances
 by key and newest timestamp under a short `memory:write` lease, and do not
 depend on a project. Only pending local mutations are merged, so a stale
-instance cannot restore an evicted or known-removed entry.
+instance cannot restore an evicted or known-removed entry. An explicit verdict
+is acknowledged only after the read-merge-write succeeds; a failed read or write
+keeps the mutation pending for retry and the tool reports failure.
 
 - **Useful** on desktop or mobile records `useful`.
 - **Not useful** on desktop or mobile records `dismissed`.

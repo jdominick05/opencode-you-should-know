@@ -1601,6 +1601,108 @@ test("concurrent feedback writes from two instances both survive", async () => {
   }
 })
 
+test("a failed state read preserves stored feedback and retries pending mutations", async () => {
+  const sessionID = "ses_feedback_read_failure"
+  const storage = memoryStorage()
+  const baseGet = storage.get.bind(storage)
+  let failStateRead = false
+  storage.get = async (key) => {
+    if (failStateRead && key === "state") throw new Error("state read failed")
+    return baseGet(key)
+  }
+
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+    storage,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_feedback
+    await tool.execute(
+      { line: "An existing stored verdict.", verdict: "useful", tag: "Heads up" },
+      { sessionID },
+    )
+    await until(() => (storage.values.get("state")?.feedback ?? []).length === 1, "the stored verdict")
+
+    failStateRead = true
+    const failed = await tool.execute(
+      { line: "A verdict held for retry.", verdict: "useful", tag: "Heads up" },
+      { sessionID },
+    )
+    assert.match(failed.content, /could not be recorded/)
+    assert.equal((storage.values.get("state")?.feedback ?? []).length, 1)
+
+    failStateRead = false
+    const retried = await tool.execute(
+      { line: "A later verdict after recovery.", verdict: "not_useful", tag: "You should know" },
+      { sessionID },
+    )
+    assert.match(retried.content, /Recorded not_useful/)
+    const texts = (storage.values.get("state")?.feedback ?? []).map((entry) => entry.text)
+    assert.equal(texts.length, 3)
+    assert.ok(texts.some((entry) => entry.includes("existing stored verdict")))
+    assert.ok(texts.some((entry) => entry.includes("held for retry")))
+    assert.ok(texts.some((entry) => entry.includes("later verdict after recovery")))
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a failed verdict write keeps the desktop note and reports failure", async () => {
+  const sessionID = "ses_feedback_write_failure"
+  const storage = memoryStorage()
+  const baseSet = storage.set.bind(storage)
+  let failStateWrite = false
+  storage.set = async (key, value) => {
+    if (failStateWrite && key === "state") throw new Error("state write failed")
+    return baseSet(key, value)
+  }
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+    storage,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    failStateWrite = true
+    await assert.rejects(
+      () => state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "useful" }),
+      /Feedback was not recorded/,
+    )
+    assert.equal((await state.rpc.status({ sessionID })).note?.line, NOTE_LINE)
+    assert.deepEqual(storage.values.get("state")?.feedback, [])
+
+    const tool = state.tools.you_should_know_feedback
+    const failed = await tool.execute(
+      { line: "A tool verdict that cannot be saved.", verdict: "useful", tag: "Heads up" },
+      { sessionID },
+    )
+    assert.match(failed.content, /could not be recorded/)
+    assert.equal((await state.rpc.status({ sessionID })).note?.line, NOTE_LINE)
+
+    failStateWrite = false
+    assert.deepEqual(
+      await state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "useful" }),
+      { ok: true },
+    )
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal((storage.values.get("state")?.feedback ?? []).length, 2)
+  } finally {
+    failStateWrite = false
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
 test("an evicted verdict cannot be resurrected by a stale instance", async () => {
   const sessionID = "ses_feedback_evicted"
   const line = "A verdict that will be evicted."

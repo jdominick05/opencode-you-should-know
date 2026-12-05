@@ -202,6 +202,15 @@ neutral and record nothing, so asking for an explanation or clearing a note does
 not teach the observer. Only **Useful**, **Not useful** and AFK `useful`/
 `not_useful` record a verdict.
 
+## A verdict could not be recorded
+
+Explicit **Useful**/**Not useful** and the AFK feedback tool acknowledge only
+after the state read-merge-write succeeds. If plugin storage is temporarily
+unavailable, the pending mutation is kept for retry, the desktop note is left
+pending so you can act again, and the tool reports failure instead of claiming
+the verdict was recorded. A neutral **Dismiss**/**Ask agent** clears the note
+without needing a feedback write.
+
 ## The same topic keeps appearing
 
 The dedupe key ignores case, whitespace and trailing sentence punctuation, but

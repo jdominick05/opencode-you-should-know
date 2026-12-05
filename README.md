@@ -335,6 +335,7 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
 | Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. The bounded feedback entries add only a small prompt cost. |
 | Feedback memory is not what I want | Run `/ysk memory` to see the counts, or `/ysk reset memory` to clear the useful/dismissed examples. `Dismiss` and `Ask agent` are neutral and record nothing; only **Useful**, **Not useful** and AFK feedback record a verdict. |
+| A verdict could not be recorded | Plugin storage read or write failed. The pending verdict is kept for retry, the desktop note stays actionable and the feedback tool reports failure instead of success. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. On desktop the pending note is cleared at that point, but the composer copy remains. |
 
 More in [troubleshooting](docs/troubleshooting.md).

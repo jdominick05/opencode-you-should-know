@@ -845,17 +845,14 @@ export default Plugin.define({
         let lease: any = null
         try {
           lease = await acquireMemoryWriteLease()
-          let stored: GlobalState = {
-            enabled: state.enabled,
-            known: [],
-            seen: [],
-            feedback: [],
-            memoryResetAt: 0,
-          }
+          let stored: GlobalState
           try {
             stored = readGlobal(await ctx.storage.get(STATE_KEY))
           } catch (error) {
+            // Do not treat an unavailable record as an empty state: writing
+            // would delete every stored verdict. Leave everything for a retry.
             log(`state load for merge failed: ${String(error)}`)
+            return
           }
           const pending = [...pendingFeedback.values()]
           const merged = mergeGlobal(stored, state, pending)
@@ -882,6 +879,43 @@ export default Plugin.define({
           }
         }
       }, "state save")
+    }
+
+    // Explicit verdicts must not be acknowledged until the read-merge-write
+    // succeeds. Unlike `persistGlobal`, a read or write failure is propagated
+    // so the tool/RPC can report it; pending mutations stay for a retry.
+    const persistFeedback = (): Promise<void> => {
+      prune(state)
+      return enqueueStrict(async () => {
+        let lease: any = null
+        try {
+          lease = await acquireMemoryWriteLease()
+          const stored = readGlobal(await ctx.storage.get(STATE_KEY))
+          const pending = [...pendingFeedback.values()]
+          const merged = mergeGlobal(stored, state, pending)
+          await ctx.storage.set(STATE_KEY, {
+            version: STATE_VERSION,
+            enabled: state.enabled,
+            known: merged.known,
+            seen: merged.seen,
+            feedback: merged.feedback,
+            memoryResetAt: merged.memoryResetAt,
+          })
+          state.known = merged.known
+          state.seen = merged.seen
+          state.feedback = merged.feedback
+          state.memoryResetAt = merged.memoryResetAt
+          for (const entry of pending) {
+            if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
+          }
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`memory write lease release failed: ${String(error)}`)
+          }
+        }
+      }, "feedback save")
     }
 
     async function refreshGlobal(): Promise<void> {
@@ -1037,8 +1071,13 @@ export default Plugin.define({
         state.memoryResetAt,
       )
       pendingFeedback.set(key, entry)
-      await persistGlobal()
-      return true
+      try {
+        await persistFeedback()
+        return true
+      } catch (error) {
+        log(`feedback save failed: ${String(error)}`)
+        return false
+      }
     }
 
     async function markKnownLine(raw: string, sessionID?: string): Promise<void> {
@@ -1605,7 +1644,9 @@ export default Plugin.define({
       }
       if (action === "useful") {
         try {
-          await recordFeedback(pending.note.line, "useful", pending.note.tag)
+          if (!(await recordFeedback(pending.note.line, "useful", pending.note.tag))) {
+            log(`mobile useful save failed in ${sessionID}`)
+          }
         } catch (error) {
           log(`mobile useful save failed in ${sessionID}: ${safeError(error)}`)
         }
@@ -1613,7 +1654,9 @@ export default Plugin.define({
       }
       if (action === "not_useful") {
         try {
-          await recordFeedback(pending.note.line, "not_useful", pending.note.tag)
+          if (!(await recordFeedback(pending.note.line, "not_useful", pending.note.tag))) {
+            log(`mobile dismissed save failed in ${sessionID}`)
+          }
         } catch (error) {
           log(`mobile dismissed save failed in ${sessionID}: ${safeError(error)}`)
         }
@@ -2084,7 +2127,11 @@ export default Plugin.define({
               if (!line) return { content: "Nothing to record." }
               if (!verdict) return { content: "Verdict must be useful or not_useful." }
               const recorded = await recordFeedback(line, verdict, input?.tag)
-              return { content: recorded ? `Recorded ${verdict}: ${line}` : "Nothing to record." }
+              return {
+                content: recorded
+                  ? `Recorded ${verdict}: ${line}`
+                  : "Feedback could not be recorded; the memory was left unchanged.",
+              }
             },
           })
         }),
@@ -2130,7 +2177,12 @@ export default Plugin.define({
               const tag =
                 pending && noteKey(pending.line) === noteKey(line) ? pending.tag : undefined
               // No verdict is the neutral Dismiss path: clear the note only.
-              if (verdict) await recordFeedback(line, verdict, tag)
+              if (verdict) {
+                const recorded = await recordFeedback(line, verdict, tag)
+                if (!recorded) {
+                  throw new Error("Feedback was not recorded; the note is still pending.")
+                }
+              }
               await clearDesktopNote(sessionID, line)
             }
             return { ok: true }

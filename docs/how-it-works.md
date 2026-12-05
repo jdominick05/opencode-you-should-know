@@ -117,7 +117,10 @@ moves the topic. The read-merge-write holds a short shared `memory:write` lease,
 and only this instance's pending mutations are merged, so a stale snapshot
 cannot restore an older, evicted or known-removed entry. The prompt views hold
 at most 12 useful and 12 not-useful entries. `markKnown` removes the topic from
-both views.
+both views. Explicit verdicts are acknowledged only after the strict
+read-merge-write succeeds: a failed read or write keeps the pending mutation for
+a retry, leaves the desktop note actionable, and makes the feedback tool report
+failure instead of success.
 
 Each check adds the views to the prompt under "Notes this person found useful
 (prefer similar)" and "Notes this person dismissed (avoid similar)". This is
