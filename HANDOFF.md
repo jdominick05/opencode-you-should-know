@@ -12,7 +12,8 @@
 
 ## In flight (issue #31)
 
-- Branch: `feat/31-unlimited-checks`; PR: pending local verification.
+- Branch: `feat/31-unlimited-checks`;
+  PR: https://github.com/jdominick05/opencode-you-should-know/pull/32.
 - `maxChecks` defaults to `0` (unlimited). A positive `1..200` remains an
   optional safety cap; `/ysk maxChecks 0` sets unlimited, status shows
   `checks: N` when unlimited and `checks: N / cap` when capped.
