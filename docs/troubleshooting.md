@@ -23,7 +23,8 @@ In order:
    event does not block checks forever.
 3. The session is outside `projects`, or inside `exclude`.
 4. The plugin is disabled.
-5. The session hit `maxChecks` (20 by default).
+5. The session reached a positive `maxChecks` cap. The default is `0`
+   (unlimited), so this only happens when you set one; raise it or set `0`.
 6. Ignored notes put the session in backoff.
 7. The session is a subagent/child session.
 
@@ -68,6 +69,10 @@ If checks still stop, check whether the session has an inbox item the plugin
 believes is waiting. The next idle reads
 `GET /api/session/:id/inbox`; if the tracked item is absent, the plugin clears
 the waiting marker and continues.
+
+A positive `maxChecks` also stops a session after that many checks. `/ysk`
+shows `checks: N / cap` when a cap is set; use `/ysk maxChecks 0` for
+unlimited.
 
 ## The session stays on “Working” and my steer waits
 
@@ -167,13 +172,16 @@ when you send.
 - The observer uses the session’s selected model by default; a premium model
   costs more. Set `observerModel` to a cheaper model for the observer only.
 - Lower `maxTranscriptChars` first.
-- Lower `maxChecks`.
+- With `maxChecks: 0` (the default) there is no total cap, so cost scales with
+  session length. Set a positive `maxChecks` for an absolute stop.
 - Allowlist fewer projects.
 - Raise `every` or `minMessages`.
 - Set `enabled: false` when you do not want it.
 - Turn off `afk`; each note then costs only the side call instead of a
   main-agent triage turn.
-- Run `node scripts/cost-estimate.mjs` with your actual caps.
+- Run `node scripts/cost-estimate.mjs` with your transcript cap and expected
+  checks. At the default cadence, checks are about
+  `1 + floor((assistant messages - 8) / 6)`.
 
 ## The same topic keeps appearing
 

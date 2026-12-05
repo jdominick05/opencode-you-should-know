@@ -171,9 +171,12 @@ try {
   assert.equal([...commands.keys()][0], "ysk")
 
   const before = await command("")
-  assert.match(before.text, /checks: 0 \/ 20/)
+  assert.match(before.text, /^checks: 0$/m)
   assert.match(before.text, /overrides: none/)
   assert.match(before.text, /observer model: same as session/)
+
+  const unlimited = await command("maxChecks 0")
+  assert.equal(unlimited.text, "maxChecks set to unlimited (override).")
 
   const change = await command("maxChecks 7")
   assert.equal(change.text, "maxChecks set to 7 (override).")
@@ -214,18 +217,27 @@ try {
   assert.match(final.text, /observer model: same as session/)
   assert.match(final.text, /overrides: maxChecks/)
 
+  const uncapped = await command("reset maxChecks")
+  assert.equal(uncapped.text, "maxChecks reset to config: unlimited.")
+  const unlimitedStatus = await command("")
+  assert.match(unlimitedStatus.text, /^checks: 2$/m)
+  assert.match(unlimitedStatus.text, /overrides: none/)
+
   console.log(`command: /ysk -> ${line(before, "checks:")}, ${line(before, "observer model:")}`)
+  console.log(`unlimited: /ysk maxChecks 0 -> ${unlimited.text}`)
   console.log(`change: /ysk maxChecks 7 -> ${change.text}`)
   console.log(`observer: /ysk observerModel demo/observer -> ${observer.text}`)
   console.log(
     `side call: ${generateInputs[0].providerID}/${generateInputs[0].id} (default model lookups: 0)`,
   )
-  console.log(`status: /ysk -> ${line(after, "checks:")}, ${line(after, "overrides:")}`)
+  console.log(`capped status: /ysk -> ${line(after, "checks:")}, ${line(after, "overrides:")}`)
   console.log(`reset: /ysk reset observerModel -> ${reset.text}`)
   console.log(
     `side call after reset: ${generateInputs[1].providerID}/${generateInputs[1].id} (default model lookups: 1)`,
   )
-  console.log(`final: /ysk -> ${line(final, "checks:")}, ${line(final, "observer model:")}`)
+  console.log(`final capped: /ysk -> ${line(final, "checks:")}, ${line(final, "observer model:")}`)
+  console.log(`unlimited reset: /ysk reset maxChecks -> ${uncapped.text}`)
+  console.log(`unlimited status: /ysk -> ${line(unlimitedStatus, "checks:")}, ${line(unlimitedStatus, "overrides:")}`)
   console.log("RESULT settings ok")
 } finally {
   if (teardown) await teardown()

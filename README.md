@@ -43,7 +43,7 @@ the end of a turn, after 8 assistant messages.
 
 ### Recommended setup
 
-The observer is most useful when it is scoped and capped:
+The observer is most useful when it is scoped and rate-limited:
 
 ```jsonc
 {
@@ -53,13 +53,15 @@ The observer is most useful when it is scoped and capped:
       "options": {
         "projects": ["/absolute/path/to/your/repo"],
         "observerModel": "opencode-go/deepseek-v4.1-flash",
-        "maxTranscriptChars": 20000,
-        "maxChecks": 20
+        "maxTranscriptChars": 20000
       }
     }
   ]
 }
 ```
+
+`maxTranscriptChars` bounds each check and the cadence bounds how often checks
+run. `maxChecks` is an optional total cap; omit it (or set `0`) for unlimited.
 
 `projects` is an allowlist. A session outside it is skipped before the
 transcript is read. Omit it to allow every project.
@@ -144,7 +146,8 @@ never mid-turn. A check is skipped when:
 5. Fewer than `minMessages` assistant messages exist (default 8).
 6. Fewer than `every` new assistant messages arrived since the last check
    (default 6).
-7. The session has had `maxChecks` checks (default 20).
+7. A positive `maxChecks` safety cap has been reached. The default `0` is
+   unlimited.
 8. The ignored-note backoff is active.
 
 So a normal session gets its first check after 8 assistant messages, then one
@@ -176,7 +179,7 @@ the pill/card through the RPC. Otherwise it is posted with
 | `exclude` | `[]` | Absolute prefixes to skip even when allowed. |
 | `every` | `6` | New assistant messages between checks. |
 | `minMessages` | `8` | Assistant messages before the first check. |
-| `maxChecks` | `20` | Hard cap per session. |
+| `maxChecks` | `0` | Optional safety cap per session. `0` = unlimited; a positive value stops after that many checks. |
 | `maxTranscriptChars` | `60000` | Transcript characters sent to the side model. |
 
 ### Change settings with `/ysk`
@@ -185,9 +188,9 @@ the pill/card through the RPC. Otherwise it is posted with
 `opencode.json` or reloading the plugin:
 
 ```text
-/ysk                              status: enabled, checks used / maxChecks,
-                                  cadence, transcript cap, mobile forms,
-                                  allowlist/exclude counts, override keys
+/ysk                              status: enabled, checks used (with the cap
+                                  when set), cadence, transcript cap, mobile
+                                  forms, allowlist/exclude counts, overrides
 /ysk help                         the accepted forms
 /ysk enabled on|off
 /ysk mobileForms on|off
@@ -195,7 +198,7 @@ the pill/card through the RPC. Otherwise it is posted with
 /ysk observerModel <provider/model>
 /ysk every <2-100>
 /ysk minMessages <2-100>
-/ysk maxChecks <1-200>
+/ysk maxChecks <0-200> (0 = unlimited)
 /ysk transcript <8000-200000>
 /ysk projects add|remove|set <absolute path>
 /ysk exclude add|remove|set <absolute path>
@@ -231,31 +234,35 @@ per eligible check.
       "package": "opencode-you-should-know",
       "options": {
         "observerModel": "opencode-go/deepseek-v4.1-flash",
-        "maxTranscriptChars": 20000,
-        "maxChecks": 20
+        "maxTranscriptChars": 20000
       }
     }
   ]
 }
 ```
 
-With a premium session model and a DeepSeek observer, the recommended 20-check
-session costs about $0.023 instead of about $0.32. If the configured observer
-model fails, that check posts nothing; it does not fall back to the session
-model.
+With a premium session model and a DeepSeek observer, 20 checks cost about
+$0.023 instead of about $0.32. If the configured observer model fails, that
+check posts nothing; it does not fall back to the session model.
 
-With the recommended `maxTranscriptChars: 20000` and `maxChecks: 20`:
+With the recommended `maxTranscriptChars: 20000` and no check cap:
 
-| Model | Per check | 20-check session |
+| Model | Per check | 100-message session (~16 checks) |
 |---|---:|---:|
-| DeepSeek V4.1 Flash (opencode-go) | ~$0.0012 | ~$0.023 |
-| MiniMax M4 (opencode-go) | ~$0.0061 | ~$0.123 |
-| Premium model (frontier pricing) | ~$0.016 | ~$0.32 |
+| DeepSeek V4.1 Flash (opencode-go) | ~$0.0012 | ~$0.018 |
+| MiniMax M4 (opencode-go) | ~$0.0061 | ~$0.098 |
+| Premium model (frontier pricing) | ~$0.016 | ~$0.26 |
 | A local model | $0 | $0 |
 
+The cadence gives a 100-assistant-message session about 16 checks. With
+`maxChecks: 0` (the default) total cost scales with session length: every extra
+100 assistant messages adds about the same again. Set a positive `maxChecks`
+only when you want a hard total stop.
+
 A session with fewer than 8 assistant messages costs nothing. At the default
-`60000`/`20` caps, a full session is roughly $0.05 on DeepSeek V4.1 Flash or
-$0.72 on a premium model. The worst case is about 20% above the table.
+`60000`-character transcript cap with no check cap, 100 assistant messages cost
+about $0.042 on DeepSeek V4.1 Flash or $0.58 on a premium model. The worst-case
+list size is about 20% above the table.
 
 These are estimates, not bills; provider prices and reasoning-token billing
 vary. Run the calculator yourself:
@@ -263,7 +270,7 @@ vary. Run the calculator yourself:
 ```bash
 node scripts/cost-estimate.mjs
 node scripts/cost-estimate.mjs --worst
-node scripts/cost-estimate.mjs --transcript 60000 --checks 20
+node scripts/cost-estimate.mjs --transcript 20000 --checks 16
 ```
 
 See [the cost guide](docs/cost.md) for the method and assumptions.
@@ -291,13 +298,13 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 
 | Symptom | Likely cause |
 |---|---|
-| No pill | Fewer than 8 assistant messages, a note already waiting in the session inbox or pending as a desktop note, out of scope, disabled, or the session hit `maxChecks`. |
+| No pill | Fewer than 8 assistant messages, a note already waiting in the session inbox or pending as a desktop note, out of scope, disabled, or the session reached a positive `maxChecks` cap. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
 | The pill stays after I close the card | Closing the card is not dismissing the note. Use **Dismiss**, **Knew this** or **Ask agent**; the note is plugin-local and stays pending until one of those actions. |
 | Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
-| Cost higher than expected | Lower `maxTranscriptChars`/`maxChecks`, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. |
+| Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. On desktop the pending note is cleared at that point, but the composer copy remains. |
 
 More in [troubleshooting](docs/troubleshooting.md).

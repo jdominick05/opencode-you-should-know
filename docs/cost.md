@@ -16,7 +16,8 @@ The calculator uses:
   10,000 in the worst case);
 - about 300 output tokens (a short note or a short `learn: none`);
 - 4 characters per token;
-- `maxChecks` checks per session.
+- the number of checks. There is no check cap by default, so total cost scales
+  with session length; a positive `maxChecks` adds a hard stop.
 
 These are estimates. Tokenizers vary, code is often closer to 3.5 characters
 per token, and providers may bill reasoning tokens as output.
@@ -31,52 +32,64 @@ per token, and providers may bill reasoning tokens as output.
 }
 ```
 
-At the recommended `20000` characters and `20` checks, a premium session model
-would pay about $0.32 for the observer. Pointing `observerModel` at DeepSeek V4.1
-Flash drops that to about $0.023 while the session stays on the premium model.
-The observer does not need the session model's coding ability for a short note.
+At the recommended `20000` characters, a premium session model pays about
+$0.016 per check, or about $0.26 per 100 assistant messages. Pointing
+`observerModel` at DeepSeek V4.1 Flash drops that to about $0.0012 per check, or
+about $0.018 per 100 messages, while the session stays on the premium model. The
+observer does not need the session model's coding ability for a short note.
 
 If a configured observer model fails, that check posts no note. There is no
 fallback to the session model, so a broken cheap model cannot quietly turn into
 premium observer spend. Reset with `/ysk reset observerModel` to return to the
 session model.
 
-## Recommended setup (`20000` chars, `20` checks)
+## Recommended setup (`20000` chars, per check)
 
-| Model | Input $/M | Output $/M | Per check | 20-check session |
+| Model | Input $/M | Output $/M | Per check | 100-message session (~16 checks) |
 |---|---:|---:|---:|---:|
-| DeepSeek V4.1 Flash (opencode-go) | $0.15 | $0.60 | $0.0012 | $0.023 |
-| MiniMax M4 (opencode-go) | $0.80 | $3.10 | $0.0061 | $0.123 |
-| Premium model (frontier pricing) | $2.00 | $10.00 | $0.016 | $0.32 |
+| DeepSeek V4.1 Flash (opencode-go) | $0.15 | $0.60 | $0.0012 | $0.018 |
+| MiniMax M4 (opencode-go) | $0.80 | $3.10 | $0.0061 | $0.098 |
+| Premium model (frontier pricing) | $2.00 | $10.00 | $0.016 | $0.26 |
 | Local model | $0 | $0 | $0 | $0 |
+
+For comparison, 20 checks (about 122 assistant messages) cost about $0.023,
+$0.123 and $0.32.
 
 Worst-case list size (10,000 characters) raises these to about $0.0014,
 $0.0076 and $0.020 per check.
 
-## Default setup (`60000` chars, `20` checks)
+## Default setup (`60000` chars, per check)
 
-| Model | Per check | 20-check session |
+| Model | Per check | 100-message session (~16 checks) |
 |---|---:|---:|
-| DeepSeek V4.1 Flash | $0.0027 | $0.053 |
-| MiniMax M4 | $0.014 | $0.28 |
-| Premium model (frontier pricing) | $0.036 | $0.72 |
+| DeepSeek V4.1 Flash | $0.0027 | $0.042 |
+| MiniMax M4 | $0.014 | $0.226 |
+| Premium model (frontier pricing) | $0.036 | $0.576 |
 
-The lower caps are the difference between about a cent and about seventy cents
-on a premium model.
+The transcript cap is the biggest lever: a premium observer costs about $0.26
+per 100 messages at the recommended 20,000 characters, and about $0.58 at the
+default 60,000.
 
 ## How many checks a session gets
 
-At the defaults (`minMessages: 8`, `every: 6`, `maxChecks: 20`):
+At the defaults (`minMessages: 8`, `every: 6`, no check cap), a session gets
+`1 + floor((assistant messages - 8) / 6)` checks. With the recommended 20,000
+character transcript:
 
-| Assistant messages | Checks | DeepSeek V4.1 Flash | Premium model (frontier pricing) |
-|---:|---:|---:|---:|
-| 8 | 1 | $0.0012 | $0.016 |
-| 20 | 3 | $0.0036 | $0.048 |
-| 62 | 10 | $0.012 | $0.16 |
-| 122 | 20 | $0.023 | $0.32 |
+| Assistant messages | Checks | DeepSeek V4.1 Flash | MiniMax M4 | Premium model (frontier pricing) |
+|---:|---:|---:|---:|---:|
+| 8 | 1 | $0.0012 | $0.0061 | $0.016 |
+| 20 | 3 | $0.0036 | $0.018 | $0.048 |
+| 62 | 10 | $0.012 | $0.061 | $0.16 |
+| 100 | 16 | $0.018 | $0.098 | $0.26 |
+| 122 | 20 | $0.023 | $0.123 | $0.32 |
+| 200 | 33 | $0.038 | $0.202 | $0.53 |
 
 Fewer than 8 assistant messages costs nothing. A note already waiting blocks
-new checks, and ignored notes reduce the frequency.
+new checks, and ignored notes reduce the frequency. With `maxChecks: 0` (the
+default) the total keeps growing with the session; each additional 100
+assistant messages adds about 16 checks. Set a positive `maxChecks` only when
+you want a hard total stop.
 
 ## Price source
 
@@ -90,7 +103,7 @@ hardware.
 ```bash
 node scripts/cost-estimate.mjs
 node scripts/cost-estimate.mjs --worst
-node scripts/cost-estimate.mjs --transcript 60000 --checks 20
+node scripts/cost-estimate.mjs --transcript 20000 --checks 16
 node scripts/cost-estimate.mjs --json
 ```
 
@@ -101,7 +114,8 @@ Options: `--transcript`, `--prompt`, `--lists`, `--output`, `--checks`,
 
 - Keep `projects` narrow; out-of-scope sessions never call a model.
 - Lower `maxTranscriptChars` (the biggest lever).
-- Lower `maxChecks`; a session stops after that many checks.
+- Set a positive `maxChecks` for an absolute stop. `0`, the default, is
+  unlimited, so total cost scales with session length.
 - Raise `every`/`minMessages` to check less often.
 - Set `observerModel` to a cheaper or local model for the observer only.
 - Use a cheaper or local model for the session.

@@ -135,7 +135,7 @@ const DEFAULT_OPTIONS: Options = {
   afk: false,
   every: 6,
   minMessages: 8,
-  maxChecks: 20,
+  maxChecks: 0,
   maxTranscriptChars: 60_000,
   sideCallTimeoutMs: SIDE_CALL_TIMEOUT_MS,
   projects: [],
@@ -1442,7 +1442,7 @@ export default Plugin.define({
 
         // Reload the per-session record while holding the lease before deciding.
         // A plugin instance that loaded before another check must not act on its
-        // stale snapshot, and maxChecks must see the latest record.
+        // stale snapshot, and a positive maxChecks must see the latest record.
         const record = await loadSessionRecord(sessionID)
         state.sessions[sessionID] = record
 
@@ -1467,7 +1467,7 @@ export default Plugin.define({
           }
           if (assistantCount < options.minMessages) return null
           if (assistantCount - record.lastAssistant < options.every) return null
-          if (record.checks >= options.maxChecks) return null
+          if (options.maxChecks > 0 && record.checks >= options.maxChecks) return null
           if (!waiting.has(sessionID)) {
             // Defense in depth for a note another instance queued after this
             // instance loaded its waiting map (or after it saw an empty one).
@@ -1789,7 +1789,7 @@ export default Plugin.define({
     }
 
     log(
-      `loaded (every=${options.every}, minMessages=${options.minMessages}, maxChecks=${options.maxChecks}, projects=${options.projects.length}, exclude=${options.exclude.length}, enabled=${state.enabled}, afk=${options.afk})`,
+      `loaded (every=${options.every}, minMessages=${options.minMessages}, maxChecks=${options.maxChecks > 0 ? options.maxChecks : "unlimited"}, projects=${options.projects.length}, exclude=${options.exclude.length}, enabled=${state.enabled}, afk=${options.afk})`,
     )
 
     return async () => {

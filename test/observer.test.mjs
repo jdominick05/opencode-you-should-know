@@ -39,10 +39,14 @@ const NOTE_RAW_2 = [
 ].join("\n")
 const NOTE_LINE_2 = "The mobile bridge reads the inbox before it blocks a check."
 
-const messages = Array.from({ length: 8 }, (_, index) => ({
-  type: "assistant",
-  content: [{ type: "text", text: `finished step ${index + 1}` }],
-}))
+function assistantMessages(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    type: "assistant",
+    content: [{ type: "text", text: `finished step ${index + 1}` }],
+  }))
+}
+
+const messages = assistantMessages(8)
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
@@ -508,6 +512,70 @@ test("the event fallback schedules checks without awaiting them", async () => {
       const second = await state.rpc.status({ sessionID: OTHER })
       return !first.checking && !second.checking
     }, "both checks to finish")
+  } finally {
+    await teardown()
+  }
+})
+
+test("an unlimited session passes 20 checks", async () => {
+  let calls = 0
+  const { ctx, state, storage, setMessages } = makeContext({
+    options: { every: 2, minMessages: 2, maxChecks: 0 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    for (let count = 2; count <= 42; count += 2) {
+      setMessages(assistantMessages(count))
+      await state.hook({ sessionID: SESSION })
+      await until(() => calls === count / 2, `check ${count / 2}`)
+      await until(
+        async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+        `check ${count / 2} to finish`,
+      )
+    }
+    assert.equal(calls, 21, "more than 20 checks must run when maxChecks is 0")
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 21)
+  } finally {
+    await teardown()
+  }
+})
+
+test("a positive maxChecks still stops the session", async () => {
+  let calls = 0
+  const { ctx, state, storage, setMessages } = makeContext({
+    options: { every: 2, minMessages: 2, maxChecks: 20 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    for (let count = 2; count <= 42; count += 2) {
+      setMessages(assistantMessages(count))
+      await state.hook({ sessionID: SESSION })
+      const expected = Math.min(count / 2, 20)
+      await until(() => calls === expected, `check ${expected}`)
+      await until(
+        async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+        `check ${expected} to finish`,
+      )
+    }
+    assert.equal(calls, 20)
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 20)
+
+    setMessages(assistantMessages(44))
+    await state.hook({ sessionID: SESSION })
+    await until(
+      async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+      "the capped check to finish",
+    )
+    assert.equal(calls, 20, "a positive cap must stop the next check")
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 20)
   } finally {
     await teardown()
   }

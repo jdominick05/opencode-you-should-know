@@ -44,7 +44,7 @@ A clone or a local build uses a path instead:
 | `exclude` | string[] | `[]` | Absolute prefixes to skip even when allowed. |
 | `every` | integer | `6` | New assistant messages between checks. Minimum 2. |
 | `minMessages` | integer | `8` | Assistant messages before the first check. Minimum 2. |
-| `maxChecks` | integer | `20` | Hard cap per session. |
+| `maxChecks` | integer | `0` | Optional safety cap per session. `0` means unlimited; a positive value stops after that many checks. |
 | `maxTranscriptChars` | integer | `60000` | Transcript characters sent to the side model. |
 
 `enabled: false` still registers the tools and `/ysk`, so
@@ -59,7 +59,7 @@ config remains the default.
 
 | Form | Effect |
 |---|---|
-| `/ysk` | Status: enabled, checks used / `maxChecks`, cadence, transcript cap, mobile forms, allowlist/exclude counts, and which keys are overrides. |
+| `/ysk` | Status: enabled, checks used (with the cap when one is set), cadence, transcript cap, mobile forms, allowlist/exclude counts, and which keys are overrides. |
 | `/ysk help` | The accepted forms. |
 | `/ysk enabled on\|off` | Turn automatic checks on or off. |
 | `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
@@ -67,7 +67,7 @@ config remains the default.
 | `/ysk observerModel <provider/model>` | Use this model for the side call. Add `#variant` for a precise variant. |
 | `/ysk every <2-100>` | New assistant messages between checks. |
 | `/ysk minMessages <2-100>` | Assistant messages before the first check. |
-| `/ysk maxChecks <1-200>` | Hard cap per session. Lowering it below the current count stops new checks. |
+| `/ysk maxChecks <0-200>` | Optional safety cap per session; `0` means unlimited. Lowering a positive cap below the current count stops new checks. |
 | `/ysk transcript <8000-200000>` | Transcript characters sent to the side model. |
 | `/ysk projects add\|remove\|set <absolute path>` | Change the allowlist. `add` and `remove` keep the other entries; `set` replaces the list with one path. |
 | `/ysk exclude add\|remove\|set <absolute path>` | Change the exclusion list the same way. |
@@ -181,12 +181,14 @@ Checks run only at the end of a turn, from OpenCode's `experimental.idle` hook.
 - With `afk` on, a note delivered to the main agent does not create a waiting
   inbox item; the next check still follows the cadence after the triage turn.
 - No check for child/subagent sessions.
-- Stop after `maxChecks` checks in a session.
+- No check after a positive `maxChecks` cap is reached. `0`, the default, is
+  unlimited.
 - Ignored notes add backoff: the skip count is
   `min(16, 2^(ignored - 3))`.
 
 A session with 8, 20 and 62 assistant messages therefore gets about 1, 3 and 10
-checks at the defaults.
+checks at the defaults. With no check cap, total cost grows with session length;
+set a positive `maxChecks` only for an absolute stop.
 
 ## Recommended setup
 
@@ -200,13 +202,15 @@ This is the cost/privacy balance the project uses:
       "options": {
         "projects": ["/absolute/path/to/your/repo"],
         "observerModel": "opencode-go/deepseek-v4.1-flash",
-        "maxTranscriptChars": 20000,
-        "maxChecks": 20
+        "maxTranscriptChars": 20000
       }
     }
   ]
 }
 ```
+
+`maxChecks` is omitted because `0` (the default) is unlimited. Add a positive
+value only when you want a hard total stop for the session.
 
 On Windows, either use forward slashes (`C:/work/app`) or escape backslashes in
 JSON (`C:\\work\\app`).
