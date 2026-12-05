@@ -111,8 +111,10 @@ A later opposite verdict moves the topic to the newest position, so duplicate
 verdicts do not grow the views. There is no training,
 embedding, vector store or external memory service: the lists are sent as
 in-context examples in the observer prompt, at a small per-check token cost.
-They are local and resettable with `/ysk reset memory`. `/ysk memory` shows
-counts only.
+They are local and resettable with `/ysk reset memory`. The reset reads the
+shared state first and reports failure without writing if that read fails, so it
+cannot erase another instance's known/seen entries with a default snapshot.
+`/ysk memory` shows counts only.
 
 ## Mobile forms
 

@@ -23,7 +23,9 @@
   only pending local mutations, not a stale snapshot; evicted/known-removed
   entries cannot come back. Explicit verdicts use a strict save: a failed read
   or write keeps the pending mutation, returns failure to the tool, and leaves
-  the desktop note actionable.
+  the desktop note actionable. `/ysk reset memory` also requires a successful
+  shared-state read before writing; a read failure reports failure and preserves
+  another instance's known/seen entries.
 - Feedback sources: desktop **Useful** = useful, **Not useful** = dismissed,
   **Knew this** = known, **Ask agent**/**Dismiss** = neutral clear with no
   verdict; mobile `useful` = useful, `not_useful` = dismissed, `know` = known,

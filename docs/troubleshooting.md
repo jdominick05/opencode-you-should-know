@@ -211,6 +211,10 @@ pending so you can act again, and the tool reports failure instead of claiming
 the verdict was recorded. A neutral **Dismiss**/**Ask agent** clears the note
 without needing a feedback write.
 
+`/ysk reset memory` also reads the shared state before writing. If that read
+fails it reports `Memory could not be cleared; nothing changed.` and leaves the
+stored feedback, known and seen entries untouched.
+
 ## The same topic keeps appearing
 
 The dedupe key ignores case, whitespace and trailing sentence punctuation, but

@@ -822,6 +822,45 @@ test("a failed memory reset reports failure and keeps the feedback", async () =>
   }
 })
 
+test("a failed memory reset read preserves a known topic from another instance", async () => {
+  const storage = memoryStorage()
+  const baseGet = storage.get.bind(storage)
+  let failStateRead = false
+  storage.get = async (key) => {
+    if (failStateRead && key === "state") throw new Error("state read failed")
+    return baseGet(key)
+  }
+
+  const first = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    const knownLine = "A topic known before the failed reset."
+    await first.state.tools.you_should_know_mark_known.execute({ line: knownLine }, { sessionID: SESSION })
+    await until(
+      () => (storage.values.get("state")?.known ?? []).includes(knownLine),
+      "the known topic",
+    )
+
+    const second = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      failStateRead = true
+      const reset = await runCommand(second, "reset memory")
+      assert.equal(reset.text, "Memory could not be cleared; nothing changed.")
+      failStateRead = false
+
+      const after = await runCommand(second, "memory")
+      assert.match(after.text, /^known: 1$/m)
+      assert.equal((storage.values.get("state")?.known ?? []).includes(knownLine), true)
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    failStateRead = false
+    await teardownFirst()
+  }
+})
+
 test("status reports checks used and the command posts a settings card", async () => {
   const context = makeContext({ options: { every: 2, minMessages: 2 } })
   const teardown = await plugin.setup(context.ctx)

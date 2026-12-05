@@ -232,7 +232,9 @@ never a machine path.
 `/ysk memory` shows counts only, not the examples or a project path.
 `/ysk reset memory` clears the useful and dismissed examples; `known` and `seen`
 stay, and `reset all` keeps its settings-only meaning instead of silently
-clearing what the observer learned.
+clearing what the observer learned. A reset reads the shared record first and
+reports failure without writing if that read fails, so another instance's known
+or seen entries are not erased.
 
 See [configuration](docs/configuration.md) for scope semantics, examples and
 the full cadence.

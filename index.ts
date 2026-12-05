@@ -945,12 +945,9 @@ export default Plugin.define({
         let lease: any = null
         try {
           lease = await acquireMemoryWriteLease()
-          let stored: GlobalState = defaultState()
-          try {
-            stored = readGlobal(await ctx.storage.get(STATE_KEY))
-          } catch (error) {
-            log(`state load for memory reset failed: ${String(error)}`)
-          }
+          // Never treat an unreadable shared record as empty: writing the
+          // default snapshot would erase known/seen written by another instance.
+          const stored = readGlobal(await ctx.storage.get(STATE_KEY))
           const known = mergeLines(stored.known, state.known).slice(-KNOWN_MAX)
           const knownKeys = new Set(known.map((line) => noteKey(line)))
           const seen = mergeLines(stored.seen, state.seen)
