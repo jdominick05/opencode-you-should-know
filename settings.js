@@ -386,11 +386,21 @@ export function parseCommand(text) {
     return { kind: "help" }
   }
 
+  if (lower === "memory") {
+    if (rest) return error("memory takes no arguments.")
+    return { kind: "memory" }
+  }
+
   if (lower === "reset") {
     const target = rest.trim()
     if (!target) return { kind: "reset", all: true }
     if (target.toLowerCase() === "all") {
       return /\s/.test(target) ? error("reset all takes no more arguments.") : { kind: "reset", all: true }
+    }
+    if (/^memory\b/i.test(target)) {
+      return target.toLowerCase() === "memory"
+        ? { kind: "reset", all: false, memory: true }
+        : error("reset memory takes no more arguments.")
     }
     if (/\s/.test(target)) return error("reset takes one setting name or all.")
     const key = commandKey(target)
@@ -471,6 +481,27 @@ export function formatStatus(input) {
 }
 
 /**
+ * Feedback memory counts. Learning is local and in-context only, so this shows
+ * counts, never the note examples or a project path.
+ *
+ * @param {{ useful?: string[], dismissed?: string[], known?: string[], seen?: string[] }} input
+ */
+export function formatMemoryStatus(input) {
+  const count = (value) => (Array.isArray(value) ? value.length : 0)
+  return [
+    "You should know memory",
+    "",
+    `useful: ${count(input?.useful)}`,
+    `dismissed: ${count(input?.dismissed)}`,
+    `known: ${count(input?.known)}`,
+    `seen: ${count(input?.seen)}`,
+    "",
+    "The useful and dismissed examples are sent in the observer prompt. Nothing is trained or uploaded.",
+    "Use /ysk reset memory to clear useful and dismissed; known and seen are unchanged.",
+  ].join("\n")
+}
+
+/**
  * The accepted command forms.
  */
 export function formatHelp() {
@@ -479,6 +510,7 @@ export function formatHelp() {
     "",
     "/ysk — show effective settings and checks used",
     "/ysk help — show this list",
+    "/ysk memory — show useful, dismissed, known and seen counts",
     "/ysk enabled on|off",
     "/ysk mobileForms on|off",
     "/ysk afk on|off",
@@ -490,8 +522,10 @@ export function formatHelp() {
     "/ysk projects add|remove|set <absolute path>",
     "/ysk exclude add|remove|set <absolute path>",
     "/ysk reset [key|all]",
+    "/ysk reset memory",
     "",
     "Changes are stored in plugin storage over opencode.json; reset falls back to the config.",
+    "reset all clears settings overrides only; reset memory clears useful/dismissed learning.",
   ].join("\n")
 }
 
@@ -557,6 +591,9 @@ export function formatChange(action, state) {
     return `${verb} the ${label}: ${count} ${count === 1 ? "entry" : "entries"} (override).${warning}`
   }
   if (action.kind === "reset") {
+    if (action.memory) {
+      return "Memory cleared: useful and dismissed are empty; known and seen are unchanged."
+    }
     if (action.all) return "All overrides cleared; settings come from opencode.json."
     const key = action.key
     if (key === "observerModel") {

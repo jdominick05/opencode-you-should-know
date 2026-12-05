@@ -4,15 +4,20 @@
 import { Plugin } from "@opencode/plugin"
 import { YskRpc } from "./rpc.ts"
 import {
+  DISMISSED_MAX,
   KNOWN_MAX,
   PLUGIN_NAME,
   SEEN_MAX,
   SESSIONS_MAX,
+  TAG_HEADS_UP,
   TAG_YOU_SHOULD_KNOW,
+  USEFUL_MAX,
   buildTranscript,
   createChecking,
   formatNote,
   inScope,
+  memoryEntry,
+  memoryEntryKey,
   noteKey,
   noteWasIgnored,
   parseNote,
@@ -46,6 +51,7 @@ import {
   applyOverrides,
   formatChange,
   formatHelp,
+  formatMemoryStatus,
   formatStatus,
   mergeSettings,
   normalizeModelRef,
@@ -89,10 +95,26 @@ type DesktopPending = {
   at: number
 }
 
+type FeedbackVerdict = "useful" | "not_useful"
+
+// The stable `key` comes from the full note line; `text` is the bounded
+// `tag: line` prompt example. `at` makes the newest verdict win across
+// instances and gives recency for the bounded list.
+type FeedbackEntry = {
+  key: string
+  text: string
+  verdict: FeedbackVerdict
+  at: number
+}
+
 type GlobalState = {
   enabled: boolean
   known: string[]
   seen: string[]
+  feedback: FeedbackEntry[]
+  // The reset marker lets a stale instance discard feedback it loaded before
+  // `/ysk reset memory` instead of merging it back.
+  memoryResetAt: number
 }
 
 type State = GlobalState & {
@@ -114,6 +136,10 @@ const DESKTOP_NOTE_PREFIX = "desktop-note:"
 const SETTINGS_WRITE_TTL_MS = 5_000
 const SETTINGS_WRITE_ATTEMPTS = 8
 const SETTINGS_WRITE_RETRY_MS = 25
+const MEMORY_WRITE_KEY = "memory:write"
+const MEMORY_WRITE_TTL_MS = 5_000
+const MEMORY_WRITE_ATTEMPTS = 8
+const MEMORY_WRITE_RETRY_MS = 25
 
 type Options = {
   enabled: boolean
@@ -251,7 +277,15 @@ function readOptions(raw: any): Options {
 }
 
 function defaultState(): State {
-  return { enabled: true, known: [], seen: [], sessions: {}, forms: [] }
+  return {
+    enabled: true,
+    known: [],
+    seen: [],
+    feedback: [],
+    memoryResetAt: 0,
+    sessions: {},
+    forms: [],
+  }
 }
 
 function sessionStorageKey(sessionID: string): string {
@@ -332,12 +366,92 @@ function newerSession(a: SessionRecord | null, b: SessionRecord | null): Session
   return a.lastAssistant >= b.lastAssistant ? a : b
 }
 
+function readFeedbackEntry(value: any): FeedbackEntry | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const key = typeof value.key === "string" ? noteKey(value.key) : ""
+  const text = typeof value.text === "string" ? value.text.trim() : ""
+  const verdict =
+    value.verdict === "useful" || value.verdict === "not_useful" ? value.verdict : undefined
+  const at = nonNegativeInt(value.at)
+  if (!key || !text || !verdict) return null
+  return { key, text, verdict, at }
+}
+
+function legacyFeedback(value: any): FeedbackEntry[] {
+  const entries: FeedbackEntry[] = []
+  let at = 0
+  for (const [field, verdict] of [
+    ["useful", "useful"],
+    ["dismissed", "not_useful"],
+  ] as const) {
+    for (const item of stringArray(value?.[field])) {
+      const text = item.trim()
+      const key = memoryEntryKey(text)
+      if (!text || !key) continue
+      at += 1
+      entries.push({ key, text, verdict, at })
+    }
+  }
+  return entries
+}
+
+function readFeedback(value: any): FeedbackEntry[] {
+  if (Array.isArray(value?.feedback)) {
+    const entries = value.feedback
+      .map((entry: any) => readFeedbackEntry(entry))
+      .filter((entry: FeedbackEntry | null): entry is FeedbackEntry => entry !== null)
+    if (entries.length || value.feedback.length === 0) return entries
+  }
+  return legacyFeedback(value)
+}
+
+function normalizeFeedback(entries: FeedbackEntry[], resetAt = 0): FeedbackEntry[] {
+  const byKey = new Map<string, FeedbackEntry>()
+  for (const entry of entries) {
+    if (!entry.key || !entry.text) continue
+    if (entry.at <= resetAt) continue
+    const previous = byKey.get(entry.key)
+    // Later entries win an exact timestamp tie, so a local action can replace
+    // an equal stored snapshot.
+    if (!previous || entry.at >= previous.at) byKey.set(entry.key, entry)
+  }
+  const ordered = [...byKey.values()].sort(
+    (a, b) => a.at - b.at || a.text.localeCompare(b.text),
+  )
+  const useful = ordered.filter((entry) => entry.verdict === "useful").slice(-USEFUL_MAX)
+  const dismissed = ordered
+    .filter((entry) => entry.verdict === "not_useful")
+    .slice(-DISMISSED_MAX)
+  return [...useful, ...dismissed].sort((a, b) => a.at - b.at || a.text.localeCompare(b.text))
+}
+
+function feedbackTexts(state: GlobalState, verdict: FeedbackVerdict): string[] {
+  const max = verdict === "useful" ? USEFUL_MAX : DISMISSED_MAX
+  return state.feedback
+    .filter((entry) => entry.verdict === verdict)
+    .slice(-max)
+    .map((entry) => entry.text)
+}
+
+function nextFeedbackAt(state: GlobalState): number {
+  const newest = state.feedback.reduce((max, entry) => Math.max(max, entry.at), 0)
+  return Math.max(Date.now(), newest + 1, state.memoryResetAt + 1)
+}
+
 function readGlobal(value: any): GlobalState {
-  const state: GlobalState = { enabled: true, known: [], seen: [] }
+  const state: GlobalState = {
+    enabled: true,
+    known: [],
+    seen: [],
+    feedback: [],
+    memoryResetAt: 0,
+  }
   if (!value || typeof value !== "object") return state
   if (typeof value.enabled === "boolean") state.enabled = value.enabled
   state.known = stringArray(value.known).slice(-KNOWN_MAX)
   state.seen = stringArray(value.seen).slice(-SEEN_MAX)
+  state.memoryResetAt = nonNegativeInt(value.memoryResetAt)
+  state.feedback = normalizeFeedback(readFeedback(value), state.memoryResetAt)
   return state
 }
 
@@ -357,13 +471,27 @@ function mergeLines(...lists: string[][]): string[] {
   return lines
 }
 
-function mergeGlobal(stored: GlobalState, local: GlobalState): GlobalState {
+function mergeGlobal(
+  stored: GlobalState,
+  local: GlobalState,
+  pending: FeedbackEntry[] = [],
+): GlobalState {
   const known = mergeLines(stored.known, local.known).slice(-KNOWN_MAX)
   const knownKeys = new Set(known.map((line) => noteKey(line)))
   const seen = mergeLines(stored.seen, local.seen)
     .filter((line) => !knownKeys.has(noteKey(line)))
     .slice(-SEEN_MAX)
-  return { enabled: local.enabled, known, seen }
+
+  // Only pending local mutations are merged into the stored feedback. A stale
+  // instance's whole snapshot is not authoritative, so an entry it loaded
+  // before another instance changed or evicted it cannot come back. The newest
+  // per-key `at` still wins among stored and pending.
+  const memoryResetAt = Math.max(stored.memoryResetAt, local.memoryResetAt)
+  const feedback = normalizeFeedback([...stored.feedback, ...pending], memoryResetAt).filter(
+    (entry) => !knownKeys.has(entry.key) && !knownKeys.has(memoryEntryKey(entry.text)),
+  )
+
+  return { enabled: local.enabled, known, seen, feedback, memoryResetAt }
 }
 
 function readStoredForm(value: any): StoredForm | null {
@@ -503,11 +631,15 @@ async function migrateLegacyState(ctx: any, state: State, stored: any): Promise<
   const merged = mergeGlobal(latest, state)
   state.known = merged.known
   state.seen = merged.seen
+  state.feedback = merged.feedback
+  state.memoryResetAt = merged.memoryResetAt
   await ctx.storage.set(STATE_KEY, {
     version: STATE_VERSION,
     enabled: state.enabled,
     known: merged.known,
     seen: merged.seen,
+    feedback: merged.feedback,
+    memoryResetAt: merged.memoryResetAt,
   })
 }
 
@@ -524,6 +656,8 @@ async function loadState(ctx: any): Promise<State> {
     state.enabled = global.enabled
     state.known = global.known
     state.seen = global.seen
+    state.feedback = global.feedback
+    state.memoryResetAt = global.memoryResetAt
   }
   try {
     if (stored && typeof stored === "object" && (stored.sessions || stored.forms)) {
@@ -548,6 +682,17 @@ async function acquireSettingsWriteLease(): Promise<any> {
   throw new Error("settings write lease is held by another instance")
 }
 
+async function acquireMemoryWriteLease(): Promise<any> {
+  for (let attempt = 0; attempt < MEMORY_WRITE_ATTEMPTS; attempt++) {
+    const lease = await acquireCheckLease(MEMORY_WRITE_KEY, { ttlMs: MEMORY_WRITE_TTL_MS })
+    if (lease) return lease
+    if (attempt + 1 < MEMORY_WRITE_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, MEMORY_WRITE_RETRY_MS))
+    }
+  }
+  throw new Error("memory write lease is held by another instance")
+}
+
 async function readStoredSettings(ctx: any): Promise<Settings | null> {
   try {
     return readSettings(await ctx.storage.get(SETTINGS_KEY))
@@ -560,6 +705,7 @@ async function readStoredSettings(ctx: any): Promise<Settings | null> {
 function prune(state: State): void {
   state.known = state.known.slice(-KNOWN_MAX)
   state.seen = state.seen.slice(-SEEN_MAX)
+  state.feedback = normalizeFeedback(state.feedback, state.memoryResetAt)
   state.forms = state.forms.slice(-FORMS_MAX)
   const ids = Object.keys(state.sessions)
   if (ids.length <= SESSIONS_MAX) return
@@ -569,10 +715,18 @@ function prune(state: State): void {
 
 function avoidedTopics(state: State): string {
   const seen = state.seen.slice(-20)
+  const useful = feedbackTexts(state, "useful")
+  const dismissed = feedbackTexts(state, "not_useful")
   const known = state.known.slice(-20)
   return [
     "Previously offered notes (do not repeat):",
     seen.length ? seen.map((line) => `- ${line}`).join("\n") : "(none)",
+    "",
+    "Notes this person found useful (prefer similar):",
+    useful.length ? useful.map((entry) => `- ${entry}`).join("\n") : "(none)",
+    "",
+    "Notes this person dismissed (avoid similar):",
+    dismissed.length ? dismissed.map((entry) => `- ${entry}`).join("\n") : "(none)",
     "",
     "Topics the person said they already know (do not offer):",
     known.length ? known.map((line) => `- ${line}`).join("\n") : "(none)",
@@ -602,11 +756,26 @@ export default Plugin.define({
     state.enabled = options.enabled
 
     let saveChain = Promise.resolve()
+    // Feedback changes made by this instance that are not in shared storage
+    // yet. Only these are merged into the stored list; a loaded snapshot is not
+    // authoritative and must not resurrect entries another instance changed or
+    // evicted.
+    const pendingFeedback = new Map<string, FeedbackEntry>()
+
     const enqueue = (work: () => Promise<void>, label: string): Promise<void> => {
       saveChain = saveChain
         .then(work)
         .catch((error) => log(`${label} failed: ${String(error)}`))
       return saveChain
+    }
+
+    const enqueueStrict = (work: () => Promise<void>, label: string): Promise<void> => {
+      const run = saveChain.then(work)
+      saveChain = run.then(
+        () => undefined,
+        (error) => log(`${label} failed: ${String(error)}`),
+      )
+      return run
     }
 
     // Settings live under one versioned key and are applied over the config
@@ -664,40 +833,157 @@ export default Plugin.define({
       return work
     }
 
-    // `state` holds enabled/known/seen only. Session records and mobile forms
-    // each live under their own key so an instance that loaded earlier cannot
-    // overwrite the whole snapshot another instance just updated.
+    // `state` holds enabled/known/seen/feedback only. Session records and mobile
+    // forms each live under their own key so an instance that loaded earlier
+    // cannot overwrite the whole snapshot another instance just updated.
     const persistGlobal = (): Promise<void> => {
       prune(state)
       return enqueue(async () => {
-        let stored: GlobalState = { enabled: state.enabled, known: [], seen: [] }
+        // The read-merge-write spans instances, so `saveChain` alone is not
+        // enough. Hold the shared memory lease while reading, merging and
+        // writing so two distinct feedback entries cannot overwrite each other.
+        let lease: any = null
         try {
-          stored = readGlobal(await ctx.storage.get(STATE_KEY))
-        } catch (error) {
-          log(`state load for merge failed: ${String(error)}`)
+          lease = await acquireMemoryWriteLease()
+          let stored: GlobalState
+          try {
+            stored = readGlobal(await ctx.storage.get(STATE_KEY))
+          } catch (error) {
+            // Do not treat an unavailable record as an empty state: writing
+            // would delete every stored verdict. Leave everything for a retry.
+            log(`state load for merge failed: ${String(error)}`)
+            return
+          }
+          const pending = [...pendingFeedback.values()]
+          const merged = mergeGlobal(stored, state, pending)
+          state.known = merged.known
+          state.seen = merged.seen
+          state.feedback = merged.feedback
+          state.memoryResetAt = merged.memoryResetAt
+          await ctx.storage.set(STATE_KEY, {
+            version: STATE_VERSION,
+            enabled: state.enabled,
+            known: merged.known,
+            seen: merged.seen,
+            feedback: merged.feedback,
+            memoryResetAt: merged.memoryResetAt,
+          })
+          for (const entry of pending) {
+            if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
+          }
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`memory write lease release failed: ${String(error)}`)
+          }
         }
-        const merged = mergeGlobal(stored, state)
-        state.known = merged.known
-        state.seen = merged.seen
-        await ctx.storage.set(STATE_KEY, {
-          version: STATE_VERSION,
-          enabled: state.enabled,
-          known: merged.known,
-          seen: merged.seen,
-        })
       }, "state save")
+    }
+
+    // Explicit verdicts must not be acknowledged until the read-merge-write
+    // succeeds. Unlike `persistGlobal`, a read or write failure is propagated
+    // so the tool/RPC can report it; pending mutations stay for a retry.
+    const persistFeedback = (): Promise<void> => {
+      prune(state)
+      return enqueueStrict(async () => {
+        let lease: any = null
+        try {
+          lease = await acquireMemoryWriteLease()
+          const stored = readGlobal(await ctx.storage.get(STATE_KEY))
+          const pending = [...pendingFeedback.values()]
+          const merged = mergeGlobal(stored, state, pending)
+          await ctx.storage.set(STATE_KEY, {
+            version: STATE_VERSION,
+            enabled: state.enabled,
+            known: merged.known,
+            seen: merged.seen,
+            feedback: merged.feedback,
+            memoryResetAt: merged.memoryResetAt,
+          })
+          state.known = merged.known
+          state.seen = merged.seen
+          state.feedback = merged.feedback
+          state.memoryResetAt = merged.memoryResetAt
+          for (const entry of pending) {
+            if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
+          }
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`memory write lease release failed: ${String(error)}`)
+          }
+        }
+      }, "feedback save")
     }
 
     async function refreshGlobal(): Promise<void> {
       await saveChain
       try {
         const stored = readGlobal(await ctx.storage.get(STATE_KEY))
-        const merged = mergeGlobal(stored, state)
+        const pending = [...pendingFeedback.values()]
+        const merged = mergeGlobal(stored, state, pending)
         state.known = merged.known
         state.seen = merged.seen
+        state.feedback = merged.feedback
+        state.memoryResetAt = merged.memoryResetAt
       } catch (error) {
         log(`state refresh failed: ${String(error)}`)
       }
+    }
+
+    // `/ysk reset memory` is an explicit clear, filtered by the reset marker so
+    // stored or stale feedback cannot merge back in. Known and seen stay intact.
+    function resetFeedbackMemory(): Promise<void> {
+      const previousFeedback = state.feedback
+      const previousResetAt = state.memoryResetAt
+      const previousPending = new Map(pendingFeedback)
+      state.feedback = []
+      pendingFeedback.clear()
+      return enqueueStrict(async () => {
+        let lease: any = null
+        try {
+          lease = await acquireMemoryWriteLease()
+          // Never treat an unreadable shared record as empty: writing the
+          // default snapshot would erase known/seen written by another instance.
+          const stored = readGlobal(await ctx.storage.get(STATE_KEY))
+          const known = mergeLines(stored.known, state.known).slice(-KNOWN_MAX)
+          const knownKeys = new Set(known.map((line) => noteKey(line)))
+          const seen = mergeLines(stored.seen, state.seen)
+            .filter((line) => !knownKeys.has(noteKey(line)))
+            .slice(-SEEN_MAX)
+          const memoryResetAt = Math.max(
+            Date.now(),
+            state.memoryResetAt + 1,
+            stored.memoryResetAt + 1,
+            nextFeedbackAt(stored),
+          )
+          await ctx.storage.set(STATE_KEY, {
+            version: STATE_VERSION,
+            enabled: state.enabled,
+            known,
+            seen,
+            feedback: [],
+            memoryResetAt,
+          })
+          state.known = known
+          state.seen = seen
+          state.memoryResetAt = memoryResetAt
+        } catch (error) {
+          state.feedback = previousFeedback
+          state.memoryResetAt = previousResetAt
+          pendingFeedback.clear()
+          for (const [key, entry] of previousPending) pendingFeedback.set(key, entry)
+          throw error
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`memory write lease release failed: ${String(error)}`)
+          }
+        }
+      }, "memory reset")
     }
 
     function persistSession(sessionID: string, record: SessionRecord): Promise<void> {
@@ -754,6 +1040,43 @@ export default Plugin.define({
     const checking = createChecking()
     const waiting = new Map<string, string>()
 
+    function feedbackTag(value: unknown): string {
+      return value === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+    }
+
+    function feedbackVerdict(value: unknown): FeedbackVerdict | null {
+      return value === "useful" || value === "not_useful" ? value : null
+    }
+
+    // Feedback is a bounded in-context example, not training. A useful verdict
+    // replaces the topic's previous example; not_useful does the same in the
+    // opposite direction. Dismiss and Ask are neutral and never call this.
+    async function recordFeedback(
+      rawLine: string,
+      verdict: FeedbackVerdict,
+      tag?: unknown,
+    ): Promise<boolean> {
+      const line = String(rawLine ?? "").trim()
+      if (!line) return false
+      const text = memoryEntry({ line, tag: feedbackTag(tag) })
+      if (!text) return false
+      await refreshGlobal()
+      const key = noteKey(line)
+      const entry: FeedbackEntry = { key, text, verdict, at: nextFeedbackAt(state) }
+      state.feedback = normalizeFeedback(
+        [...state.feedback.filter((item) => item.key !== key), entry],
+        state.memoryResetAt,
+      )
+      pendingFeedback.set(key, entry)
+      try {
+        await persistFeedback()
+        return true
+      } catch (error) {
+        log(`feedback save failed: ${String(error)}`)
+        return false
+      }
+    }
+
     async function markKnownLine(raw: string, sessionID?: string): Promise<void> {
       const line = String(raw ?? "").trim()
       if (!line) return
@@ -763,6 +1086,10 @@ export default Plugin.define({
         state.known = [...state.known, line].slice(-KNOWN_MAX)
       }
       state.seen = state.seen.filter((item) => noteKey(item) !== key)
+      state.feedback = state.feedback.filter(
+        (entry) => entry.key !== key && memoryEntryKey(entry.text) !== key,
+      )
+      pendingFeedback.delete(key)
       await persistGlobal()
       if (sessionID && (await clearDesktopNote(sessionID, line))) {
         log(`desktop note cleared as known in ${sessionID}`)
@@ -791,8 +1118,25 @@ export default Plugin.define({
           body = formatStatus({ options, overrides: settings.overrides, checks: record.checks })
         } else if (action.kind === "help") {
           body = formatHelp()
+        } else if (action.kind === "memory") {
+          await refreshGlobal()
+          body = formatMemoryStatus({
+            useful: feedbackTexts(state, "useful"),
+            dismissed: feedbackTexts(state, "not_useful"),
+            known: state.known,
+            seen: state.seen,
+          })
         } else if (action.kind === "error") {
           body = formatChange(action, { options, overrides: settings.overrides })
+        } else if (action.kind === "reset" && action.memory) {
+          await refreshGlobal()
+          try {
+            await resetFeedbackMemory()
+            body = formatChange(action, { options, overrides: settings.overrides })
+          } catch (error) {
+            log(`memory reset failed: ${String(error)}`)
+            body = "Memory could not be cleared; nothing changed."
+          }
         } else {
           await refreshSettings()
           let patch: SettingsPatch
@@ -1286,10 +1630,32 @@ export default Plugin.define({
       await cancelInboxNote(sessionID, pending.inboxID)
       const instruction = typeof action === "object" ? action.text : ""
       if (action === "ask" || instruction) {
+        // Asking is neutral: the person wants an explanation or a check, not
+        // necessarily a positive signal for the observer.
         try {
           await ctx.session.prompt({ sessionID, text: askPrompt(pending.note, instruction) })
         } catch (error) {
           log(`mobile ask failed in ${sessionID}: ${safeError(error)}`)
+        }
+        return
+      }
+      if (action === "useful") {
+        try {
+          if (!(await recordFeedback(pending.note.line, "useful", pending.note.tag))) {
+            log(`mobile useful save failed in ${sessionID}`)
+          }
+        } catch (error) {
+          log(`mobile useful save failed in ${sessionID}: ${safeError(error)}`)
+        }
+        return
+      }
+      if (action === "not_useful") {
+        try {
+          if (!(await recordFeedback(pending.note.line, "not_useful", pending.note.tag))) {
+            log(`mobile dismissed save failed in ${sessionID}`)
+          }
+        } catch (error) {
+          log(`mobile dismissed save failed in ${sessionID}: ${safeError(error)}`)
         }
         return
       }
@@ -1300,6 +1666,8 @@ export default Plugin.define({
           log(`mobile known save failed in ${sessionID}: ${safeError(error)}`)
         }
       }
+      // `dismiss` and an empty answer clear the card without recording either
+      // verdict: acknowledging a note is not a judgment about its usefulness.
     }
 
     async function handleFormCancelled(formID: string, sessionID: string): Promise<void> {
@@ -1727,6 +2095,42 @@ export default Plugin.define({
               return { content: `Noted as known: ${line}` }
             },
           })
+
+          editor.add({
+            name: "you_should_know_feedback",
+            description:
+              "Record whether a You should know note was useful so the side observer prefers or avoids similar notes.",
+            input: {
+              type: "object",
+              properties: {
+                line: { type: "string", description: "The note line, or a distinctive part of it." },
+                verdict: {
+                  type: "string",
+                  enum: ["useful", "not_useful"],
+                  description: "Useful after acting on the note, or not_useful for noise.",
+                },
+                tag: {
+                  type: "string",
+                  enum: [TAG_YOU_SHOULD_KNOW, TAG_HEADS_UP],
+                  description: "The note tag, so the example keeps its label.",
+                },
+              },
+              required: ["line", "verdict"],
+              additionalProperties: false,
+            },
+            execute: async (input: any, context: any) => {
+              const line = String(input?.line ?? "").trim()
+              const verdict = feedbackVerdict(input?.verdict)
+              if (!line) return { content: "Nothing to record." }
+              if (!verdict) return { content: "Verdict must be useful or not_useful." }
+              const recorded = await recordFeedback(line, verdict, input?.tag)
+              return {
+                content: recorded
+                  ? `Recorded ${verdict}: ${line}`
+                  : "Feedback could not be recorded; the memory was left unchanged.",
+              }
+            },
+          })
         }),
       )
     } catch (error) {
@@ -1764,7 +2168,20 @@ export default Plugin.define({
           dismiss: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
             const line = String(input?.line ?? "").trim()
-            if (sessionID && line) await clearDesktopNote(sessionID, line)
+            const verdict = feedbackVerdict(input?.verdict)
+            if (sessionID && line) {
+              const pending = await readDesktopNote(sessionID)
+              const tag =
+                pending && noteKey(pending.line) === noteKey(line) ? pending.tag : undefined
+              // No verdict is the neutral Dismiss path: clear the note only.
+              if (verdict) {
+                const recorded = await recordFeedback(line, verdict, tag)
+                if (!recorded) {
+                  throw new Error("Feedback was not recorded; the note is still pending.")
+                }
+              }
+              await clearDesktopNote(sessionID, line)
+            }
             return { ok: true }
           },
           presence: async (input: any) => {

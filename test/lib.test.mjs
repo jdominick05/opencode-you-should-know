@@ -10,6 +10,8 @@ import {
   createChecking,
   formatNote,
   inScope,
+  memoryEntry,
+  memoryEntryKey,
   noteKey,
   noteWasIgnored,
   parseNote,
@@ -234,4 +236,30 @@ test("clipText counts code points and adds an ellipsis", () => {
   assert.equal(clipText("short", 10), "short")
   assert.equal(clipText("abcdef", 4), "abc\u2026")
   assert.equal(clipText("a\ud83d\ude00b", 2), "a\u2026")
+})
+
+test("memory entries are tag-prefixed and capped at 120 characters", () => {
+  assert.equal(
+    memoryEntry({ line: "Rotate the signing key.", tag: "Heads up" }),
+    "Heads up: Rotate the signing key.",
+  )
+  assert.equal(
+    memoryEntry({ line: "A plain note.", tag: "unknown" }),
+    "You should know: A plain note.",
+  )
+  assert.equal(memoryEntry({ line: "" }), "")
+
+  const long = memoryEntry({ line: "x".repeat(300), tag: "Heads up" })
+  assert.ok(long.length <= 120, `entry is ${long.length} characters`)
+  assert.ok(long.startsWith("Heads up: "))
+  assert.ok(long.endsWith("\u2026"))
+})
+
+test("the legacy feedback key strips the tag and ignores case and punctuation", () => {
+  assert.equal(memoryEntryKey("heads up: Rotate the signing key!"), noteKey("Rotate the signing key"))
+  assert.equal(
+    memoryEntryKey("You should know: Rotate the signing key"),
+    noteKey("rotate the signing key."),
+  )
+  assert.equal(memoryEntryKey(""), "")
 })

@@ -17,6 +17,7 @@ import {
   applyListChange,
   applyOverrides,
   formatHelp,
+  formatMemoryStatus,
   formatModelRef,
   formatStatus,
   mergeSettings,
@@ -411,6 +412,9 @@ test("command parsing handles status, help, sets, lists and resets", () => {
     all: false,
     key: "afk",
   })
+  assert.deepEqual(parseCommand("memory"), { kind: "memory" })
+  assert.deepEqual(parseCommand("reset memory"), { kind: "reset", all: false, memory: true })
+  assert.deepEqual(parseCommand("reset all"), { kind: "reset", all: true })
 })
 
 test("invalid values are refused with the accepted range and no action", () => {
@@ -436,6 +440,8 @@ test("invalid values are refused with the accepted range and no action", () => {
     ["projects add", "absolute"],
     ["projects maybe /work/app", "add, remove or set"],
     ["reset unknown", "Unknown setting"],
+    ["memory extra", "memory takes no arguments"],
+    ["reset memory extra", "reset memory takes no more arguments"],
     ["maxChecks 10 extra", "maxChecks"],
     ["nonsense", "Unknown setting"],
   ]
@@ -508,10 +514,30 @@ test("status and help never print a path and mark overrides", () => {
     "/ysk transcript <8000-200000>",
     "/ysk projects add|remove|set <absolute path>",
     "/ysk exclude add|remove|set <absolute path>",
+    "/ysk memory — show useful, dismissed, known and seen counts",
     "/ysk reset [key|all]",
+    "/ysk reset memory",
   ]) {
     assert.ok(help.includes(form), form)
   }
+  assert.match(help, /reset all clears settings overrides only/)
+})
+
+test("memory status shows counts only and never a note or path", () => {
+  const status = formatMemoryStatus({
+    useful: ["Heads up: /work/private/rotating-key note."],
+    dismissed: ["You should know: A noisy note."],
+    known: ["A known topic.", "/work/private/another."],
+    seen: ["A seen note."],
+  })
+  assert.match(status, /^You should know memory$/m)
+  assert.match(status, /^useful: 1$/m)
+  assert.match(status, /^dismissed: 1$/m)
+  assert.match(status, /^known: 2$/m)
+  assert.match(status, /^seen: 1$/m)
+  assert.match(status, /Nothing is trained or uploaded/)
+  assert.equal(status.includes("/work/private"), false, "status must not print a path")
+  assert.equal(status.includes("rotating-key"), false, "status must not print a note")
 })
 
 test("the observer model normalizer accepts strings and objects with one rule set", () => {
@@ -653,6 +679,186 @@ test("a settings card is not treated as an ignored observer note", () => {
     ]),
     false,
   )
+})
+
+test("legacy useful and dismissed arrays migrate into feedback entries", async () => {
+  const storage = memoryStorage({
+    state: {
+      version: 2,
+      enabled: true,
+      known: [],
+      seen: [],
+      useful: ["Heads up: Legacy useful."],
+      dismissed: ["You should know: Legacy dismissed."],
+    },
+  })
+  const context = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    const before = await runCommand(context, "memory")
+    assert.match(before.text, /^useful: 1$/m)
+    assert.match(before.text, /^dismissed: 1$/m)
+
+    await context.state.tools.you_should_know_feedback.execute(
+      { line: "A new useful note.", verdict: "useful", tag: "Heads up" },
+      { sessionID: SESSION },
+    )
+    await until(
+      () => (storage.values.get("state")?.feedback ?? []).length === 3,
+      "the migrated feedback entries",
+    )
+    const entries = storage.values.get("state")?.feedback ?? []
+    assert.deepEqual(
+      entries.map((entry) => entry.text).sort(),
+      [
+        "Heads up: A new useful note.",
+        "Heads up: Legacy useful.",
+        "You should know: Legacy dismissed.",
+      ],
+    )
+  } finally {
+    await teardown()
+  }
+})
+
+test("memory command shows counts and reset memory clears only feedback", async () => {
+  const storage = memoryStorage({
+    state: {
+      version: 2,
+      enabled: true,
+      known: ["A known topic."],
+      seen: ["A previously offered note."],
+      useful: [],
+      dismissed: [],
+    },
+  })
+  const context = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await context.state.tools.you_should_know_feedback.execute(
+      { line: "A useful note.", verdict: "useful", tag: "Heads up" },
+      { sessionID: SESSION },
+    )
+    await context.state.tools.you_should_know_feedback.execute(
+      { line: "A dismissed note.", verdict: "not_useful", tag: "You should know" },
+      { sessionID: SESSION },
+    )
+
+    const before = await runCommand(context, "memory")
+    assert.match(before.text, /^useful: 1$/m)
+    assert.match(before.text, /^dismissed: 1$/m)
+    assert.match(before.text, /^known: 1$/m)
+    assert.match(before.text, /^seen: 1$/m)
+    assert.equal(before.text.includes("A useful note"), false, "memory status is counts only")
+
+    const reset = await runCommand(context, "reset memory")
+    assert.equal(
+      reset.text,
+      "Memory cleared: useful and dismissed are empty; known and seen are unchanged.",
+    )
+    const after = await runCommand(context, "memory")
+    assert.match(after.text, /^useful: 0$/m)
+    assert.match(after.text, /^dismissed: 0$/m)
+    assert.match(after.text, /^known: 1$/m)
+    assert.match(after.text, /^seen: 1$/m)
+    assert.equal(storage.values.get("state")?.known?.length, 1)
+    assert.equal(storage.values.get("state")?.seen?.length, 1)
+
+    // reset all keeps its settings-only meaning and does not clear memory.
+    const all = await runCommand(context, "reset all")
+    assert.match(all.text, /All overrides cleared/)
+    const final = await runCommand(context, "memory")
+    assert.match(final.text, /^known: 1$/m)
+    assert.match(final.text, /^seen: 1$/m)
+    assert.equal(settingsWrites(storage), 1, "only reset all writes the settings record")
+
+    const reloaded = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+    const teardownReloaded = await plugin.setup(reloaded.ctx)
+    try {
+      const afterReload = await runCommand(reloaded, "memory")
+      assert.match(afterReload.text, /^useful: 0$/m)
+      assert.match(afterReload.text, /^dismissed: 0$/m)
+      assert.match(afterReload.text, /^known: 1$/m)
+      assert.match(afterReload.text, /^seen: 1$/m)
+    } finally {
+      await teardownReloaded()
+    }
+  } finally {
+    await teardown()
+  }
+})
+
+test("a failed memory reset reports failure and keeps the feedback", async () => {
+  const storage = memoryStorage()
+  const originalSet = storage.set.bind(storage)
+  let failStateWrite = false
+  storage.set = async (key, value) => {
+    if (failStateWrite && key === "state") throw new Error("state write failed")
+    return originalSet(key, value)
+  }
+  const context = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await context.state.tools.you_should_know_feedback.execute(
+      { line: "A useful note that must survive a failed reset.", verdict: "useful", tag: "Heads up" },
+      { sessionID: SESSION },
+    )
+    await until(
+      () => (storage.values.get("state")?.feedback ?? []).length === 1,
+      "the useful entry",
+    )
+
+    failStateWrite = true
+    const reset = await runCommand(context, "reset memory")
+    assert.equal(reset.text, "Memory could not be cleared; nothing changed.")
+    failStateWrite = false
+
+    const after = await runCommand(context, "memory")
+    assert.match(after.text, /^useful: 1$/m)
+    assert.equal((storage.values.get("state")?.feedback ?? []).length, 1)
+  } finally {
+    failStateWrite = false
+    await teardown()
+  }
+})
+
+test("a failed memory reset read preserves a known topic from another instance", async () => {
+  const storage = memoryStorage()
+  const baseGet = storage.get.bind(storage)
+  let failStateRead = false
+  storage.get = async (key) => {
+    if (failStateRead && key === "state") throw new Error("state read failed")
+    return baseGet(key)
+  }
+
+  const first = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    const knownLine = "A topic known before the failed reset."
+    await first.state.tools.you_should_know_mark_known.execute({ line: knownLine }, { sessionID: SESSION })
+    await until(
+      () => (storage.values.get("state")?.known ?? []).includes(knownLine),
+      "the known topic",
+    )
+
+    const second = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      failStateRead = true
+      const reset = await runCommand(second, "reset memory")
+      assert.equal(reset.text, "Memory could not be cleared; nothing changed.")
+      failStateRead = false
+
+      const after = await runCommand(second, "memory")
+      assert.match(after.text, /^known: 1$/m)
+      assert.equal((storage.values.get("state")?.known ?? []).includes(knownLine), true)
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    failStateRead = false
+    await teardownFirst()
+  }
 })
 
 test("status reports checks used and the command posts a settings card", async () => {

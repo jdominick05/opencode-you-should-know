@@ -14,6 +14,9 @@ export const MAX_LINE_CHARS = 240
 export const MAX_EXPLANATION_CHARS = 4000
 export const SEEN_MAX = 50
 export const KNOWN_MAX = 50
+export const USEFUL_MAX = 12
+export const DISMISSED_MAX = 12
+export const MEMORY_ENTRY_CHARS = 120
 export const SESSIONS_MAX = 200
 
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g
@@ -182,6 +185,33 @@ export function noteKey(line) {
 export function clipText(value, max) {
   const chars = [...String(value ?? "")]
   return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("")}\u2026`
+}
+
+/**
+ * One bounded feedback example for the observer prompt: `tag: line`, capped at
+ * 120 characters. An empty line returns an empty string.
+ *
+ * @param {{ line?: unknown, tag?: unknown } | null | undefined} note
+ */
+export function memoryEntry(note) {
+  const line = collapse(note?.line)
+  if (!line) return ""
+  const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+  const prefix = `${tag}: `
+  return `${prefix}${clipText(line, MEMORY_ENTRY_CHARS - [...prefix].length)}`
+}
+
+/**
+ * The dedupe key for a stored feedback entry. The known tag prefix is removed
+ * before applying `noteKey`, so `Heads up: Rotate the key` and
+ * `You should know: Rotate the key` are the same topic.
+ *
+ * @param {string} entry
+ */
+export function memoryEntryKey(entry) {
+  const text = String(entry ?? "").trim()
+  const match = /^(?:you should know|heads up)\s*:\s*/i.exec(text)
+  return noteKey(match ? text.slice(match[0].length) : text)
 }
 
 /**

@@ -34,10 +34,11 @@ returns the note or says nothing cleared the bar.
 ## The pill stays after I close the card
 
 That is the desktop note contract. The close button hides the card; it does not
-dismiss the note. Use **Dismiss** to clear it, **Knew this** to clear it and stop
-offering the topic, or **Ask agent** to copy it into the composer and clear it.
-The pill stays until one of those actions, across prompts, image pastes and
-plugin reloads.
+dismiss the note. Use **Useful** to record a positive example and clear it,
+**Not useful** to record a negative example and clear it, **Knew this** to stop
+offering the topic, **Ask agent** to copy it into the composer (neutral), or
+**Dismiss** to clear it neutrally. The pill stays until one of those actions,
+across prompts, image pastes and plugin reloads.
 
 ## The desktop note disappeared when I sent a prompt
 
@@ -53,9 +54,10 @@ the GUI bundle is the current `dist/gui-experimental.cjs`.
 The presence heartbeat adopts the latest queued plugin note from the session
 inbox into the desktop pending store, cancels the inbox item, clears its waiting
 marker and cancels its paired mobile form. The note then behaves like any other
-desktop note: it survives prompts and is cleared by **Ask agent**, **Knew this**
-or **Dismiss**. If the inbox cancel fails, the sticky copy is withdrawn and the
-next heartbeat retries, so the note is not both sticky and queued.
+desktop note: it survives prompts and is cleared by **Useful**, **Ask agent**,
+**Knew this**, **Not useful** or **Dismiss**. If the inbox cancel fails, the
+sticky copy is withdrawn and the next heartbeat retries, so the note is not both
+sticky and queued.
 
 ## Checks stop after a long session or a compaction
 
@@ -105,13 +107,13 @@ expecting a phone form for the same session.
 
 ## The mobile form did not go away
 
-The plugin cancels the form when the desktop card is dismissed, marked known or
-asked, when the inbox note is delivered, when its queued note is adopted into the
-desktop pending store as the session mounts, or when the form is closed on the
-phone. Presence alone leaves a form for another note for you to close on the
-phone. Closing it sends `form.cancelled`, which also cancels the queued inbox
-note. A free-text answer is sent to the agent with the note; an empty answer
-dismisses the note.
+The plugin cancels the form when the desktop card is dismissed, marked useful,
+marked not useful, marked known or asked, when the inbox note is delivered, when
+its queued note is adopted into the desktop pending store as the session mounts,
+or when the form is closed on the phone. Presence alone leaves a form for another note
+for you to close on the phone. Closing it sends `form.cancelled`, which also
+cancels the queued inbox note. A free-text answer is sent to the agent with the
+note; an empty answer dismisses the note neutrally.
 
 A desktop note never creates a mobile form, even if desktop presence expires
 while it is pending. It stays plugin-local on the desktop for you to answer when
@@ -150,6 +152,11 @@ mobile form paths.
 Notes that were already pending when you enabled AFK are not triaged
 retroactively. Answer or dismiss those as before.
 
+While triaging, the main agent is told to call `you_should_know_feedback` with
+`useful` after acting or `not_useful` for noise. That records a bounded example
+for the next observer prompt; it is not training. Use `/ysk reset memory` if a
+triage verdict was wrong.
+
 ## AFK is on but I do not see a note card
 
 AFK does not create the synthetic inbox note or the mobile form. It sends the
@@ -179,15 +186,41 @@ when you send.
 - Set `enabled: false` when you do not want it.
 - Turn off `afk`; each note then costs only the side call instead of a
   main-agent triage turn.
+- Feedback memory is bounded and small (at most about 2,900 characters), but
+  `/ysk reset memory` removes even that if you want the absolute minimum prompt.
 - Run `node scripts/cost-estimate.mjs` with your transcript cap and expected
   checks. At the default cadence, checks are about
   `1 + floor((assistant messages - 8) / 6)`.
+
+## Feedback memory is not what I want
+
+The observer keeps up to 12 useful and 12 dismissed examples, each `tag: line`
+capped at 120 characters. `/ysk memory` shows counts only. `/ysk reset memory`
+clears the feedback entries; `known` and `seen` stay, and `/ysk reset all`
+remains settings-only. **Ask agent**, custom mobile text and **Dismiss** are
+neutral and record nothing, so asking for an explanation or clearing a note does
+not teach the observer. Only **Useful**, **Not useful** and AFK `useful`/
+`not_useful` record a verdict.
+
+## A verdict could not be recorded
+
+Explicit **Useful**/**Not useful** and the AFK feedback tool acknowledge only
+after the state read-merge-write succeeds. If plugin storage is temporarily
+unavailable, the pending mutation is kept for retry, the desktop note is left
+pending so you can act again, and the tool reports failure instead of claiming
+the verdict was recorded. A neutral **Dismiss**/**Ask agent** clears the note
+without needing a feedback write.
+
+`/ysk reset memory` also reads the shared state before writing. If that read
+fails it reports `Memory could not be cleared; nothing changed.` and leaves the
+stored feedback, known and seen entries untouched.
 
 ## The same topic keeps appearing
 
 The dedupe key ignores case, whitespace and trailing sentence punctuation, but
 `seen` is bounded to 50 notes. Very old topics can return. Use `Knew this` to
-add a topic to `known`; the observer is told not to offer it again.
+add a topic to `known`; the observer is told not to offer it again. Feedback
+memory biases future notes but does not replace the `seen`/`known` dedupe.
 
 ## The note is too long or too short
 
