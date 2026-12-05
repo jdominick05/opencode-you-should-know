@@ -2,18 +2,16 @@
 
 ## State
 
-- Package version: `0.7.0`.
-- `0.6.0` is live on npm. `0.7.0` is the release in issue #33; after merge,
-  `publish.yml` publishes it and `latest` moves to `0.7.0`. The OIDC trusted
+- Package version: `0.8.0`.
+- `0.7.0` is live on npm. `0.8.0` is the release in issue #37; after merge,
+  `publish.yml` publishes it and `latest` moves to `0.8.0`. The OIDC trusted
   publisher for `jdominick05/opencode-you-should-know` is active.
 - The pre-scrub versions are gone: `0.0.0-stage`, `0.1.0` and `0.1.1` were
-  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0` and
-  `0.6.0`, and adds `0.7.0` on publish.
+  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`,
+  `0.6.0` and `0.7.0`, and adds `0.8.0` on publish.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
-- Issue #35 (`feat/35-feedback-memory`): bounded feedback memory; PR #36.
-  This branch is unreleased and does not change the package version.
 
-## What landed (issue #35, unreleased)
+## What landed (0.8.0)
 
 - Bounded in-context learning: one global feedback entry list of
   `{ key, text, verdict, at }`; prompt views hold at most 12 useful and 12
@@ -98,8 +96,8 @@
 
 ## Next step
 
-1. Merge the `0.7.0` release PR (issue #33), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.7.0` and provenance
+1. Merge the `0.8.0` release PR (issue #37), run `publish.yml` on `main`, then
+   verify `npm view opencode-you-should-know version` is `0.8.0` and provenance
    is present.
 2. Then 1.0.0: set the release criteria and flip the docs-check early-access
    marker to stable wording.
@@ -111,8 +109,8 @@
   pre-scrub versions `0.0.0-stage`, `0.1.0` and `0.1.1` were removed; only clean
   versions remain.
 - Versioning is feature-driven while pre-1.0: a feature bumps the minor
-  (`0.7.0` -> `0.8.0`), a fix or docs-only release bumps the patch
-  (`0.7.x`), and a major release is `x.0.0`. Do not ship a feature in a patch.
+  (`0.8.0` -> `0.9.0`), a fix or docs-only release bumps the patch
+  (`0.8.x`), and a major release is `x.0.0`. Do not ship a feature in a patch.
   The `0.1.x` history predates this rule.
 - The observer is project-allowlisted, not global.
 - The desktop note is a GUI `ComposerPill` backed by plugin-local
