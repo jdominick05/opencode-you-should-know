@@ -3,13 +3,29 @@
 ## State
 
 - Package version: `0.6.0`.
-- `0.5.0` is live on npm. `0.6.0` is the release in issue #29; after merge,
-  `publish.yml` publishes it and `latest` moves to `0.6.0`. The OIDC trusted
-  publisher for `jdominick05/opencode-you-should-know` is active.
+- `0.6.0` is live on npm and `latest` points at it. The OIDC trusted publisher
+  for `jdominick05/opencode-you-should-know` is active.
 - The pre-scrub versions are gone: `0.0.0-stage`, `0.1.0` and `0.1.1` were
-  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0` and `0.5.0`,
-  and adds `0.6.0` on publish.
+  unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0` and
+  `0.6.0`.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
+
+## In flight (issue #31)
+
+- Branch: `feat/31-unlimited-checks`; PR: pending local verification.
+- `maxChecks` defaults to `0` (unlimited). A positive `1..200` remains an
+  optional safety cap; `/ysk maxChecks 0` sets unlimited, status shows
+  `checks: N` when unlimited and `checks: N / cap` when capped.
+- The recommended config drops `maxChecks`. The token controls stay
+  `maxTranscriptChars` (recommended 20000), `minMessages: 8`, `every: 6`, the
+  one-note-per-session guard, ignored-note backoff, the check lease and
+  `observerModel`.
+- Cost docs show per-check and per-100-message estimates and explain that an
+  uncapped session's total cost scales with its length.
+- Tests prove 21 automatic checks at `0` and a stop at a positive cap; the
+  settings demo shows unlimited and capped status.
+- Verification: `npm test` (129), all six demos, docs-check, privacy scan and
+  `npm run build:gui`.
 
 ## What landed (0.6.0)
 
@@ -58,12 +74,13 @@
 
 ## Next step
 
-1. Merge the `0.6.0` release PR (issue #29), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.6.0` and provenance
-   is present.
-2. Then 1.0.0: set the release criteria and flip the docs-check early-access
+1. Review and merge issue #31 with the head-bound gate. Do not bump the version
+   or publish from the PR.
+2. After #31 merges, cut the feature release (`0.7.0`) with the release docs
+   pass.
+3. Then 1.0.0: set the release criteria and flip the docs-check early-access
    marker to stable wording.
-3. Keep the release docs pass for every release.
+4. Keep the release docs pass for every release.
 
 ## Decisions not to relitigate
 
@@ -95,8 +112,11 @@
   command lease is the duplicate-handler fallback.
 - `observerModel` is global; a failed configured call does not fall back to the
   session model.
-- A side call over 90 seconds is counted against `maxChecks` and posts nothing;
-  the abort signal is passed where supported.
+- There is no default total check cap: `maxChecks: 0` is unlimited. A positive
+  `1..200` is an optional safety stop. Per-check and per-session cost are bounded
+  by `maxTranscriptChars` and the cadence, not by a hard default check count.
+- A side call over 90 seconds is counted as a check and posts nothing; the abort
+  signal is passed where supported.
 - AFK is a global manual toggle for new notes only. The main agent triages with
   its own model, context and tools; `observerModel` still only affects the side
   call. A prompt failure falls back to the inbox note/form. AFK can make changes

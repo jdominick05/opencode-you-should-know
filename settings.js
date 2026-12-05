@@ -16,7 +16,7 @@ export const SETTINGS_WRITE_KEY = "settings:write"
 export const SETTING_LIMITS = {
   every: { min: 2, max: 100 },
   minMessages: { min: 2, max: 100 },
-  maxChecks: { min: 1, max: 200 },
+  maxChecks: { min: 0, max: 200 },
   maxTranscriptChars: { min: 8_000, max: 200_000 },
 }
 
@@ -72,7 +72,7 @@ const USAGE = {
   observerModel: "/ysk observerModel <provider/model>",
   every: "/ysk every <2-100>",
   minMessages: "/ysk minMessages <2-100>",
-  maxChecks: "/ysk maxChecks <1-200>",
+  maxChecks: "/ysk maxChecks <0-200> (0 = unlimited)",
   maxTranscriptChars: "/ysk transcript <8000-200000>",
   projects: "/ysk projects add|remove|set <absolute path>",
   exclude: "/ysk exclude add|remove|set <absolute path>",
@@ -433,8 +433,9 @@ export function parseCommand(text) {
 }
 
 /**
- * The `checks / maxChecks` status card. Only counts are shown for project
- * paths; no machine path, token or secret appears here.
+ * The checks status card. A positive `maxChecks` shows `checks / cap`; `0`
+ * (the default) is unlimited and shows the count alone. Only counts are shown
+ * for project paths; no machine path, token or secret appears here.
  *
  * @param {{
  *   options: { enabled: boolean, mobileForms: boolean, afk: boolean, observerModel?: { providerID: string, id: string, variant?: string }, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
@@ -455,7 +456,7 @@ export function formatStatus(input) {
     "You should know settings",
     "",
     `enabled: ${options.enabled ? "on" : "off"}${mark("enabled")}`,
-    `checks: ${checks} / ${options.maxChecks}`,
+    options.maxChecks > 0 ? `checks: ${checks} / ${options.maxChecks}` : `checks: ${checks}`,
     `cadence: first at ${options.minMessages}, then every ${options.every} assistant messages`,
     `transcript: ${options.maxTranscriptChars} characters${mark("maxTranscriptChars")}`,
     `mobile forms: ${options.mobileForms ? "on" : "off"}${mark("mobileForms")}`,
@@ -484,7 +485,7 @@ export function formatHelp() {
     "/ysk observerModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
-    "/ysk maxChecks <1-200>",
+    "/ysk maxChecks <0-200> (0 = unlimited)",
     "/ysk transcript <8000-200000>",
     "/ysk projects add|remove|set <absolute path>",
     "/ysk exclude add|remove|set <absolute path>",
@@ -540,6 +541,9 @@ export function formatChange(action, state) {
     if (action.key === "enabled" || action.key === "mobileForms" || action.key === "afk") {
       return `${LABELS[action.key]} ${action.value ? "on" : "off"} (override).`
     }
+    if (action.key === "maxChecks" && action.value === 0) {
+      return "maxChecks set to unlimited (override)."
+    }
     return `${LABELS[action.key]} set to ${action.value} (override).`
   }
   if (action.kind === "list") {
@@ -564,6 +568,9 @@ export function formatChange(action, state) {
     }
     if (key === "enabled" || key === "mobileForms" || key === "afk") {
       return `${LABELS[key]} reset to config: ${options[key] ? "on" : "off"}.`
+    }
+    if (key === "maxChecks" && options.maxChecks === 0) {
+      return "maxChecks reset to config: unlimited."
     }
     const suffix = key === "maxTranscriptChars" ? " characters" : ""
     return `${LABELS[key]} reset to config: ${options[key]}${suffix}.`

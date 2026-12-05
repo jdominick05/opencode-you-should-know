@@ -23,8 +23,9 @@ single GUI file. Rebuild it with `npm run build:gui`.
    schedules the check and returns, so the session goes idle and accepts
    steers.
 2. The background check skips the session if it is disabled, is a subagent, is
-   outside the project allowlist, is under the cadence, has hit `maxChecks`, has
-   a pending desktop note, or is in ignored-note backoff. A waiting inbox note is
+   outside the project allowlist, is under the cadence, has reached a positive
+   `maxChecks` safety cap, has a pending desktop note, or is in ignored-note
+   backoff. A waiting inbox note is
    reconciled against the real inbox first: if the tracked item is gone, the
    stale marker is cleared and the check continues.
 3. It reads the session context and flattens it into a transcript, keeping the
@@ -178,4 +179,7 @@ password from every log and error.
 - It uses the session's current model unless `observerModel` selects a separate
   model for the side call.
 - It checks at idle, so a long single-turn loop waits until the turn ends.
+- There is no total check cap by default: `maxChecks: 0` is unlimited, so total
+  spend grows with session length. A positive `maxChecks` is an optional hard
+  stop. The per-check transcript cap and cadence remain the token controls.
 - The note is capped by the parser, not by a separate severity model.

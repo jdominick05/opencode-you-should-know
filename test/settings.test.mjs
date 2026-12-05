@@ -334,6 +334,7 @@ test("command parsing handles status, help, sets, lists and resets", () => {
   assert.deepEqual(parseCommand("   "), { kind: "status" })
   assert.deepEqual(parseCommand("help"), { kind: "help" })
   assert.deepEqual(parseCommand("maxChecks 10"), { kind: "set", key: "maxChecks", value: 10 })
+  assert.deepEqual(parseCommand("maxChecks 0"), { kind: "set", key: "maxChecks", value: 0 })
   assert.deepEqual(parseCommand("transcript 30000"), {
     kind: "set",
     key: "maxTranscriptChars",
@@ -414,10 +415,9 @@ test("command parsing handles status, help, sets, lists and resets", () => {
 
 test("invalid values are refused with the accepted range and no action", () => {
   const cases = [
-    ["maxChecks 0", "1 to 200"],
-    ["maxChecks 201", "1 to 200"],
-    ["maxChecks 1.5", "1 to 200"],
-    ["maxChecks ten", "1 to 200"],
+    ["maxChecks 201", "0 to 200"],
+    ["maxChecks 1.5", "0 to 200"],
+    ["maxChecks ten", "0 to 200"],
     ["transcript 7999", "8000 to 200000"],
     ["transcript 200001", "8000 to 200000"],
     ["every 1", "2 to 100"],
@@ -473,6 +473,13 @@ test("status and help never print a path and mark overrides", () => {
   assert.match(status, /enabled: on/)
   assert.match(status, /checks: 3 \/ 10/)
   assert.match(status, /cadence: first at 8, then every 6/)
+  const unlimited = formatStatus({
+    options: { ...options, maxChecks: 0 },
+    overrides: { maxChecks: 0 },
+    checks: 3,
+  })
+  assert.match(unlimited, /^checks: 3$/m)
+  assert.doesNotMatch(unlimited, /checks: 3 \//)
   assert.match(status, /transcript: 60000 characters/)
   assert.match(status, /mobile forms: on \(override\)/)
   assert.match(status, /afk: on \(override\)/)
@@ -497,7 +504,7 @@ test("status and help never print a path and mark overrides", () => {
     "/ysk observerModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
-    "/ysk maxChecks <1-200>",
+    "/ysk maxChecks <0-200> (0 = unlimited)",
     "/ysk transcript <8000-200000>",
     "/ysk projects add|remove|set <absolute path>",
     "/ysk exclude add|remove|set <absolute path>",
@@ -660,11 +667,11 @@ test("status reports checks used and the command posts a settings card", async (
     assert.equal(card.metadata.source, PLUGIN_NAME)
     assert.equal(card.metadata.kind, "settings")
     assert.equal(card.resume, false)
-    assert.match(card.text, /checks: 1 \/ 20/)
+    assert.match(card.text, /^checks: 1$/m)
     assert.match(card.text, /overrides: none/)
 
     const help = await runCommand(context, "help")
-    assert.match(help.text, /\/ysk maxChecks <1-200>/)
+    assert.match(help.text, /\/ysk maxChecks <0-200> \(0 = unlimited\)/)
   } finally {
     await teardown()
   }
@@ -772,7 +779,6 @@ test("refused values change nothing and write no settings", async () => {
   const teardown = await plugin.setup(context.ctx)
   try {
     for (const text of [
-      "maxChecks 0",
       "maxChecks 201",
       "transcript 7999",
       "every 1",
@@ -824,6 +830,39 @@ test("settings persist across a plugin reload", async () => {
     const reset = await runCommand(second, "")
     assert.match(reset.text, /transcript: 60000 characters/)
     assert.doesNotMatch(reset.text, /transcript: 60000 characters \(override\)/)
+  } finally {
+    await teardownSecond()
+  }
+})
+
+test("maxChecks 0 sets unlimited, persists and resets to a positive config cap", async () => {
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2, maxChecks: 20 }
+  const first = makeContext({ storage, options })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    const set = await runCommand(first, "maxChecks 0")
+    assert.equal(set.text, "maxChecks set to unlimited (override).")
+    const status = await runCommand(first, "")
+    assert.match(status.text, /^checks: 0$/m)
+    assert.match(status.text, /overrides: maxChecks/)
+    assert.equal(storageOverrides(storage).maxChecks, 0)
+  } finally {
+    await teardownFirst()
+  }
+
+  const second = makeContext({ storage, options })
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const status = await runCommand(second, "")
+    assert.match(status.text, /^checks: 0$/m)
+    assert.match(status.text, /overrides: maxChecks/)
+
+    const reset = await runCommand(second, "reset maxChecks")
+    assert.equal(reset.text, "maxChecks reset to config: 20.")
+    const capped = await runCommand(second, "")
+    assert.match(capped.text, /^checks: 0 \/ 20$/m)
+    assert.doesNotMatch(capped.text, /maxChecks/)
   } finally {
     await teardownSecond()
   }
