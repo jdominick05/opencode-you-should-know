@@ -10,7 +10,7 @@
   unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0` and
   `0.6.0`, and adds `0.7.0` on publish.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
-- Issue #35 (`feat/35-feedback-memory`): bounded feedback memory; PR pending.
+- Issue #35 (`feat/35-feedback-memory`): bounded feedback memory; PR #36.
   This branch is unreleased and does not change the package version.
 
 ## What landed (issue #35, unreleased)
