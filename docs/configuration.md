@@ -103,8 +103,8 @@ by key and newest timestamp, and do not depend on a project.
   clear the note and record nothing. An empty form answer also dismisses
   neutrally.
 
-A later opposite verdict moves the line to the newest list and removes the older
-copy, so duplicate verdicts do not grow the lists. There is no training,
+A later opposite verdict moves the topic to the newest position, so duplicate
+verdicts do not grow the views. There is no training,
 embedding, vector store or external memory service: the lists are sent as
 in-context examples in the observer prompt, at a small per-check token cost.
 They are local and resettable with `/ysk reset memory`. `/ysk memory` shows
