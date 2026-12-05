@@ -61,6 +61,7 @@ config remains the default.
 |---|---|
 | `/ysk` | Status: enabled, checks used (with the cap when one is set), cadence, transcript cap, mobile forms, allowlist/exclude counts, and which keys are overrides. |
 | `/ysk help` | The accepted forms. |
+| `/ysk memory` | Counts for useful, dismissed, known and seen. The examples themselves are not printed. |
 | `/ysk enabled on\|off` | Turn automatic checks on or off. |
 | `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
 | `/ysk afk on\|off` | Hand new notes to the main agent instead of waiting for a card. |
@@ -71,7 +72,8 @@ config remains the default.
 | `/ysk transcript <8000-200000>` | Transcript characters sent to the side model. |
 | `/ysk projects add\|remove\|set <absolute path>` | Change the allowlist. `add` and `remove` keep the other entries; `set` replaces the list with one path. |
 | `/ysk exclude add\|remove\|set <absolute path>` | Change the exclusion list the same way. |
-| `/ysk reset [key\|all]` | Remove one override, or all of them, and fall back to the config. |
+| `/ysk reset [key\|all]` | Remove one settings override, or all of them, and fall back to the config. This does not clear feedback memory. |
+| `/ysk reset memory` | Clear the useful and dismissed feedback examples; known and seen stay. |
 
 Overrides are versioned under one storage key with an `updatedAt`. Every loaded
 plugin instance re-reads them before a check, so a change applies without a
@@ -83,6 +85,30 @@ an unknown boolean, a relative path or an unknown form is refused with the
 accepted range; no partial write is made. Status and confirmations report counts
 and override keys, not project paths.
 
+## Feedback memory
+
+The observer keeps two bounded global lists: up to 12 `useful` and 12
+`dismissed` examples. Each example is `tag: line`, capped at 120 characters.
+They live in plugin storage next to `known` and `seen`, merge across plugin
+instances with the usual read-merge-write, and do not depend on a project.
+
+- **Ask agent** on desktop or mobile (including a custom mobile answer) records
+  `useful`.
+- **Not useful** on desktop or mobile records `dismissed`.
+- AFK adds `you_should_know_feedback` with `{ line, verdict }`; the main agent
+  calls it with `useful` after acting or `not_useful` for noise.
+- **Knew this** / `you_should_know_mark_known` records `known` and removes the
+  line from both feedback lists.
+- **Dismiss** is neutral: it clears the card and records nothing. An empty form
+  answer also dismisses neutrally.
+
+A later opposite verdict moves the line to the newest list and removes the older
+copy, so duplicate verdicts do not grow the lists. There is no training,
+embedding, vector store or external memory service: the lists are sent as
+in-context examples in the observer prompt, at a small per-check token cost.
+They are local and resettable with `/ysk reset memory`. `/ysk memory` shows
+counts only.
+
 ## Mobile forms
 
 The native OpenCode mobile app cannot load GUI plugins. It does render server
@@ -91,18 +117,22 @@ forms and push a notification for them. With `mobileForms` left at its default
 
 - the card header is the note tag (`You should know` or `Heads up`);
 - the body is the note line;
-- the choices are `Ask agent`, `Knew this` and `Dismiss`;
+- the choices are `Ask agent`, `Knew this`, `Not useful` and `Dismiss`;
 - a typed custom answer is sent with the note as an `Ask agent` instruction;
-  an empty answer is treated as `Dismiss`.
+  an empty answer is treated as a neutral `Dismiss`;
+- `Ask agent` and custom text record a useful example, `Not useful` records a
+  dismissed example, `Knew this` records the topic as known and clears both
+  lists, and `Dismiss` records nothing.
 
 The desktop GUI also renders the note. While a session is mounted there, the
 GUI sends a presence heartbeat on mount, on session change and about every 30
 seconds. If that session had desktop presence in the last 90 seconds, a new note
 is stored as plugin-local `desktop-note:<sessionID>` state instead of an inbox
-item or a mobile form; it stays pending until **Ask agent**, **Knew this** or
-**Dismiss**, across prompts, image pastes and reloads. A plugin note that was
-already queued in the inbox before the GUI mounted is adopted into that state
-and cancelled from the inbox on the next heartbeat. Otherwise presence leaves an
+item or a mobile form; it stays pending until **Ask agent**, **Not useful**,
+**Knew this** or **Dismiss**, across prompts, image pastes and reloads. A plugin
+note already queued in the inbox before the GUI mounted is adopted into that
+state and cancelled from the inbox on the next heartbeat. Otherwise presence
+leaves an
 existing form and its inbox note alone; only a plugin note being adopted into
 desktop state has its paired form and inbox item cancelled.
 
@@ -131,8 +161,10 @@ or a desktop note. Instead the plugin sends one prompt to the note's session:
 - the note tag, line and explanation;
 - if you already knew it, call `you_should_know_mark_known` with the exact note
   line and briefly say so;
-- otherwise, if it is valid and actionable, act on it now without asking;
-- if it is noise or not actionable, say so and do nothing.
+- otherwise, if it is valid and actionable, act on it now without asking, then
+  call `you_should_know_feedback` with `useful`;
+- if it is noise or not actionable, call `you_should_know_feedback` with
+  `not_useful` and do nothing else.
 
 The main agent answers with its own model, session context and tools. The
 `observerModel` setting still applies only to the observer's separate side call;
@@ -140,9 +172,10 @@ AFK never changes the main agent's model.
 
 No synthetic note, mobile form, waiting marker or desktop note is created. The
 line is still recorded in `seen`, so the observer does not offer it again; a
-`you_should_know_mark_known` call moves it to `known`. If the prompt cannot be
-sent, the plugin falls back to the normal synthetic note and mobile form, so the
-note is not lost.
+`you_should_know_mark_known` call moves it to `known`, while
+`you_should_know_feedback` records `useful` or `not_useful` for the bounded
+memory. If the prompt cannot be sent, the plugin falls back to the normal
+synthetic note and mobile form, so the note is not lost.
 
 AFK affects notes created while it is on. Notes that were already pending when
 you enabled it are not triaged retroactively. The triage turn follows the normal

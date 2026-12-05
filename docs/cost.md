@@ -14,13 +14,19 @@ The calculator uses:
 - about 3,500 characters of observer prompt;
 - about 2,500 characters of `seen`/`known` lists in a typical session (up to
   10,000 in the worst case);
+- at most about 2,900 characters of `useful`/`dismissed` feedback examples
+  (24 entries × 120 characters), usually much less; the worst-case list
+  allowance below includes them;
 - about 300 output tokens (a short note or a short `learn: none`);
 - 4 characters per token;
 - the number of checks. There is no check cap by default, so total cost scales
   with session length; a positive `maxChecks` adds a hard stop.
 
 These are estimates. Tokenizers vary, code is often closer to 3.5 characters
-per token, and providers may bill reasoning tokens as output.
+per token, and providers may bill reasoning tokens as output. Bounded feedback
+memory adds a small per-check input increase: at most about 700 tokens at the
+worst case, often a few hundred or none, because the lists are capped and
+pruned.
 
 ## A cheaper observer than the session
 
@@ -55,8 +61,8 @@ session model.
 For comparison, 20 checks (about 122 assistant messages) cost about $0.023,
 $0.123 and $0.32.
 
-Worst-case list size (10,000 characters) raises these to about $0.0014,
-$0.0076 and $0.020 per check.
+Worst-case list size (10,000 characters for `seen`/`known` plus about 2,900 for
+feedback) raises these to about $0.0015, $0.0082 and $0.021 per check.
 
 ## Default setup (`60000` chars, per check)
 

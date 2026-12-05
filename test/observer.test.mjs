@@ -1039,7 +1039,7 @@ test("a prompt does not clear a pending desktop note and the next check is block
   }
 })
 
-test("dismiss clears a desktop note and keeps the line in seen", async () => {
+test("dismiss clears a desktop note, keeps seen and records no verdict", async () => {
   const sessionID = "ses_desktop_dismiss"
   const { ctx, state, storage } = makeContext({
     options: { every: 2, minMessages: 2 },
@@ -1054,11 +1054,20 @@ test("dismiss clears a desktop note and keeps the line in seen", async () => {
       return status.note?.line === NOTE_LINE && status.checking === false
     }, "the desktop note")
 
+    await state.tools.you_should_know_feedback.execute(
+      { line: "An earlier useful note.", verdict: "useful", tag: "You should know" },
+      { sessionID },
+    )
+    await until(() => storedLines(storage, "useful").length === 1, "the earlier useful example")
+
     assert.deepEqual(await state.rpc.dismiss({ sessionID, line: NOTE_LINE }), { ok: true })
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
     assert.equal(desktopRecord(storage, sessionID), undefined)
     assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
     assert.equal(storedLines(storage, "known").includes(NOTE_LINE), false)
+    assert.deepEqual(storedLines(storage, "useful"), ["You should know: An earlier useful note."])
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
+    assert.equal(storedLines(storage, "useful").some((entry) => entry.includes(NOTE_LINE)), false)
   } finally {
     await teardown()
     await removeLease(sessionID)
@@ -1143,7 +1152,8 @@ test("Ask keeps the note in the composer and dismiss clears the plugin note", as
     }, "the desktop note")
 
     // This is the GUI's Ask path: copy the note into the composer first, then
-    // dismiss the plugin-owned note. The composer attachment is the delivery.
+    // dismiss the plugin-owned note with a useful verdict. The composer
+    // attachment is the delivery; the verdict is bounded in-context learning.
     const composer = []
     const current = (await state.rpc.status({ sessionID })).note
     assert.ok(current)
@@ -1152,12 +1162,17 @@ test("Ask keeps the note in the composer and dismiss clears the plugin note", as
       title: current.line,
       subject: `${current.tag}: ${current.line}\n\n${current.explanation ?? ""}`.trim(),
     })
-    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: current.line }), { ok: true })
+    assert.deepEqual(
+      await state.rpc.dismiss({ sessionID, line: current.line, verdict: "useful" }),
+      { ok: true },
+    )
 
     assert.equal(composer[0].title, NOTE_LINE)
     assert.match(composer[0].subject, /old key stops working/)
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
     assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+    assert.deepEqual(storedLines(storage, "useful"), [`Heads up: ${NOTE_LINE}`])
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
   } finally {
     await teardown()
     await removeLease(sessionID)
@@ -1197,6 +1212,8 @@ test("dismissing a displayed note leaves a newer desktop note pending", async ()
     assert.deepEqual(await state.rpc.dismiss({ sessionID, line: displayed.line }), { ok: true })
     assert.equal((await state.rpc.status({ sessionID })).note?.line, NOTE_LINE_2)
     assert.equal(desktopRecord(storage, sessionID)?.note?.line, NOTE_LINE_2)
+    assert.deepEqual(storedLines(storage, "useful"), [])
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
 
     assert.deepEqual(await state.rpc.dismiss({ sessionID, line: NOTE_LINE_2 }), { ok: true })
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
@@ -1321,6 +1338,284 @@ test("AFK with desktop presence prompts the agent and stores no desktop note", a
     assert.equal(state.syntheticCalls, 0)
     assert.equal(desktopRecord(storage, sessionID), undefined)
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("Not useful records a dismissed example and clears the desktop note", async () => {
+  const sessionID = "ses_desktop_not_useful"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    assert.deepEqual(
+      await state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "not_useful" }),
+      { ok: true },
+    )
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.deepEqual(storedLines(storage, "dismissed"), [`Heads up: ${NOTE_LINE}`])
+    assert.deepEqual(storedLines(storage, "useful"), [])
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("feedback moves between useful and dismissed, dedupes, and known clears both", async () => {
+  const sessionID = "ses_feedback_memory"
+  const usefulLine = "The cache write costs more than it saves."
+  const dismissedLine = "The folder layout is worth a note."
+  const knownLine = "Deployments need the maintenance window."
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_feedback
+    assert.ok(tool, "the feedback tool must be registered")
+
+    await tool.execute({ line: usefulLine, verdict: "useful", tag: "You should know" }, { sessionID })
+    await tool.execute({ line: usefulLine, verdict: "useful", tag: "Heads up" }, { sessionID })
+    await until(() => storedLines(storage, "useful").length === 1, "one deduped useful example")
+    assert.deepEqual(storedLines(storage, "useful"), [`Heads up: ${usefulLine}`])
+
+    await tool.execute(
+      { line: dismissedLine, verdict: "not_useful", tag: "You should know" },
+      { sessionID },
+    )
+    await until(() => storedLines(storage, "dismissed").length === 1, "the dismissed example")
+
+    await tool.execute({ line: usefulLine, verdict: "not_useful", tag: "You should know" }, { sessionID })
+    await until(
+      () => storedLines(storage, "dismissed").some((entry) => entry.includes(usefulLine)),
+      "the moved line",
+    )
+    assert.deepEqual(storedLines(storage, "useful"), [])
+    assert.equal(storedLines(storage, "dismissed").length, 2)
+
+    await tool.execute({ line: usefulLine, verdict: "useful", tag: "You should know" }, { sessionID })
+    await until(
+      () => storedLines(storage, "useful").some((entry) => entry.includes(usefulLine)),
+      "the line moved back",
+    )
+    assert.equal(storedLines(storage, "dismissed").some((entry) => entry.includes(usefulLine)), false)
+
+    // A known topic wins over both feedback lists.
+    await tool.execute({ line: knownLine, verdict: "useful", tag: "You should know" }, { sessionID })
+    await tool.execute({ line: knownLine, verdict: "not_useful", tag: "You should know" }, { sessionID })
+    await state.tools.you_should_know_mark_known.execute({ line: knownLine }, { sessionID })
+    await until(() => storedLines(storage, "known").includes(knownLine), "the known line")
+    assert.equal(storedLines(storage, "useful").some((entry) => entry.includes(knownLine)), false)
+    assert.equal(storedLines(storage, "dismissed").some((entry) => entry.includes(knownLine)), false)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the observer prompt includes bounded useful, dismissed and known sections", async () => {
+  const sessionID = "ses_feedback_prompt"
+  const prompts = []
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async (input) => {
+      prompts.push(input.prompt)
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_feedback
+    for (let index = 0; index < 15; index++) {
+      await tool.execute(
+        {
+          line: `Useful topic ${index} ${"word ".repeat(40)}`,
+          verdict: "useful",
+          tag: "Heads up",
+        },
+        { sessionID },
+      )
+      await tool.execute(
+        {
+          line: `Dismissed topic ${index} ${"word ".repeat(40)}`,
+          verdict: "not_useful",
+          tag: "You should know",
+        },
+        { sessionID },
+      )
+    }
+    await state.tools.you_should_know_mark_known.execute(
+      { line: "Known topic that must not be offered." },
+      { sessionID },
+    )
+    await until(
+      () => storedLines(storage, "useful").length === 12 && storedLines(storage, "dismissed").length === 12,
+      "the bounded lists",
+    )
+
+    await state.tools.you_should_know_check.execute({}, { sessionID })
+    await until(() => prompts.length === 1, "the forced check prompt")
+    const prompt = prompts[0]
+    assert.match(prompt, /Notes this person found useful \(prefer similar\):/)
+    assert.match(prompt, /Notes this person dismissed \(avoid similar\):/)
+    assert.match(prompt, /Topics the person said they already know \(do not offer\):/)
+    assert.match(prompt, /Heads up: Useful topic 14/)
+    assert.match(prompt, /You should know: Dismissed topic 14/)
+    assert.match(prompt, /Known topic that must not be offered\./)
+    assert.equal(prompt.includes("Useful topic 0 "), false, "old examples are pruned")
+    assert.equal(prompt.includes("Dismissed topic 0 "), false, "old examples are pruned")
+
+    for (const entry of [...storedLines(storage, "useful"), ...storedLines(storage, "dismissed")]) {
+      assert.ok(entry.length <= 120, `entry is ${entry.length} characters`)
+    }
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("feedback memory survives a reload and merges across two instances", async () => {
+  const sessionID = "ses_feedback_merge"
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options, generate: async () => "learn: none" })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    const second = makeContext({ storage, options, generate: async () => "learn: none" })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      await first.state.tools.you_should_know_feedback.execute(
+        { line: "A useful note from the first instance.", verdict: "useful", tag: "Heads up" },
+        { sessionID: SESSION },
+      )
+      await second.state.tools.you_should_know_feedback.execute(
+        { line: "A dismissed note from the second instance.", verdict: "not_useful", tag: "You should know" },
+        { sessionID: OTHER },
+      )
+      await until(
+        () =>
+          storedLines(storage, "useful").some((entry) => entry.includes("first instance")) &&
+          storedLines(storage, "dismissed").some((entry) => entry.includes("second instance")),
+        "both merged feedback lists",
+      )
+
+      const prompts = []
+      const reloaded = makeContext({
+        storage,
+        options,
+        generate: async (input) => {
+          prompts.push(input.prompt)
+          return "learn: none"
+        },
+      })
+      const teardownReloaded = await plugin.setup(reloaded.ctx)
+      try {
+        await reloaded.state.tools.you_should_know_check.execute({}, { sessionID })
+        await until(() => prompts.length === 1, "the reloaded prompt")
+        assert.match(prompts[0], /Heads up: A useful note from the first instance\./)
+        assert.match(prompts[0], /You should know: A dismissed note from the second instance\./)
+      } finally {
+        await teardownReloaded()
+      }
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
+    await removeLease(sessionID)
+    await removeLease(OTHER)
+  }
+})
+
+test("reset memory is not resurrected by a stale instance", async () => {
+  const sessionID = "ses_feedback_reset_shared"
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options, generate: async () => "learn: none" })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await first.state.tools.you_should_know_feedback.execute(
+      { line: "A note that should be forgotten.", verdict: "useful", tag: "Heads up" },
+      { sessionID },
+    )
+    await until(() => storedLines(storage, "useful").length === 1, "the useful example")
+
+    // The second instance loads the example before the reset.
+    const prompts = []
+    const second = makeContext({
+      storage,
+      options,
+      generate: async (input) => {
+        prompts.push(input.prompt)
+        return "learn: none"
+      },
+    })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      const ysk = first.state.commands.get("ysk")
+      assert.ok(ysk, "the command must be registered")
+      await ysk.execute({
+        sessionID,
+        prompt: { text: "reset memory" },
+        delivery: "queue",
+      })
+
+      await second.state.tools.you_should_know_check.execute({}, { sessionID })
+      await until(() => prompts.length === 1, "the post-reset prompt")
+      assert.equal(
+        prompts[0].includes("A note that should be forgotten"),
+        false,
+        "a stale instance must not merge pre-reset feedback back in",
+      )
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
+test("AFK delivery tells the agent to record useful or not-useful feedback", async () => {
+  const sessionID = "ses_afk_feedback"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    assert.match(state.prompts[0].text, /you_should_know_feedback/)
+    assert.match(state.prompts[0].text, /"verdict": "useful"/)
+    assert.match(state.prompts[0].text, /"verdict": "not_useful"/)
+
+    const tool = state.tools.you_should_know_feedback
+    await tool.execute({ line: NOTE_LINE, verdict: "useful", tag: "Heads up" }, { sessionID })
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      "the AFK useful verdict",
+    )
+    await tool.execute({ line: NOTE_LINE, verdict: "not_useful", tag: "Heads up" }, { sessionID })
+    await until(
+      () => storedLines(storage, "dismissed").includes(`Heads up: ${NOTE_LINE}`),
+      "the AFK not-useful verdict",
+    )
+    assert.deepEqual(storedLines(storage, "useful"), [])
   } finally {
     await teardown()
     await removeLease(sessionID)

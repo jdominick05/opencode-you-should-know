@@ -61,7 +61,30 @@ function NoteCard(props: {
         sessionID: props.session.id,
         line: current.line,
       })
+      // No verdict: known already removed the line from useful/dismissed.
       await client.dismiss({ sessionID: props.session.id, line: current.line })
+      props.cleared(current.line)
+    } catch (error) {
+      ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
+    } finally {
+      setBusy(false)
+      props.close()
+    }
+  }
+
+  const notUseful = async () => {
+    const current = note()
+    if (!current?.line) {
+      props.close()
+      return
+    }
+    setBusy(true)
+    try {
+      await (props.session.server.client as any).rpc(YskRpc).dismiss({
+        sessionID: props.session.id,
+        line: current.line,
+        verdict: "not_useful",
+      })
       props.cleared(current.line)
     } catch (error) {
       ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
@@ -91,7 +114,7 @@ function NoteCard(props: {
     screen.composer.focus()
     void (props.session.server.client as any)
       .rpc(YskRpc)
-      .dismiss({ sessionID: props.session.id, line: current.line })
+      .dismiss({ sessionID: props.session.id, line: current.line, verdict: "useful" })
       .then(() => props.cleared(current.line))
       .catch(() => {})
     props.close()
@@ -160,6 +183,9 @@ function NoteCard(props: {
           >
             <ctx.ui.Button size="small" variant="ghost" disabled={busy()} onClick={dismiss}>
               Dismiss
+            </ctx.ui.Button>
+            <ctx.ui.Button size="small" variant="ghost" disabled={busy()} onClick={notUseful}>
+              Not useful
             </ctx.ui.Button>
             <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={known}>
               Knew this

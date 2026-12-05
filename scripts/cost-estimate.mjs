@@ -42,7 +42,8 @@ function parseArgs(argv) {
       process.exit(0)
     }
   }
-  if (opts.worst) opts.listChars = 10000
+  // seen/known worst case plus the bounded useful/dismissed examples.
+  if (opts.worst) opts.listChars = 12900
   return opts
 }
 

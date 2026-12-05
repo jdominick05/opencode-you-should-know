@@ -10,10 +10,14 @@ import {
   createChecking,
   formatNote,
   inScope,
+  memoryEntry,
+  memoryEntryKey,
   noteKey,
   noteWasIgnored,
   parseNote,
   pillFor,
+  recordMemory,
+  removeMemoryLine,
   startBackground,
   syntheticText,
 } from "../lib.js"
@@ -234,4 +238,41 @@ test("clipText counts code points and adds an ellipsis", () => {
   assert.equal(clipText("short", 10), "short")
   assert.equal(clipText("abcdef", 4), "abc\u2026")
   assert.equal(clipText("a\ud83d\ude00b", 2), "a\u2026")
+})
+
+test("memory entries are tag-prefixed and capped at 120 characters", () => {
+  assert.equal(
+    memoryEntry({ line: "Rotate the signing key.", tag: "Heads up" }),
+    "Heads up: Rotate the signing key.",
+  )
+  assert.equal(
+    memoryEntry({ line: "A plain note.", tag: "unknown" }),
+    "You should know: A plain note.",
+  )
+  assert.equal(memoryEntry({ line: "" }), "")
+
+  const long = memoryEntry({ line: "x".repeat(300), tag: "Heads up" })
+  assert.ok(long.length <= 120, `entry is ${long.length} characters`)
+  assert.ok(long.startsWith("Heads up: "))
+  assert.ok(long.endsWith("\u2026"))
+})
+
+test("feedback lists move, dedupe and stay bounded", () => {
+  let list = []
+  list = recordMemory(list, "Heads up: Rotate the signing key.", 3)
+  list = recordMemory(list, "Heads up: Check the migration.", 3)
+  list = recordMemory(list, "Heads up: Rotate the signing key.", 3)
+  assert.deepEqual(list, [
+    "Heads up: Check the migration.",
+    "Heads up: Rotate the signing key.",
+  ])
+
+  assert.equal(memoryEntryKey("heads up: Rotate the signing key!"), noteKey("Rotate the signing key"))
+  assert.deepEqual(removeMemoryLine(list, "rotate the signing key"), ["Heads up: Check the migration."])
+
+  let bounded = []
+  for (let index = 0; index < 5; index++) {
+    bounded = recordMemory(bounded, `You should know: Topic ${index}.`, 2)
+  }
+  assert.deepEqual(bounded, ["You should know: Topic 3.", "You should know: Topic 4."])
 })

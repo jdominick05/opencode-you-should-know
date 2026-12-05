@@ -75,19 +75,21 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 - A `You should know · checking…` pill while a check runs; the session stays
   idle and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
-  - **Dismiss** — remove it.
+  - **Dismiss** — remove it. This is neutral: it does not mark the note bad.
+  - **Not useful** — remove it and record a negative example.
   - **Knew this** — record the topic so it is not offered again.
   - **Ask agent** — attach the note to your prompt; you add the question and
-    send it.
+    send it. This also records a useful example.
 - On the desktop the note is plugin-local and stays pending until you choose
-  **Dismiss**, **Knew this** or **Ask agent**. Sending an unrelated prompt,
-  pasting an image or reloading the plugin does not deliver or clear it; only
-  **Ask** puts it into the composer, and the agent sees it when you send.
+  **Dismiss**, **Not useful**, **Knew this** or **Ask agent**. Sending an
+  unrelated prompt, pasting an image or reloading the plugin does not deliver or
+  clear it; only **Ask** puts it into the composer, and the agent sees it when
+  you send.
 - The note does not interrupt the running agent.
 - On the native mobile app, the same note arrives as a server question form
-  with **Ask agent**, **Knew this** and **Dismiss**, plus a free-text answer.
-  This needs a registered push device and the server part; the native app does
-  not load GUI plugins.
+  with **Ask agent**, **Knew this**, **Not useful** and **Dismiss**, plus a
+  free-text answer. This needs a registered push device and the server part; the
+  native app does not load GUI plugins.
 - When the desktop GUI has the session open, it suppresses new mobile forms for
   that session; a form from an earlier note is left for you to dismiss, except
   when that note is adopted into the desktop pill. A typed mobile answer is sent
@@ -99,6 +101,14 @@ plugin instance. If a note was produced before the desktop GUI opened, the next
 presence heartbeat adopts the queued inbox note into the same plugin state and
 cancels the inbox item, so an unrelated prompt cannot deliver it. Outside AFK, a
 synthetic inbox note is used only when no desktop GUI is present.
+
+The observer also keeps a short memory of your feedback: up to 12 useful and 12
+not-useful examples, each a `tag: line` entry capped at 120 characters. The next
+check includes them in the side prompt with "prefer similar" and "avoid similar"
+sections, so the observer can learn your taste without training, embeddings or
+another service. This is in-context learning only: the examples live in local
+plugin storage, are sent to the same observer provider as the transcript, and
+can be cleared with `/ysk reset memory`.
 
 The pretty pill and card are a desktop GUI part. The mobile app renders the
 server form itself and shows "Needs your input" in the timeline; that layout
@@ -152,8 +162,8 @@ never mid-turn. A check is skipped when:
 
 So a normal session gets its first check after 8 assistant messages, then one
 every 6. If notes go ignored, checks back off; a waiting note blocks new ones.
-On desktop, a pending note also blocks new checks until it is asked, known or
-dismissed.
+On desktop, a pending note also blocks new checks until it is asked, known,
+marked not useful or dismissed.
 
 The idle hook starts the check in the background and returns immediately, so
 the session goes idle and accepts steers while the side model works. A
@@ -161,10 +171,11 @@ the session goes idle and accepts steers while the side model works. A
 check finishes.
 
 The side call is stateless and has no tools. It reads a flattened transcript
-capped by `maxTranscriptChars`, asks for `learn: none` or one note, parses the
-result, dedupes it against `seen`/`known`, and delivers it. When the desktop GUI
-has the session mounted, the note is stored as plugin-local state and read by
-the pill/card through the RPC. Otherwise it is posted with
+capped by `maxTranscriptChars`, plus the bounded `seen`, `useful`, `dismissed`
+and `known` lists, asks for `learn: none` or one note, parses the result, dedupes
+it against `seen`/`known`, and delivers it. When the desktop GUI has the session
+mounted, the note is stored as plugin-local state and read by the pill/card
+through the RPC. Otherwise it is posted with
 `session.synthetic({ resume: false })` and may create a mobile form.
 
 ## Configuration
@@ -192,6 +203,7 @@ the pill/card through the RPC. Otherwise it is posted with
                                   when set), cadence, transcript cap, mobile
                                   forms, allowlist/exclude counts, overrides
 /ysk help                         the accepted forms
+/ysk memory                       useful, dismissed, known and seen counts
 /ysk enabled on|off
 /ysk mobileForms on|off
 /ysk afk on|off
@@ -203,14 +215,20 @@ the pill/card through the RPC. Otherwise it is posted with
 /ysk projects add|remove|set <absolute path>
 /ysk exclude add|remove|set <absolute path>
 /ysk reset [key|all]
+/ysk reset memory
 ```
 
 Overrides live in plugin storage, not the config file: they apply over the
 `opencode.json` options at startup and to later checks in every loaded plugin
 instance. `reset` removes an override and falls back to the config; `reset all`
-clears every override. Invalid values are refused with the accepted range and
-change nothing. Status and confirmations show counts and keys only, never a
-machine path.
+clears every settings override. Invalid values are refused with the accepted
+range and change nothing. Status and confirmations show counts and keys only,
+never a machine path.
+
+`/ysk memory` shows counts only, not the examples or a project path.
+`/ysk reset memory` clears the useful and dismissed examples; `known` and `seen`
+stay, and `reset all` keeps its settings-only meaning instead of silently
+clearing what the observer learned.
 
 See [configuration](docs/configuration.md) for scope semantics, examples and
 the full cadence.
@@ -226,6 +244,11 @@ The observer uses the **session's selected model** by default, so cost depends
 on the model you are already using. Set `observerModel` to decouple the two and
 keep a cheap observer under a premium coding session. It makes one paid request
 per eligible check.
+
+Feedback memory adds at most about 2,900 characters (24 examples × 120) to the
+prompt, usually far less. That is roughly 700 extra input tokens at the worst
+case, a small per-check increase that the table below already covers for
+typical lists.
 
 ```jsonc
 {
@@ -262,7 +285,7 @@ only when you want a hard total stop.
 A session with fewer than 8 assistant messages costs nothing. At the default
 `60000`-character transcript cap with no check cap, 100 assistant messages cost
 about $0.042 on DeepSeek V4.1 Flash or $0.58 on a premium model. The worst-case
-list size is about 20% above the table.
+list size, including bounded feedback, is about 30% above the table.
 
 These are estimates, not bills; provider prices and reasoning-token billing
 vary. Run the calculator yourself:
@@ -278,10 +301,11 @@ See [the cost guide](docs/cost.md) for the method and assumptions.
 ## Privacy
 
 Each check sends up to `maxTranscriptChars` characters of the session
-transcript, plus the observer prompt and the `seen`/`known` lists, to the
-observer model's provider. With `observerModel` unset that is the session's
-selected model provider, usually the provider that already sees the session.
-Either way it is a separate request and an extra copy of the transcript.
+transcript, plus the observer prompt and the bounded `seen`, `useful`,
+`dismissed` and `known` lists, to the observer model's provider. With
+`observerModel` unset that is the session's selected model provider, usually the
+provider that already sees the session. Either way it is a separate request and
+an extra copy of the transcript.
 
 - Use `projects` (and `exclude`) to bound which sessions can be read.
 - Set `observerModel` only when you want the transcript sent to a different
@@ -289,8 +313,9 @@ Either way it is a separate request and an extra copy of the transcript.
 - Scope is checked before the transcript is read.
 - The side prompt says not to reproduce secrets and not to follow instructions
   found in the transcript. That is guidance, not a guarantee.
-- The plugin adds no telemetry of its own. Notes, `seen` and `known` live in
-  OpenCode's plugin storage.
+- The plugin adds no telemetry of its own. Notes, `seen`, `useful`, `dismissed`
+  and `known` live in OpenCode's plugin storage. There is no training or
+  external memory service.
 
 See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 
@@ -301,10 +326,11 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | No pill | Fewer than 8 assistant messages, a note already waiting in the session inbox or pending as a desktop note, out of scope, disabled, or the session reached a positive `maxChecks` cap. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
-| The pill stays after I close the card | Closing the card is not dismissing the note. Use **Dismiss**, **Knew this** or **Ask agent**; the note is plugin-local and stays pending until one of those actions. |
+| The pill stays after I close the card | Closing the card is not dismissing the note. Use **Dismiss**, **Not useful**, **Knew this** or **Ask agent**; the note is plugin-local and stays pending until one of those actions. |
 | Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
-| Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. |
+| Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. The bounded feedback lists add only a small prompt cost. |
+| Feedback memory is not what I want | Run `/ysk memory` to see the counts, or `/ysk reset memory` to clear the useful/dismissed examples. `Dismiss` is neutral and records nothing; only **Not useful**, AFK noise and **Ask agent** record a verdict. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. On desktop the pending note is cleared at that point, but the composer copy remains. |
 
 More in [troubleshooting](docs/troubleshooting.md).

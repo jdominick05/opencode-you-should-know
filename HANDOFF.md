@@ -10,6 +10,31 @@
   unpublished. The registry has `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0` and
   `0.6.0`, and adds `0.7.0` on publish.
 - `main` is protected; no direct pushes. Issues and PRs are the workflow.
+- Issue #35 (`feat/35-feedback-memory`): bounded feedback memory; PR pending.
+  This branch is unreleased and does not change the package version.
+
+## What landed (issue #35, unreleased)
+
+- Bounded in-context learning: global `useful`/`dismissed` lists, at most 12
+  each, entries `tag: line` capped at 120 chars, deduped by `noteKey` and merged
+  across instances with the existing read-merge-write. A verdict moves the line
+  to the newest list and out of the opposite; `known` clears both.
+- Feedback sources: desktop **Ask agent** = useful, **Not useful** = dismissed,
+  **Knew this** = known, **Dismiss** = neutral clear with no verdict; mobile
+  `ask`/custom = useful, `not_useful` = dismissed, `know` = known, `dismiss` =
+  neutral; AFK adds `you_should_know_feedback` with
+  `{ line, verdict: "useful" | "not_useful" }`.
+- Observer prompt adds "Notes this person found useful (prefer similar)" and
+  "Notes this person dismissed (avoid similar)" beside the existing seen/known
+  sections.
+- `/ysk memory` shows useful/dismissed/known/seen counts only; `/ysk reset
+  memory` clears useful/dismissed while `known`/`seen` stay. A reset marker stops
+  a stale instance from merging pre-reset examples back in. `/ysk reset all`
+  remains settings-only.
+- `scripts/demo-memory.mjs` proves a useful and a dismissed example reach the
+  observer prompt, then resets memory; it is wired into CI.
+- Docs explain in-context learning, bounds, reset, Dismiss neutrality and the
+  small per-check token increase.
 
 ## What landed (0.7.0)
 
@@ -30,14 +55,15 @@
   with desktop presence in the last 90 seconds does not get a new mobile form.
   Presence never cancels an existing form or the inbox note; an existing form is
   left for the person to dismiss.
-- Custom form answers: exact `ask`/`know`/`dismiss` keep their meaning; any other
-  non-empty string is forwarded to the agent as an `ask` with the person's text;
-  an empty answer dismisses.
+- Custom form answers: exact `ask`/`know`/`not_useful`/`dismiss` keep their
+  meaning; any other non-empty string is forwarded to the agent as an `ask` with
+  the person's text; an empty answer dismisses.
 - Sticky desktop notes: a desktop note is plugin-local under shared
   `desktop-note:<sessionID>` state, not a queued session message. It survives
-  normal prompts, image pastes and plugin reloads until **Ask agent**, **Knew
-  this** or **Dismiss**. Ask attaches it to the composer and clears the pending
-  note; the agent sees it only when the person sends. Dismissal is bound to the
+  normal prompts, image pastes and plugin reloads until **Ask agent**, **Not
+  useful**, **Knew this** or **Dismiss**. Ask attaches it to the composer and
+  clears the pending note; the agent sees it only when the person sends.
+  Dismissal is bound to the
   displayed line, so a forced replacement is not deleted by a stale card. A
   pending note blocks new non-forced checks. A queued inbox note is adopted into
   this state on desktop presence; its inbox item and paired form are cancelled.
@@ -111,6 +137,13 @@
   its own model, context and tools; `observerModel` still only affects the side
   call. A prompt failure falls back to the inbox note/form. AFK can make changes
   while the person is away, so it is opt-in and documented.
+- Dismiss is neutral. It clears a note but records no feedback; only explicit
+  **Not useful**/AFK noise records dismissed and only **Ask agent**, custom
+  mobile text or AFK acting records useful. This avoids teaching the observer to
+  avoid notes the person merely wanted out of the way.
+- Feedback memory is in-context examples, not training, embeddings, a vector
+  store or external storage. It is global, bounded, merged by `noteKey` and
+  resettable with `/ysk reset memory`; `reset all` stays settings-only.
 - The GUI bundle is committed; rebuild it when `gui.tsx` changes.
 - License is AGPL-3.0-or-later; releases use npm trusted publishing.
 - Cost examples use a generic premium-model row, not third-party product names.
@@ -125,6 +158,7 @@ node scripts/demo-mobile.mjs
 node scripts/demo-settings.mjs
 node scripts/demo-afk.mjs
 node scripts/demo-note.mjs
+node scripts/demo-memory.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui
@@ -139,4 +173,6 @@ npm pack --dry-run
 - The mobile card layout is host-controlled and cannot be styled by the plugin.
 - A mobile form created before the first desktop presence heartbeat is left for
   the person to dismiss; presence suppresses new forms only.
+- Feedback memory is global, not per project, and capped at 12 useful/12
+  dismissed examples.
 - The docs-check early-access marker flips to stable wording at 1.0.0.

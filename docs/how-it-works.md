@@ -6,12 +6,13 @@
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
-| RPC | `rpc.ts` | `status`, `dismiss`, `markKnown` and `presence` bridge for the desktop GUI |
+| RPC | `rpc.ts` | `status`, `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI |
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
 | AFK demo | `scripts/demo-afk.mjs` | `/ysk afk on` → prompt → mark known → reset |
 | Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
+| Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -30,9 +31,9 @@ single GUI file. Rebuild it with `npm run build:gui`.
    stale marker is cleared and the check continues.
 3. It reads the session context and flattens it into a transcript, keeping the
    opening task and the most recent work up to `maxTranscriptChars`.
-4. It calls `experimental.generate.text` with the observer prompt, the
-   `seen`/`known` lists and the transcript. The call is stateless and has no
-   tools.
+4. It calls `experimental.generate.text` with the observer prompt, the bounded
+   `seen`/`known` lists, the `useful`/`dismissed` examples and the transcript.
+   The call is stateless and has no tools.
 5. It parses the answer:
    - `learn: none` → nothing.
    - `learn: …` / `tag: …` / `explain: …` → one note.
@@ -58,10 +59,12 @@ single GUI file. Rebuild it with `npm run build:gui`.
    `mobileForms` is on, it discovers the local service, checks for a registered
    push device (cached for about 60 seconds), and creates one `question` form in
    the same session. No device means no form.
-10. A form reply is mapped without trusting the text: `ask` cancels the inbox
-    note and prompts the agent, `know` records the line in `known`, and every
-    other answer is a dismiss. `form.cancelled` and inbox delivery/cancellation
-    cancel the counterpart, so the desktop card and the phone card cannot drift.
+10. A form reply is mapped without trusting the text: `ask` and custom text
+    record a useful example and prompt the agent, `know` records the line in
+    `known` (and removes it from both feedback lists), `not_useful` records a
+    dismissed example, and `dismiss` or an empty answer clears the note without
+    a verdict. `form.cancelled` and inbox delivery/cancellation cancel the
+    counterpart, so the desktop card and the phone card cannot drift.
 
 Context compaction can make the stored transcript shorter than the persisted
 `lastAssistant` mark. When that happens the observer resets the mark to `0`
@@ -80,8 +83,11 @@ the note in the session inbox until the next real prompt, a dismissal, or a
 A desktop note is not a session message at all. It is plugin-local state read by
 the GUI through the RPC, so an unrelated prompt, an image paste or a reload
 cannot deliver or clear it. Only **Ask agent** copies it into the composer;
-**Knew this** and **Dismiss** clear it, and **Ask** clears it when the composer
-copy is made. Closing the card hides the card, not the note.
+**Knew this**, **Not useful** and **Dismiss** clear it, and **Ask** clears it
+when the composer copy is made. **Ask** records a useful verdict, **Not useful**
+records a negative one, **Knew this** records the topic as known and removes it
+from both feedback lists, and **Dismiss** is a neutral clear with no verdict.
+Closing the card hides the card, not the note.
 
 With `afk` on, this is intentionally different: the note is a real prompt, so it
 starts one main-agent turn. That turn is the delivery and the triage.
@@ -97,6 +103,25 @@ That poll is a local RPC; it is not a model call. A pending note replaces the
 checking pill and stays after the check finishes, across prompts and reloads.
 If the host's “Working” spinner stays on while a check runs, the plugin is
 blocking the idle transition and should be updated.
+
+## Feedback memory
+
+The observer learns from actions, not from raw transcripts. A useful verdict
+moves the note into a global `useful` list; **Not useful** or AFK noise moves it
+into `dismissed`. A line is stored once as `tag: line`, capped at 120
+characters, and the lists hold at most 12 entries each. A later opposite verdict
+removes the line from the other list, and `markKnown` removes it from both. The
+lists are merged across plugin instances by `noteKey` with the same
+read-merge-write as `known`/`seen`.
+
+Each check adds the lists to the prompt under "Notes this person found useful
+(prefer similar)" and "Notes this person dismissed (avoid similar)". This is
+bounded in-context learning: no fine-tuning, embeddings, vector store or
+external memory service. The examples live in local plugin storage and are sent
+to the observer provider with the rest of the prompt. `/ysk memory` shows counts
+only, and `/ysk reset memory` clears the two feedback lists without touching
+`known`, `seen` or settings. There is a small per-check token cost, documented
+in [cost](cost.md).
 
 ## The note contract
 
@@ -126,6 +151,9 @@ The plugin uses OpenCode's plugin-scoped storage:
 
 - `seen`: the last 50 offered notes, used for dedupe.
 - `known`: the last 50 topics the person marked as known.
+- `useful`: up to 12 accepted `tag: line` examples, each capped at 120 chars.
+- `dismissed`: up to 12 not-useful `tag: line` examples, each capped at 120
+  chars. A verdict moves a topic between these two lists; `known` clears both.
 - `sessions`: per-session counters (`lastAssistant`, `checks`, `ignored`,
   `skip`, `lastCheckAt`), pruned to the most recent 200.
 - `desktop-note:<sessionID>`: the pending desktop note `{ note, at }`. It is one
@@ -151,13 +179,13 @@ check.
 
 - **Desktop:** the GUI renders the native pill and card. While the session is
   mounted it sends a presence heartbeat; a note produced then is stored as
-  plugin-local state and stays pending until **Ask agent**, **Knew this** or
-  **Dismiss**. A note queued before the GUI mounted is adopted into that state
-  and removed from the inbox on the next heartbeat.
+  plugin-local state and stays pending until **Ask agent**, **Not useful**,
+  **Knew this** or **Dismiss**. A note queued before the GUI mounted is adopted
+  into that state and removed from the inbox on the next heartbeat.
 - **Native mobile with a push device:** `mobile.js` discovers the local service
   from its registration file and creates a server form. The phone shows the
   field title (the note tag), the field description (the note line) and the
-  three choices, with a close button for dismiss.
+  four choices, with a close button for neutral dismiss.
 - **Native mobile without a push device:** no form is created; the host renders
   the synthetic message as a session update card. The plugin cannot restyle
   that view.
@@ -176,6 +204,8 @@ password from every log and error.
   has the session's tools and can change files or run commands while the person
   is away.
 - It is a single stateless request, not a forked session with prompt caching.
+  Feedback memory is in-context examples, not training, embeddings or a
+  long-term model.
 - It uses the session's current model unless `observerModel` selects a separate
   model for the side call.
 - It checks at idle, so a long single-turn loop waits until the turn ends.
