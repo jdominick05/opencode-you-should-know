@@ -75,21 +75,23 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 - A `You should know · checking…` pill while a check runs; the session stays
   idle and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
-  - **Dismiss** — remove it. This is neutral: it does not mark the note bad.
-  - **Not useful** — remove it and record a negative example.
-  - **Knew this** — record the topic so it is not offered again.
+  - **Useful** — remove it and record a positive example.
   - **Ask agent** — attach the note to your prompt; you add the question and
-    send it. This also records a useful example.
+    send it. Asking is neutral: it records no feedback because you may be
+    asking the agent to verify a suspect note.
+  - **Knew this** — record the topic so it is not offered again.
+  - **Not useful** — remove it and record a negative example.
+  - **Dismiss** — remove it. This is neutral: it does not mark the note bad.
 - On the desktop the note is plugin-local and stays pending until you choose
-  **Dismiss**, **Not useful**, **Knew this** or **Ask agent**. Sending an
-  unrelated prompt, pasting an image or reloading the plugin does not deliver or
-  clear it; only **Ask** puts it into the composer, and the agent sees it when
-  you send.
+  **Useful**, **Ask agent**, **Knew this**, **Not useful** or **Dismiss**.
+  Sending an unrelated prompt, pasting an image or reloading the plugin does not
+  deliver or clear it; only **Ask** puts it into the composer, and the agent sees
+  it when you send.
 - The note does not interrupt the running agent.
 - On the native mobile app, the same note arrives as a server question form
-  with **Ask agent**, **Knew this**, **Not useful** and **Dismiss**, plus a
-  free-text answer. This needs a registered push device and the server part; the
-  native app does not load GUI plugins.
+  with **Useful**, **Ask agent**, **Knew this**, **Not useful** and **Dismiss**,
+  plus a free-text answer. This needs a registered push device and the server
+  part; the native app does not load GUI plugins.
 - When the desktop GUI has the session open, it suppresses new mobile forms for
   that session; a form from an earlier note is left for you to dismiss, except
   when that note is adopted into the desktop pill. A typed mobile answer is sent
@@ -102,13 +104,15 @@ presence heartbeat adopts the queued inbox note into the same plugin state and
 cancels the inbox item, so an unrelated prompt cannot deliver it. Outside AFK, a
 synthetic inbox note is used only when no desktop GUI is present.
 
-The observer also keeps a short memory of your feedback: up to 12 useful and 12
-not-useful examples, each a `tag: line` entry capped at 120 characters. The next
-check includes them in the side prompt with "prefer similar" and "avoid similar"
-sections, so the observer can learn your taste without training, embeddings or
-another service. This is in-context learning only: the examples live in local
-plugin storage, are sent to the same observer provider as the transcript, and
-can be cleared with `/ysk reset memory`.
+The observer also keeps a short memory of explicit feedback: up to 12 useful and
+12 not-useful examples, each a `tag: line` entry capped at 120 characters. Only
+**Useful**, **Not useful** and the AFK feedback tool record a verdict; **Ask
+agent**, custom text and **Dismiss** are neutral. The next check includes the
+examples in the side prompt with "prefer similar" and "avoid similar" sections,
+so the observer can learn your taste without training, embeddings or another
+service. This is in-context learning only: the examples live in local plugin
+storage, are sent to the same observer provider as the transcript, and can be
+cleared with `/ysk reset memory`.
 
 The pretty pill and card are a desktop GUI part. The mobile app renders the
 server form itself and shows "Needs your input" in the timeline; that layout
@@ -162,8 +166,8 @@ never mid-turn. A check is skipped when:
 
 So a normal session gets its first check after 8 assistant messages, then one
 every 6. If notes go ignored, checks back off; a waiting note blocks new ones.
-On desktop, a pending note also blocks new checks until it is asked, known,
-marked not useful or dismissed.
+On desktop, a pending note also blocks new checks until it is marked useful,
+asked, known, marked not useful or dismissed.
 
 The idle hook starts the check in the background and returns immediately, so
 the session goes idle and accepts steers while the side model works. A
@@ -326,11 +330,11 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | No pill | Fewer than 8 assistant messages, a note already waiting in the session inbox or pending as a desktop note, out of scope, disabled, or the session reached a positive `maxChecks` cap. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
-| The pill stays after I close the card | Closing the card is not dismissing the note. Use **Dismiss**, **Not useful**, **Knew this** or **Ask agent**; the note is plugin-local and stays pending until one of those actions. |
+| The pill stays after I close the card | Closing the card is not dismissing the note. Use **Useful**, **Ask agent**, **Knew this**, **Not useful** or **Dismiss**; the note is plugin-local and stays pending until one of those actions. |
 | Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
 | Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. The bounded feedback lists add only a small prompt cost. |
-| Feedback memory is not what I want | Run `/ysk memory` to see the counts, or `/ysk reset memory` to clear the useful/dismissed examples. `Dismiss` is neutral and records nothing; only **Not useful**, AFK noise and **Ask agent** record a verdict. |
+| Feedback memory is not what I want | Run `/ysk memory` to see the counts, or `/ysk reset memory` to clear the useful/dismissed examples. `Dismiss` and `Ask agent` are neutral and record nothing; only **Useful**, **Not useful** and AFK feedback record a verdict. |
 | `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. On desktop the pending note is cleared at that point, but the composer copy remains. |
 
 More in [troubleshooting](docs/troubleshooting.md).

@@ -16,8 +16,6 @@ import {
   noteWasIgnored,
   parseNote,
   pillFor,
-  recordMemory,
-  removeMemoryLine,
   startBackground,
   syntheticText,
 } from "../lib.js"
@@ -257,22 +255,11 @@ test("memory entries are tag-prefixed and capped at 120 characters", () => {
   assert.ok(long.endsWith("\u2026"))
 })
 
-test("feedback lists move, dedupe and stay bounded", () => {
-  let list = []
-  list = recordMemory(list, "Heads up: Rotate the signing key.", 3)
-  list = recordMemory(list, "Heads up: Check the migration.", 3)
-  list = recordMemory(list, "Heads up: Rotate the signing key.", 3)
-  assert.deepEqual(list, [
-    "Heads up: Check the migration.",
-    "Heads up: Rotate the signing key.",
-  ])
-
+test("the legacy feedback key strips the tag and ignores case and punctuation", () => {
   assert.equal(memoryEntryKey("heads up: Rotate the signing key!"), noteKey("Rotate the signing key"))
-  assert.deepEqual(removeMemoryLine(list, "rotate the signing key"), ["Heads up: Check the migration."])
-
-  let bounded = []
-  for (let index = 0; index < 5; index++) {
-    bounded = recordMemory(bounded, `You should know: Topic ${index}.`, 2)
-  }
-  assert.deepEqual(bounded, ["You should know: Topic 3.", "You should know: Topic 4."])
+  assert.equal(
+    memoryEntryKey("You should know: Rotate the signing key"),
+    noteKey("rotate the signing key."),
+  )
+  assert.equal(memoryEntryKey(""), "")
 })

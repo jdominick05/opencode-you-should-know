@@ -215,35 +215,6 @@ export function memoryEntryKey(entry) {
 }
 
 /**
- * Put one feedback example at the newest position, removing an older copy of
- * the same topic and keeping the list bounded.
- *
- * @param {string[]} list
- * @param {string} entry
- * @param {number} [max]
- */
-export function recordMemory(list, entry, max = USEFUL_MAX) {
-  const value = String(entry ?? "").trim()
-  const current = Array.isArray(list) ? list : []
-  const key = memoryEntryKey(value)
-  if (!key) return current.slice()
-  return [...current.filter((item) => memoryEntryKey(item) !== key), value].slice(-max)
-}
-
-/**
- * Remove a note line from a feedback list. The input is a note line, not a
- * stored `tag: line` entry.
- *
- * @param {string[]} list
- * @param {string} line
- */
-export function removeMemoryLine(list, line) {
-  const key = noteKey(line)
-  if (!key) return Array.isArray(list) ? list.slice() : []
-  return (Array.isArray(list) ? list : []).filter((item) => memoryEntryKey(item) !== key)
-}
-
-/**
  * Start a check without awaiting it. The starter runs synchronously, so the
  * checking state is visible as soon as the idle hook returns. `settled`
  * resolves when the work finishes, including on error, and `done()` reports

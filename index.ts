@@ -21,8 +21,6 @@ import {
   noteKey,
   noteWasIgnored,
   parseNote,
-  recordMemory,
-  removeMemoryLine,
   startBackground,
   syntheticText,
 } from "./lib.js"
@@ -97,18 +95,27 @@ type DesktopPending = {
   at: number
 }
 
+type FeedbackVerdict = "useful" | "not_useful"
+
+// The stable `key` comes from the full note line; `text` is the bounded
+// `tag: line` prompt example. `at` makes the newest verdict win across
+// instances and gives recency for the bounded list.
+type FeedbackEntry = {
+  key: string
+  text: string
+  verdict: FeedbackVerdict
+  at: number
+}
+
 type GlobalState = {
   enabled: boolean
   known: string[]
   seen: string[]
-  useful: string[]
-  dismissed: string[]
+  feedback: FeedbackEntry[]
   // The reset marker lets a stale instance discard feedback it loaded before
   // `/ysk reset memory` instead of merging it back.
   memoryResetAt: number
 }
-
-type FeedbackVerdict = "useful" | "not_useful"
 
 type State = GlobalState & {
   sessions: Record<string, SessionRecord>
@@ -270,8 +277,7 @@ function defaultState(): State {
     enabled: true,
     known: [],
     seen: [],
-    useful: [],
-    dismissed: [],
+    feedback: [],
     memoryResetAt: 0,
     sessions: {},
     forms: [],
@@ -356,22 +362,92 @@ function newerSession(a: SessionRecord | null, b: SessionRecord | null): Session
   return a.lastAssistant >= b.lastAssistant ? a : b
 }
 
+function readFeedbackEntry(value: any): FeedbackEntry | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const key = typeof value.key === "string" ? noteKey(value.key) : ""
+  const text = typeof value.text === "string" ? value.text.trim() : ""
+  const verdict =
+    value.verdict === "useful" || value.verdict === "not_useful" ? value.verdict : undefined
+  const at = nonNegativeInt(value.at)
+  if (!key || !text || !verdict) return null
+  return { key, text, verdict, at }
+}
+
+function legacyFeedback(value: any): FeedbackEntry[] {
+  const entries: FeedbackEntry[] = []
+  let at = 0
+  for (const [field, verdict] of [
+    ["useful", "useful"],
+    ["dismissed", "not_useful"],
+  ] as const) {
+    for (const item of stringArray(value?.[field])) {
+      const text = item.trim()
+      const key = memoryEntryKey(text)
+      if (!text || !key) continue
+      at += 1
+      entries.push({ key, text, verdict, at })
+    }
+  }
+  return entries
+}
+
+function readFeedback(value: any): FeedbackEntry[] {
+  if (Array.isArray(value?.feedback)) {
+    const entries = value.feedback
+      .map((entry: any) => readFeedbackEntry(entry))
+      .filter((entry: FeedbackEntry | null): entry is FeedbackEntry => entry !== null)
+    if (entries.length || value.feedback.length === 0) return entries
+  }
+  return legacyFeedback(value)
+}
+
+function normalizeFeedback(entries: FeedbackEntry[], resetAt = 0): FeedbackEntry[] {
+  const byKey = new Map<string, FeedbackEntry>()
+  for (const entry of entries) {
+    if (!entry.key || !entry.text) continue
+    if (entry.at <= resetAt) continue
+    const previous = byKey.get(entry.key)
+    // Later entries win an exact timestamp tie, so a local action can replace
+    // an equal stored snapshot.
+    if (!previous || entry.at >= previous.at) byKey.set(entry.key, entry)
+  }
+  const ordered = [...byKey.values()].sort(
+    (a, b) => a.at - b.at || a.text.localeCompare(b.text),
+  )
+  const useful = ordered.filter((entry) => entry.verdict === "useful").slice(-USEFUL_MAX)
+  const dismissed = ordered
+    .filter((entry) => entry.verdict === "not_useful")
+    .slice(-DISMISSED_MAX)
+  return [...useful, ...dismissed].sort((a, b) => a.at - b.at || a.text.localeCompare(b.text))
+}
+
+function feedbackTexts(state: GlobalState, verdict: FeedbackVerdict): string[] {
+  const max = verdict === "useful" ? USEFUL_MAX : DISMISSED_MAX
+  return state.feedback
+    .filter((entry) => entry.verdict === verdict)
+    .slice(-max)
+    .map((entry) => entry.text)
+}
+
+function nextFeedbackAt(state: GlobalState): number {
+  const newest = state.feedback.reduce((max, entry) => Math.max(max, entry.at), 0)
+  return Math.max(Date.now(), newest + 1, state.memoryResetAt + 1)
+}
+
 function readGlobal(value: any): GlobalState {
   const state: GlobalState = {
     enabled: true,
     known: [],
     seen: [],
-    useful: [],
-    dismissed: [],
+    feedback: [],
     memoryResetAt: 0,
   }
   if (!value || typeof value !== "object") return state
   if (typeof value.enabled === "boolean") state.enabled = value.enabled
   state.known = stringArray(value.known).slice(-KNOWN_MAX)
   state.seen = stringArray(value.seen).slice(-SEEN_MAX)
-  state.useful = stringArray(value.useful).slice(-USEFUL_MAX)
-  state.dismissed = stringArray(value.dismissed).slice(-DISMISSED_MAX)
   state.memoryResetAt = nonNegativeInt(value.memoryResetAt)
+  state.feedback = normalizeFeedback(readFeedback(value), state.memoryResetAt)
   return state
 }
 
@@ -391,28 +467,6 @@ function mergeLines(...lists: string[][]): string[] {
   return lines
 }
 
-function mergeMemory(...lists: string[][]): string[] {
-  const entries: string[] = []
-  const positions = new Map<string, number>()
-  for (const list of lists) {
-    for (const item of list) {
-      const entry = String(item ?? "").trim()
-      if (!entry) continue
-      const key = memoryEntryKey(entry)
-      if (!key) continue
-      const position = positions.get(key)
-      if (position === undefined) {
-        positions.set(key, entries.length)
-        entries.push(entry)
-      } else {
-        // The later list is the newer local view of the same topic.
-        entries[position] = entry
-      }
-    }
-  }
-  return entries
-}
-
 function mergeGlobal(stored: GlobalState, local: GlobalState): GlobalState {
   const known = mergeLines(stored.known, local.known).slice(-KNOWN_MAX)
   const knownKeys = new Set(known.map((line) => noteKey(line)))
@@ -420,34 +474,14 @@ function mergeGlobal(stored: GlobalState, local: GlobalState): GlobalState {
     .filter((line) => !knownKeys.has(noteKey(line)))
     .slice(-SEEN_MAX)
 
-  // A reset is a cut-off for feedback only. Ignore entries from the side with
-  // the older reset marker so a stale instance cannot merge pre-reset examples
-  // back in after `/ysk reset memory`.
+  // The newest per-key `at` wins, so a stale instance cannot restore an older
+  // verdict and a re-recorded topic keeps its new position.
   const memoryResetAt = Math.max(stored.memoryResetAt, local.memoryResetAt)
-  const storedFeedback = stored.memoryResetAt === memoryResetAt ? stored : { useful: [], dismissed: [] }
-  const localFeedback = local.memoryResetAt === memoryResetAt ? local : { useful: [], dismissed: [] }
-
-  // A local verdict is the newest action this instance knows about, so it wins
-  // over the opposite list when two instances merge. Known always wins over
-  // both feedback lists.
-  const localDismissed = new Set(
-    localFeedback.dismissed.map((entry) => memoryEntryKey(entry)).filter(Boolean),
+  const feedback = normalizeFeedback([...stored.feedback, ...local.feedback], memoryResetAt).filter(
+    (entry) => !knownKeys.has(entry.key) && !knownKeys.has(memoryEntryKey(entry.text)),
   )
-  const useful = mergeMemory(storedFeedback.useful, localFeedback.useful)
-    .filter((entry) => {
-      const key = memoryEntryKey(entry)
-      return !knownKeys.has(key) && !localDismissed.has(key)
-    })
-    .slice(-USEFUL_MAX)
-  const usefulKeys = new Set(useful.map((entry) => memoryEntryKey(entry)))
-  const dismissed = mergeMemory(storedFeedback.dismissed, localFeedback.dismissed)
-    .filter((entry) => {
-      const key = memoryEntryKey(entry)
-      return !knownKeys.has(key) && !usefulKeys.has(key)
-    })
-    .slice(-DISMISSED_MAX)
 
-  return { enabled: local.enabled, known, seen, useful, dismissed, memoryResetAt }
+  return { enabled: local.enabled, known, seen, feedback, memoryResetAt }
 }
 
 function readStoredForm(value: any): StoredForm | null {
@@ -587,16 +621,14 @@ async function migrateLegacyState(ctx: any, state: State, stored: any): Promise<
   const merged = mergeGlobal(latest, state)
   state.known = merged.known
   state.seen = merged.seen
-  state.useful = merged.useful
-  state.dismissed = merged.dismissed
+  state.feedback = merged.feedback
   state.memoryResetAt = merged.memoryResetAt
   await ctx.storage.set(STATE_KEY, {
     version: STATE_VERSION,
     enabled: state.enabled,
     known: merged.known,
     seen: merged.seen,
-    useful: merged.useful,
-    dismissed: merged.dismissed,
+    feedback: merged.feedback,
     memoryResetAt: merged.memoryResetAt,
   })
 }
@@ -614,8 +646,7 @@ async function loadState(ctx: any): Promise<State> {
     state.enabled = global.enabled
     state.known = global.known
     state.seen = global.seen
-    state.useful = global.useful
-    state.dismissed = global.dismissed
+    state.feedback = global.feedback
     state.memoryResetAt = global.memoryResetAt
   }
   try {
@@ -653,8 +684,7 @@ async function readStoredSettings(ctx: any): Promise<Settings | null> {
 function prune(state: State): void {
   state.known = state.known.slice(-KNOWN_MAX)
   state.seen = state.seen.slice(-SEEN_MAX)
-  state.useful = state.useful.slice(-USEFUL_MAX)
-  state.dismissed = state.dismissed.slice(-DISMISSED_MAX)
+  state.feedback = normalizeFeedback(state.feedback, state.memoryResetAt)
   state.forms = state.forms.slice(-FORMS_MAX)
   const ids = Object.keys(state.sessions)
   if (ids.length <= SESSIONS_MAX) return
@@ -664,8 +694,8 @@ function prune(state: State): void {
 
 function avoidedTopics(state: State): string {
   const seen = state.seen.slice(-20)
-  const useful = state.useful.slice(-USEFUL_MAX)
-  const dismissed = state.dismissed.slice(-DISMISSED_MAX)
+  const useful = feedbackTexts(state, "useful")
+  const dismissed = feedbackTexts(state, "not_useful")
   const known = state.known.slice(-20)
   return [
     "Previously offered notes (do not repeat):",
@@ -767,9 +797,9 @@ export default Plugin.define({
       return work
     }
 
-    // `state` holds enabled/known/seen/useful/dismissed only. Session records
-    // and mobile forms each live under their own key so an instance that loaded
-    // earlier cannot overwrite the whole snapshot another instance just updated.
+    // `state` holds enabled/known/seen/feedback only. Session records and mobile
+    // forms each live under their own key so an instance that loaded earlier
+    // cannot overwrite the whole snapshot another instance just updated.
     const persistGlobal = (): Promise<void> => {
       prune(state)
       return enqueue(async () => {
@@ -777,8 +807,7 @@ export default Plugin.define({
           enabled: state.enabled,
           known: [],
           seen: [],
-          useful: [],
-          dismissed: [],
+          feedback: [],
           memoryResetAt: 0,
         }
         try {
@@ -789,16 +818,14 @@ export default Plugin.define({
         const merged = mergeGlobal(stored, state)
         state.known = merged.known
         state.seen = merged.seen
-        state.useful = merged.useful
-        state.dismissed = merged.dismissed
+        state.feedback = merged.feedback
         state.memoryResetAt = merged.memoryResetAt
         await ctx.storage.set(STATE_KEY, {
           version: STATE_VERSION,
           enabled: state.enabled,
           known: merged.known,
           seen: merged.seen,
-          useful: merged.useful,
-          dismissed: merged.dismissed,
+          feedback: merged.feedback,
           memoryResetAt: merged.memoryResetAt,
         })
       }, "state save")
@@ -811,20 +838,17 @@ export default Plugin.define({
         const merged = mergeGlobal(stored, state)
         state.known = merged.known
         state.seen = merged.seen
-        state.useful = merged.useful
-        state.dismissed = merged.dismissed
+        state.feedback = merged.feedback
         state.memoryResetAt = merged.memoryResetAt
       } catch (error) {
         log(`state refresh failed: ${String(error)}`)
       }
     }
 
-    // `/ysk reset memory` is an explicit clear, so it must not merge the
-    // useful/dismissed lists back from storage. Known and seen stay intact and
-    // still merge normally.
+    // `/ysk reset memory` is an explicit clear, filtered by the reset marker so
+    // stored or stale feedback cannot merge back in. Known and seen stay intact.
     function resetFeedbackMemory(): Promise<void> {
-      state.useful = []
-      state.dismissed = []
+      state.feedback = []
       return enqueue(async () => {
         let stored: GlobalState = defaultState()
         try {
@@ -837,7 +861,12 @@ export default Plugin.define({
         const seen = mergeLines(stored.seen, state.seen)
           .filter((line) => !knownKeys.has(noteKey(line)))
           .slice(-SEEN_MAX)
-        state.memoryResetAt = Math.max(Date.now(), state.memoryResetAt + 1, stored.memoryResetAt + 1)
+        state.memoryResetAt = Math.max(
+          Date.now(),
+          state.memoryResetAt + 1,
+          stored.memoryResetAt + 1,
+          nextFeedbackAt(stored),
+        )
         state.known = known
         state.seen = seen
         await ctx.storage.set(STATE_KEY, {
@@ -845,8 +874,7 @@ export default Plugin.define({
           enabled: state.enabled,
           known,
           seen,
-          useful: [],
-          dismissed: [],
+          feedback: [],
           memoryResetAt: state.memoryResetAt,
         })
       }, "memory reset")
@@ -915,8 +943,8 @@ export default Plugin.define({
     }
 
     // Feedback is a bounded in-context example, not training. A useful verdict
-    // moves the topic to `useful` and out of `dismissed`; not_useful does the
-    // reverse. Dismiss is a neutral clear and never calls this.
+    // replaces the topic's previous example; not_useful does the same in the
+    // opposite direction. Dismiss and Ask are neutral and never call this.
     async function recordFeedback(
       rawLine: string,
       verdict: FeedbackVerdict,
@@ -924,16 +952,15 @@ export default Plugin.define({
     ): Promise<boolean> {
       const line = String(rawLine ?? "").trim()
       if (!line) return false
-      const entry = memoryEntry({ line, tag: feedbackTag(tag) })
-      if (!entry) return false
+      const text = memoryEntry({ line, tag: feedbackTag(tag) })
+      if (!text) return false
       await refreshGlobal()
-      if (verdict === "useful") {
-        state.useful = recordMemory(state.useful, entry, USEFUL_MAX)
-        state.dismissed = removeMemoryLine(state.dismissed, line)
-      } else {
-        state.dismissed = recordMemory(state.dismissed, entry, DISMISSED_MAX)
-        state.useful = removeMemoryLine(state.useful, line)
-      }
+      const key = noteKey(line)
+      const entry: FeedbackEntry = { key, text, verdict, at: nextFeedbackAt(state) }
+      state.feedback = normalizeFeedback(
+        [...state.feedback.filter((item) => item.key !== key), entry],
+        state.memoryResetAt,
+      )
       await persistGlobal()
       return true
     }
@@ -947,8 +974,9 @@ export default Plugin.define({
         state.known = [...state.known, line].slice(-KNOWN_MAX)
       }
       state.seen = state.seen.filter((item) => noteKey(item) !== key)
-      state.useful = removeMemoryLine(state.useful, line)
-      state.dismissed = removeMemoryLine(state.dismissed, line)
+      state.feedback = state.feedback.filter(
+        (entry) => entry.key !== key && memoryEntryKey(entry.text) !== key,
+      )
       await persistGlobal()
       if (sessionID && (await clearDesktopNote(sessionID, line))) {
         log(`desktop note cleared as known in ${sessionID}`)
@@ -979,7 +1007,12 @@ export default Plugin.define({
           body = formatHelp()
         } else if (action.kind === "memory") {
           await refreshGlobal()
-          body = formatMemoryStatus(state)
+          body = formatMemoryStatus({
+            useful: feedbackTexts(state, "useful"),
+            dismissed: feedbackTexts(state, "not_useful"),
+            known: state.known,
+            seen: state.seen,
+          })
         } else if (action.kind === "error") {
           body = formatChange(action, { options, overrides: settings.overrides })
         } else if (action.kind === "reset" && action.memory) {
@@ -1479,15 +1512,20 @@ export default Plugin.define({
       await cancelInboxNote(sessionID, pending.inboxID)
       const instruction = typeof action === "object" ? action.text : ""
       if (action === "ask" || instruction) {
-        try {
-          await recordFeedback(pending.note.line, "useful", pending.note.tag)
-        } catch (error) {
-          log(`mobile useful save failed in ${sessionID}: ${safeError(error)}`)
-        }
+        // Asking is neutral: the person wants an explanation or a check, not
+        // necessarily a positive signal for the observer.
         try {
           await ctx.session.prompt({ sessionID, text: askPrompt(pending.note, instruction) })
         } catch (error) {
           log(`mobile ask failed in ${sessionID}: ${safeError(error)}`)
+        }
+        return
+      }
+      if (action === "useful") {
+        try {
+          await recordFeedback(pending.note.line, "useful", pending.note.tag)
+        } catch (error) {
+          log(`mobile useful save failed in ${sessionID}: ${safeError(error)}`)
         }
         return
       }

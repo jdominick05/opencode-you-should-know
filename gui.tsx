@@ -72,7 +72,7 @@ function NoteCard(props: {
     }
   }
 
-  const notUseful = async () => {
+  const recordVerdict = async (verdict: "useful" | "not_useful") => {
     const current = note()
     if (!current?.line) {
       props.close()
@@ -83,7 +83,7 @@ function NoteCard(props: {
       await (props.session.server.client as any).rpc(YskRpc).dismiss({
         sessionID: props.session.id,
         line: current.line,
-        verdict: "not_useful",
+        verdict,
       })
       props.cleared(current.line)
     } catch (error) {
@@ -93,6 +93,9 @@ function NoteCard(props: {
       props.close()
     }
   }
+
+  const useful = () => recordVerdict("useful")
+  const notUseful = () => recordVerdict("not_useful")
 
   const ask = () => {
     const current = note()
@@ -112,9 +115,11 @@ function NoteCard(props: {
       comment: "",
     })
     screen.composer.focus()
+    // Asking is neutral: attach the note for explanation or verification
+    // without recording a useful verdict.
     void (props.session.server.client as any)
       .rpc(YskRpc)
-      .dismiss({ sessionID: props.session.id, line: current.line, verdict: "useful" })
+      .dismiss({ sessionID: props.session.id, line: current.line })
       .then(() => props.cleared(current.line))
       .catch(() => {})
     props.close()
@@ -181,17 +186,20 @@ function NoteCard(props: {
               "flex-wrap": "wrap",
             }}
           >
-            <ctx.ui.Button size="small" variant="ghost" disabled={busy()} onClick={dismiss}>
-              Dismiss
+            <ctx.ui.Button size="small" variant="contrast" disabled={busy()} onClick={useful}>
+              Useful
             </ctx.ui.Button>
-            <ctx.ui.Button size="small" variant="ghost" disabled={busy()} onClick={notUseful}>
-              Not useful
+            <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={ask}>
+              Ask agent
             </ctx.ui.Button>
             <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={known}>
               Knew this
             </ctx.ui.Button>
-            <ctx.ui.Button size="small" variant="contrast" disabled={busy()} onClick={ask}>
-              Ask agent
+            <ctx.ui.Button size="small" variant="ghost" disabled={busy()} onClick={notUseful}>
+              Not useful
+            </ctx.ui.Button>
+            <ctx.ui.Button size="small" variant="ghost" disabled={busy()} onClick={dismiss}>
+              Dismiss
             </ctx.ui.Button>
           </div>
         </div>
@@ -237,8 +245,9 @@ export default Plugin.define({
             const result = await session.server.client.rpc(YskRpc).status({ sessionID: session.id })
             if (!alive) return
             setChecking((previous) => ({ ...previous, [key]: Boolean(result?.checking) }))
-            // A status response that started before Ask/Knew/Dismiss must not
-            // put the cleared note back. The next tick reads the new state.
+            // A status response that started before Useful/Ask/Knew/Not useful/
+            // Dismiss must not put the cleared note back. The next tick reads
+            // the new state.
             if ((generations.get(key) ?? 0) !== generation) return
             setNotes((previous) => {
               const next = { ...previous }

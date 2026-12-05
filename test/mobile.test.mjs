@@ -312,7 +312,17 @@ function makePluginContext(state, channelName, options = {}) {
       },
       async set(key, value) {
         await storage.set(key, value)
-        if (key === "state") state.saved = clone(value)
+        if (key === "state") {
+          state.saved = clone(value)
+          state.saved.useful = (value.feedback ?? [])
+            .filter((entry) => entry.verdict === "useful")
+            .sort((a, b) => a.at - b.at)
+            .map((entry) => entry.text)
+          state.saved.dismissed = (value.feedback ?? [])
+            .filter((entry) => entry.verdict === "not_useful")
+            .sort((a, b) => a.at - b.at)
+            .map((entry) => entry.text)
+        }
       },
       async remove(key) {
         await storage.remove(key)
@@ -539,13 +549,14 @@ test("the form payload uses the field title and description the phone shows", ()
   assert.deepEqual(field.options, ACTION_OPTIONS)
   assert.deepEqual(
     field.options.map((option) => option.label),
-    ["Ask agent", "Knew this", "Not useful", "Dismiss"],
+    ["Useful", "Ask agent", "Knew this", "Not useful", "Dismiss"],
   )
 
   assert.equal(formPayload({ line: "A plain line.", tag: "You should know" }).fields[0].title, "You should know")
 })
 
 test("answers map exact options and forward custom text as ask", () => {
+  assert.equal(answerAction({ action: "useful" }), "useful")
   assert.equal(answerAction({ action: "ask" }), "ask")
   assert.equal(answerAction({ action: "know" }), "know")
   assert.equal(answerAction({ action: "not_useful" }), "not_useful")
@@ -701,13 +712,30 @@ test("a form reply of ask cancels the inbox note and prompts the agent", async (
     await until(() => state.prompts.length === 1, "the ask prompt")
     assert.match(state.prompts[0].text, /The build writes to the release directory/)
     assert.match(state.prompts[0].text, /artifact is written before the test gate/)
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(state.saved?.useful?.length ?? 0, 0, "Ask is neutral")
+    assert.equal(state.saved?.dismissed?.length ?? 0, 0)
+  })
+})
+
+test("a form reply of useful records a useful example", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+
+    state.events.push({
+      type: "form.replied",
+      data: { id: fake.state.forms[0].response.id, sessionID: SESSION, answer: { action: "useful" } },
+    })
+
     await until(
       () => state.saved?.useful?.includes(`Heads up: ${NOTE.line}`) === true,
       "the useful example",
     )
-    assert.equal(state.saved?.dismissed?.length ?? 0, 0)
     await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
-    assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
+    assert.equal(state.prompts.length, 0)
+    assert.equal(state.saved?.dismissed?.length ?? 0, 0)
   })
 })
 
@@ -817,10 +845,8 @@ test("a custom form answer carries the note and the person's text to the agent",
     await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
     assert.equal(fake.state.inboxCancels[0].inboxID, "item_1")
     assert.equal(state.saved?.known?.length ?? 0, 0)
-    await until(
-      () => state.saved?.useful?.includes(`Heads up: ${NOTE.line}`) === true,
-      "the useful example from the custom answer",
-    )
+    assert.equal(state.saved?.useful?.length ?? 0, 0, "custom Ask text is neutral")
+    assert.equal(state.saved?.dismissed?.length ?? 0, 0)
   })
 })
 
@@ -908,19 +934,14 @@ test("a desktop note skips the inbox and form, survives a prompt and clears on a
       assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
 
       // Ask keeps the note in the composer and dismisses the plugin copy with
-      // a useful verdict for the bounded feedback memory.
+      // no verdict: asking for an explanation is not positive feedback.
       const composer = status.note
-      assert.deepEqual(
-        await state.rpc.dismiss({ sessionID: SESSION, line: NOTE.line, verdict: "useful" }),
-        { ok: true },
-      )
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: NOTE.line }), { ok: true })
       assert.equal(composer?.line, NOTE.line)
       assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
       assert.equal(state.saved?.seen?.includes(NOTE.line), true)
-      await until(
-        () => state.saved?.useful?.includes(`Heads up: ${NOTE.line}`) === true,
-        "the useful example",
-      )
+      assert.equal(state.saved?.useful?.length ?? 0, 0)
+      assert.equal(state.saved?.dismissed?.length ?? 0, 0)
 
       // The next idle runs, proving the desktop note never set `waiting`.
       state.messages.push(...assistantMessages(2))
@@ -980,7 +1001,8 @@ test("presence adopts a queued inbox note and the sticky note keeps its actions"
       assert.equal(state.generateCount, 1, "the adopted note must block the next check")
       assert.equal((await state.rpc.status({ sessionID: SESSION })).note?.line, NOTE.line)
 
-      // Ask records a useful verdict, clears the note and leaves the line in seen.
+      // Useful records a positive verdict, clears the note and leaves the line
+      // in seen.
       assert.deepEqual(
         await state.rpc.dismiss({ sessionID: SESSION, line: NOTE.line, verdict: "useful" }),
         { ok: true },
@@ -1030,18 +1052,16 @@ test("presence adopts a queued inbox note and the sticky note keeps its actions"
       assert.equal(state.saved?.useful?.some((entry) => entry.includes(knownLine)), false)
       assert.equal(state.saved?.dismissed?.some((entry) => entry.includes(knownLine)), false)
 
-      // Ask keeps the composer copy, records useful and clears only the adopted note.
+      // Ask keeps the composer copy and clears only the adopted note, with no
+      // feedback verdict.
       const askLine = "A note asked after desktop adoption."
       await queue("item_3", askLine)
       const composer = (await state.rpc.status({ sessionID: SESSION })).note
       assert.ok(composer)
-      assert.deepEqual(
-        await state.rpc.dismiss({ sessionID: SESSION, line: askLine, verdict: "useful" }),
-        { ok: true },
-      )
+      assert.deepEqual(await state.rpc.dismiss({ sessionID: SESSION, line: askLine }), { ok: true })
       assert.equal(composer.line, askLine)
       assert.equal((await state.rpc.status({ sessionID: SESSION })).note, undefined)
-      assert.equal(state.saved?.useful?.includes(`You should know: ${askLine}`), true)
+      assert.equal(state.saved?.useful?.some((entry) => entry.includes(askLine)), false)
 
       assert.deepEqual(
         fake.state.inboxCancels.map((entry) => entry.inboxID),

@@ -15,14 +15,15 @@
 
 ## What landed (issue #35, unreleased)
 
-- Bounded in-context learning: global `useful`/`dismissed` lists, at most 12
-  each, entries `tag: line` capped at 120 chars, deduped by `noteKey` and merged
-  across instances with the existing read-merge-write. A verdict moves the line
-  to the newest list and out of the opposite; `known` clears both.
-- Feedback sources: desktop **Ask agent** = useful, **Not useful** = dismissed,
-  **Knew this** = known, **Dismiss** = neutral clear with no verdict; mobile
-  `ask`/custom = useful, `not_useful` = dismissed, `know` = known, `dismiss` =
-  neutral; AFK adds `you_should_know_feedback` with
+- Bounded in-context learning: one global feedback entry list of
+  `{ key, text, verdict, at }`; prompt views hold at most 12 useful and 12
+  dismissed examples, `text` is `tag: line` capped at 120 chars. The full-line
+  `key` drives dedupe/move/known removal, and the newest `at` wins across
+  instances with the existing read-merge-write.
+- Feedback sources: desktop **Useful** = useful, **Not useful** = dismissed,
+  **Knew this** = known, **Ask agent**/**Dismiss** = neutral clear with no
+  verdict; mobile `useful` = useful, `not_useful` = dismissed, `know` = known,
+  `ask`/custom/`dismiss` = neutral; AFK adds `you_should_know_feedback` with
   `{ line, verdict: "useful" | "not_useful" }`.
 - Observer prompt adds "Notes this person found useful (prefer similar)" and
   "Notes this person dismissed (avoid similar)" beside the existing seen/known
@@ -47,26 +48,26 @@
   one-note-per-session guard, ignored-note backoff, the check lease and
   `observerModel`. Cost docs give per-check and per-100-message estimates; an
   uncapped session's total cost scales with its length.
-- Native mobile fallback: a server question form (**Ask agent** / **Knew this** /
-  **Dismiss**) when a push device is registered, plus form reply/cancel and
-  exact inbox pairing.
+- Native mobile fallback: a server question form (**Useful** / **Ask agent** /
+  **Knew this** / **Not useful** / **Dismiss**) when a push device is
+  registered, plus form reply/cancel and exact inbox pairing.
 - Desktop presence: the GUI sends a `presence` heartbeat for the mounted session;
   the server stores the last desktop activity in shared plugin storage. A session
   with desktop presence in the last 90 seconds does not get a new mobile form.
   Presence never cancels an existing form or the inbox note; an existing form is
   left for the person to dismiss.
-- Custom form answers: exact `ask`/`know`/`not_useful`/`dismiss` keep their
-  meaning; any other non-empty string is forwarded to the agent as an `ask` with
-  the person's text; an empty answer dismisses.
+- Custom form answers: exact `useful`/`ask`/`know`/`not_useful`/`dismiss` keep
+  their meaning; any other non-empty string is forwarded to the agent as an
+  `ask` with the person's text; an empty answer dismisses.
 - Sticky desktop notes: a desktop note is plugin-local under shared
   `desktop-note:<sessionID>` state, not a queued session message. It survives
-  normal prompts, image pastes and plugin reloads until **Ask agent**, **Not
-  useful**, **Knew this** or **Dismiss**. Ask attaches it to the composer and
-  clears the pending note; the agent sees it only when the person sends.
-  Dismissal is bound to the
-  displayed line, so a forced replacement is not deleted by a stale card. A
-  pending note blocks new non-forced checks. A queued inbox note is adopted into
-  this state on desktop presence; its inbox item and paired form are cancelled.
+  normal prompts, image pastes and plugin reloads until **Useful**, **Ask
+  agent**, **Knew this**, **Not useful** or **Dismiss**. Ask attaches it to the
+  composer and clears the pending note; the agent sees it only when the person
+  sends. Dismissal is bound to the displayed line, so a forced replacement is
+  not deleted by a stale card. A pending note blocks new non-forced checks. A
+  queued inbox note is adopted into this state on desktop presence; its inbox
+  item and paired form are cancelled.
 - Per-session and per-form storage: stale plugin instances cannot roll back
   checks, drop forms or reset the per-session check count. The 0.1.3 whole-state
   layout migrates on first load.
@@ -137,10 +138,10 @@
   its own model, context and tools; `observerModel` still only affects the side
   call. A prompt failure falls back to the inbox note/form. AFK can make changes
   while the person is away, so it is opt-in and documented.
-- Dismiss is neutral. It clears a note but records no feedback; only explicit
-  **Not useful**/AFK noise records dismissed and only **Ask agent**, custom
-  mobile text or AFK acting records useful. This avoids teaching the observer to
-  avoid notes the person merely wanted out of the way.
+- Dismiss and Ask are neutral. They clear/attach a note but record no feedback;
+  only explicit **Useful**/AFK acting records useful and only explicit
+  **Not useful**/AFK noise records dismissed. Asking often means "verify this
+  suspect note", not "this helped", so it must not reinforce false positives.
 - Feedback memory is in-context examples, not training, embeddings, a vector
   store or external storage. It is global, bounded, merged by `noteKey` and
   resettable with `/ysk reset memory`; `reset all` stays settings-only.

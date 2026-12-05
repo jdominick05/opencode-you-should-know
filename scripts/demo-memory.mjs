@@ -197,12 +197,13 @@ try {
     { sessionID: SESSION },
   )
   await state.tools.you_should_know_mark_known.execute({ line: KNOWN_LINE }, { sessionID: SESSION })
-  await until(
-    () =>
-      storage.values.get("state")?.useful?.length === 1 &&
-      storage.values.get("state")?.dismissed?.length === 1,
-    "the stored feedback lists",
-  )
+  await until(() => {
+    const feedback = storage.values.get("state")?.feedback ?? []
+    return (
+      feedback.filter((entry) => entry.verdict === "useful").length === 1 &&
+      feedback.filter((entry) => entry.verdict === "not_useful").length === 1
+    )
+  }, "the stored feedback entries")
 
   await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
   await until(() => prompts.length === 1, "the observer prompt")

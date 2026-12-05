@@ -34,11 +34,11 @@ returns the note or says nothing cleared the bar.
 ## The pill stays after I close the card
 
 That is the desktop note contract. The close button hides the card; it does not
-dismiss the note. Use **Dismiss** to clear it neutrally, **Not useful** to clear
-it and record a negative example, **Knew this** to clear it and stop offering
-the topic, or **Ask agent** to copy it into the composer and clear it with a
-useful example. The pill stays until one of those actions, across prompts, image
-pastes and plugin reloads.
+dismiss the note. Use **Useful** to record a positive example and clear it,
+**Not useful** to record a negative example and clear it, **Knew this** to stop
+offering the topic, **Ask agent** to copy it into the composer (neutral), or
+**Dismiss** to clear it neutrally. The pill stays until one of those actions,
+across prompts, image pastes and plugin reloads.
 
 ## The desktop note disappeared when I sent a prompt
 
@@ -54,10 +54,10 @@ the GUI bundle is the current `dist/gui-experimental.cjs`.
 The presence heartbeat adopts the latest queued plugin note from the session
 inbox into the desktop pending store, cancels the inbox item, clears its waiting
 marker and cancels its paired mobile form. The note then behaves like any other
-desktop note: it survives prompts and is cleared by **Ask agent**, **Not
-useful**, **Knew this** or **Dismiss**. If the inbox cancel fails, the sticky
-copy is withdrawn and the next heartbeat retries, so the note is not both sticky
-and queued.
+desktop note: it survives prompts and is cleared by **Useful**, **Ask agent**,
+**Knew this**, **Not useful** or **Dismiss**. If the inbox cancel fails, the
+sticky copy is withdrawn and the next heartbeat retries, so the note is not both
+sticky and queued.
 
 ## Checks stop after a long session or a compaction
 
@@ -107,10 +107,10 @@ expecting a phone form for the same session.
 
 ## The mobile form did not go away
 
-The plugin cancels the form when the desktop card is dismissed, marked known,
-marked not useful or asked, when the inbox note is delivered, when its queued
-note is adopted into the desktop pending store as the session mounts, or when
-the form is closed on the phone. Presence alone leaves a form for another note
+The plugin cancels the form when the desktop card is dismissed, marked useful,
+marked not useful, marked known or asked, when the inbox note is delivered, when
+its queued note is adopted into the desktop pending store as the session mounts,
+or when the form is closed on the phone. Presence alone leaves a form for another note
 for you to close on the phone. Closing it sends `form.cancelled`, which also
 cancels the queued inbox note. A free-text answer is sent to the agent with the
 note; an empty answer dismisses the note neutrally.
@@ -196,11 +196,11 @@ when you send.
 
 The observer keeps up to 12 useful and 12 dismissed examples, each `tag: line`
 capped at 120 characters. `/ysk memory` shows counts only. `/ysk reset memory`
-clears both feedback lists; `known` and `seen` stay, and `/ysk reset all` remains
-settings-only. **Dismiss** is neutral and records nothing, so a note you merely
-wanted out of the way does not teach the observer to avoid similar notes. Only
-**Not useful**, AFK `not_useful` and **Ask agent**/custom mobile answers record a
-verdict.
+clears the feedback entries; `known` and `seen` stay, and `/ysk reset all`
+remains settings-only. **Ask agent**, custom mobile text and **Dismiss** are
+neutral and record nothing, so asking for an explanation or clearing a note does
+not teach the observer. Only **Useful**, **Not useful** and AFK `useful`/
+`not_useful` record a verdict.
 
 ## The same topic keeps appearing
 

@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import plugin from "../index.ts"
+import { noteKey } from "../lib.js"
 import { acquireCheckLease, leaseDirectory, releaseCheckLease } from "../lease.js"
 
 // Keep the inbox pre-check away from a real local OpenCode service while the
@@ -89,7 +90,15 @@ function desktopRecord(storage, sessionID) {
 }
 
 function storedLines(storage, field) {
-  return storage.values.get("state")?.[field] ?? []
+  const state = storage.values.get("state")
+  if (field === "useful" || field === "dismissed") {
+    const verdict = field === "useful" ? "useful" : "not_useful"
+    return (state?.feedback ?? [])
+      .filter((entry) => entry.verdict === verdict)
+      .sort((a, b) => a.at - b.at)
+      .map((entry) => entry.text)
+  }
+  return state?.[field] ?? []
 }
 
 function deferred() {
@@ -1136,7 +1145,7 @@ test("the mark-known tool clears a matching desktop note for its session", async
   }
 })
 
-test("Ask keeps the note in the composer and dismiss clears the plugin note", async () => {
+test("Ask keeps the note in the composer, clears it and records no feedback", async () => {
   const sessionID = "ses_desktop_ask"
   const { ctx, state, storage } = makeContext({
     options: { every: 2, minMessages: 2 },
@@ -1152,8 +1161,8 @@ test("Ask keeps the note in the composer and dismiss clears the plugin note", as
     }, "the desktop note")
 
     // This is the GUI's Ask path: copy the note into the composer first, then
-    // dismiss the plugin-owned note with a useful verdict. The composer
-    // attachment is the delivery; the verdict is bounded in-context learning.
+    // dismiss the plugin-owned note with no verdict. Asking is neutral: the
+    // person may be asking the agent to verify a suspect note.
     const composer = []
     const current = (await state.rpc.status({ sessionID })).note
     assert.ok(current)
@@ -1162,17 +1171,43 @@ test("Ask keeps the note in the composer and dismiss clears the plugin note", as
       title: current.line,
       subject: `${current.tag}: ${current.line}\n\n${current.explanation ?? ""}`.trim(),
     })
-    assert.deepEqual(
-      await state.rpc.dismiss({ sessionID, line: current.line, verdict: "useful" }),
-      { ok: true },
-    )
+    assert.deepEqual(await state.rpc.dismiss({ sessionID, line: current.line }), { ok: true })
 
     assert.equal(composer[0].title, NOTE_LINE)
     assert.match(composer[0].subject, /old key stops working/)
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
     assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+    assert.deepEqual(storedLines(storage, "useful"), [])
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("Useful records a positive example and clears the desktop note", async () => {
+  const sessionID = "ses_desktop_useful"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    assert.deepEqual(
+      await state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "useful" }),
+      { ok: true },
+    )
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
     assert.deepEqual(storedLines(storage, "useful"), [`Heads up: ${NOTE_LINE}`])
     assert.deepEqual(storedLines(storage, "dismissed"), [])
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
   } finally {
     await teardown()
     await removeLease(sessionID)
@@ -1421,6 +1456,139 @@ test("feedback moves between useful and dismissed, dedupes, and known clears bot
     await until(() => storedLines(storage, "known").includes(knownLine), "the known line")
     assert.equal(storedLines(storage, "useful").some((entry) => entry.includes(knownLine)), false)
     assert.equal(storedLines(storage, "dismissed").some((entry) => entry.includes(knownLine)), false)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a long note keeps a stable identity while its prompt text is clipped", async () => {
+  const sessionID = "ses_feedback_long"
+  const longLine = `The migration ${"leaves the old column in place ".repeat(8)}and that is the risk.`
+  assert.ok(longLine.length > 120)
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_feedback
+    await tool.execute({ line: longLine, verdict: "useful", tag: "Heads up" }, { sessionID })
+    let entries = storage.values.get("state")?.feedback ?? []
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].key, noteKey(longLine), "the full line is the stable key")
+    assert.ok(entries[0].text.length <= 120)
+    assert.ok(entries[0].text.endsWith("\u2026"))
+
+    // A different tag must not duplicate the same long topic.
+    await tool.execute({ line: longLine, verdict: "useful", tag: "You should know" }, { sessionID })
+    entries = storage.values.get("state")?.feedback ?? []
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].verdict, "useful")
+    assert.equal(entries[0].key, noteKey(longLine))
+
+    // Moving the verdict replaces the old one even when the display is clipped.
+    await tool.execute({ line: longLine, verdict: "not_useful", tag: "You should know" }, { sessionID })
+    await until(
+      () => (storage.values.get("state")?.feedback ?? [])[0]?.verdict === "not_useful",
+      "the moved long note",
+    )
+    assert.deepEqual(storedLines(storage, "useful"), [])
+    assert.equal(storedLines(storage, "dismissed").length, 1)
+
+    // Known removes the long feedback by its stable key.
+    await state.tools.you_should_know_mark_known.execute({ line: longLine }, { sessionID })
+    await until(() => storedLines(storage, "known").includes(longLine), "the known long line")
+    assert.deepEqual(storage.values.get("state")?.feedback, [])
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a stale instance cannot overwrite a newer verdict", async () => {
+  const sessionID = "ses_feedback_stale_verdict"
+  const line = "A topic whose verdict changes."
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options, generate: async () => "learn: none" })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await first.state.tools.you_should_know_feedback.execute(
+      { line, verdict: "useful", tag: "You should know" },
+      { sessionID },
+    )
+    await until(
+      () => (storage.values.get("state")?.feedback ?? [])[0]?.verdict === "useful",
+      "the first useful verdict",
+    )
+
+    // The second instance loads the useful snapshot.
+    const second = makeContext({ storage, options, generate: async () => "learn: none" })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      // The first instance changes the verdict after the second loaded.
+      await first.state.tools.you_should_know_feedback.execute(
+        { line, verdict: "not_useful", tag: "You should know" },
+        { sessionID },
+      )
+      await until(
+        () => (storage.values.get("state")?.feedback ?? [])[0]?.verdict === "not_useful",
+        "the newer verdict",
+      )
+
+      // A refresh and global write from the stale second instance must not
+      // restore its old useful snapshot.
+      await second.state.tools.you_should_know_feedback.execute(
+        { line: "A different topic from the second instance.", verdict: "useful", tag: "Heads up" },
+        { sessionID },
+      )
+      const entries = storage.values.get("state")?.feedback ?? []
+      const changed = entries.find((entry) => entry.key === noteKey(line))
+      assert.equal(changed?.verdict, "not_useful")
+      assert.equal(storedLines(storage, "useful").includes(`You should know: ${line}`), false)
+      assert.equal(storedLines(storage, "dismissed").includes(`You should know: ${line}`), true)
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
+test("re-recording the oldest feedback on a full list keeps it newest", async () => {
+  const sessionID = "ses_feedback_recency"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_feedback
+    for (let index = 0; index < 12; index++) {
+      await tool.execute(
+        { line: `Recency topic ${index}.`, verdict: "useful", tag: "You should know" },
+        { sessionID },
+      )
+    }
+    await until(() => storedLines(storage, "useful").length === 12, "the full useful list")
+
+    await tool.execute(
+      { line: "Recency topic 0.", verdict: "useful", tag: "You should know" },
+      { sessionID },
+    )
+    await tool.execute(
+      { line: "Recency topic 12.", verdict: "useful", tag: "You should know" },
+      { sessionID },
+    )
+    const texts = storedLines(storage, "useful")
+    assert.equal(texts.length, 12)
+    assert.equal(texts.includes("You should know: Recency topic 0."), true, "reinforced entry stays")
+    assert.equal(texts.includes("You should know: Recency topic 12."), true, "new entry stays")
+    assert.equal(texts.includes("You should know: Recency topic 1."), false, "oldest entry is evicted")
+    assert.equal(texts.at(-2), "You should know: Recency topic 0.")
+    assert.equal(texts.at(-1), "You should know: Recency topic 12.")
   } finally {
     await teardown()
     await removeLease(sessionID)

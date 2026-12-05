@@ -681,6 +681,46 @@ test("a settings card is not treated as an ignored observer note", () => {
   )
 })
 
+test("legacy useful and dismissed arrays migrate into feedback entries", async () => {
+  const storage = memoryStorage({
+    state: {
+      version: 2,
+      enabled: true,
+      known: [],
+      seen: [],
+      useful: ["Heads up: Legacy useful."],
+      dismissed: ["You should know: Legacy dismissed."],
+    },
+  })
+  const context = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    const before = await runCommand(context, "memory")
+    assert.match(before.text, /^useful: 1$/m)
+    assert.match(before.text, /^dismissed: 1$/m)
+
+    await context.state.tools.you_should_know_feedback.execute(
+      { line: "A new useful note.", verdict: "useful", tag: "Heads up" },
+      { sessionID: SESSION },
+    )
+    await until(
+      () => (storage.values.get("state")?.feedback ?? []).length === 3,
+      "the migrated feedback entries",
+    )
+    const entries = storage.values.get("state")?.feedback ?? []
+    assert.deepEqual(
+      entries.map((entry) => entry.text).sort(),
+      [
+        "Heads up: A new useful note.",
+        "Heads up: Legacy useful.",
+        "You should know: Legacy dismissed.",
+      ],
+    )
+  } finally {
+    await teardown()
+  }
+})
+
 test("memory command shows counts and reset memory clears only feedback", async () => {
   const storage = memoryStorage({
     state: {

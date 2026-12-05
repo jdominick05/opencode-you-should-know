@@ -87,20 +87,21 @@ and override keys, not project paths.
 
 ## Feedback memory
 
-The observer keeps two bounded global lists: up to 12 `useful` and 12
-`dismissed` examples. Each example is `tag: line`, capped at 120 characters.
-They live in plugin storage next to `known` and `seen`, merge across plugin
-instances with the usual read-merge-write, and do not depend on a project.
+The observer keeps one bounded global feedback entry list; the prompt views
+expose up to 12 `useful` and 12 `dismissed` examples. Each example is
+`tag: line`, capped at 120 characters and keyed by the full note line. Entries
+live in plugin storage next to `known` and `seen`, merge across plugin instances
+by key and newest timestamp, and do not depend on a project.
 
-- **Ask agent** on desktop or mobile (including a custom mobile answer) records
-  `useful`.
+- **Useful** on desktop or mobile records `useful`.
 - **Not useful** on desktop or mobile records `dismissed`.
 - AFK adds `you_should_know_feedback` with `{ line, verdict }`; the main agent
   calls it with `useful` after acting or `not_useful` for noise.
 - **Knew this** / `you_should_know_mark_known` records `known` and removes the
-  line from both feedback lists.
-- **Dismiss** is neutral: it clears the card and records nothing. An empty form
-  answer also dismisses neutrally.
+  line from both feedback views.
+- **Ask agent**, custom mobile text and **Dismiss** are neutral: they explain or
+  clear the note and record nothing. An empty form answer also dismisses
+  neutrally.
 
 A later opposite verdict moves the line to the newest list and removes the older
 copy, so duplicate verdicts do not grow the lists. There is no training,
@@ -117,22 +118,22 @@ forms and push a notification for them. With `mobileForms` left at its default
 
 - the card header is the note tag (`You should know` or `Heads up`);
 - the body is the note line;
-- the choices are `Ask agent`, `Knew this`, `Not useful` and `Dismiss`;
+- the choices are `Useful`, `Ask agent`, `Knew this`, `Not useful` and `Dismiss`;
 - a typed custom answer is sent with the note as an `Ask agent` instruction;
   an empty answer is treated as a neutral `Dismiss`;
-- `Ask agent` and custom text record a useful example, `Not useful` records a
-  dismissed example, `Knew this` records the topic as known and clears both
-  lists, and `Dismiss` records nothing.
+- `Useful` records a useful example, `Not useful` records a dismissed example,
+  `Knew this` records the topic as known and clears both views, and
+  `Ask agent`/custom text/`Dismiss` record nothing.
 
 The desktop GUI also renders the note. While a session is mounted there, the
 GUI sends a presence heartbeat on mount, on session change and about every 30
 seconds. If that session had desktop presence in the last 90 seconds, a new note
 is stored as plugin-local `desktop-note:<sessionID>` state instead of an inbox
-item or a mobile form; it stays pending until **Ask agent**, **Not useful**,
-**Knew this** or **Dismiss**, across prompts, image pastes and reloads. A plugin
-note already queued in the inbox before the GUI mounted is adopted into that
-state and cancelled from the inbox on the next heartbeat. Otherwise presence
-leaves an
+item or a mobile form; it stays pending until **Useful**, **Ask agent**,
+**Knew this**, **Not useful** or **Dismiss**, across prompts, image pastes and
+reloads. A plugin note already queued in the inbox before the GUI mounted is
+adopted into that state and cancelled from the inbox on the next heartbeat.
+Otherwise presence leaves an
 existing form and its inbox note alone; only a plugin note being adopted into
 desktop state has its paired form and inbox item cancelled.
 

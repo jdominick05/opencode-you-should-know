@@ -13,6 +13,7 @@ import { PLUGIN_NAME, TAG_HEADS_UP, TAG_YOU_SHOULD_KNOW } from "./lib.js"
 export const MOBILE_TIMEOUT_MS = 8_000
 
 export const ACTION_OPTIONS = Object.freeze([
+  { value: "useful", label: "Useful" },
   { value: "ask", label: "Ask agent" },
   { value: "know", label: "Knew this" },
   { value: "not_useful", label: "Not useful" },
@@ -300,13 +301,13 @@ export function formPayload(note) {
 }
 
 /**
- * Map an answer to one of the four actions. Exact `ask`, `know`, `not_useful`
- * and `dismiss` keep their meaning. Any other non-empty string is the host's
- * custom answer, so it becomes an `ask` with the person's text. Empty or
- * malformed answers still become `dismiss` (a neutral clear with no feedback).
+ * Map an answer to one of the five actions. Exact `useful`, `ask`, `know`,
+ * `not_useful` and `dismiss` keep their meaning. Any other non-empty string is
+ * the host's custom answer, so it becomes an `ask` with the person's text.
+ * Empty or malformed answers still become `dismiss` (a neutral clear).
  *
  * @param {unknown} answer
- * @returns {"ask" | "know" | "not_useful" | "dismiss" | { action: "ask", text: string }}
+ * @returns {"useful" | "ask" | "know" | "not_useful" | "dismiss" | { action: "ask", text: string }}
  */
 export function answerAction(answer) {
   let value = answer
@@ -315,6 +316,7 @@ export function answerAction(answer) {
   if (typeof value !== "string") return "dismiss"
   const text = value.trim()
   const action = text.toLowerCase()
+  if (action === "useful") return "useful"
   if (action === "ask") return "ask"
   if (action === "know") return "know"
   if (action === "not_useful") return "not_useful"
