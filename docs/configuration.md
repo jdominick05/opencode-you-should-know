@@ -91,7 +91,9 @@ The observer keeps one bounded global feedback entry list; the prompt views
 expose up to 12 `useful` and 12 `dismissed` examples. Each example is
 `tag: line`, capped at 120 characters and keyed by the full note line. Entries
 live in plugin storage next to `known` and `seen`, merge across plugin instances
-by key and newest timestamp, and do not depend on a project.
+by key and newest timestamp under a short `memory:write` lease, and do not
+depend on a project. Only pending local mutations are merged, so a stale
+instance cannot restore an evicted or known-removed entry.
 
 - **Useful** on desktop or mobile records `useful`.
 - **Not useful** on desktop or mobile records `dismissed`.

@@ -136,6 +136,10 @@ const DESKTOP_NOTE_PREFIX = "desktop-note:"
 const SETTINGS_WRITE_TTL_MS = 5_000
 const SETTINGS_WRITE_ATTEMPTS = 8
 const SETTINGS_WRITE_RETRY_MS = 25
+const MEMORY_WRITE_KEY = "memory:write"
+const MEMORY_WRITE_TTL_MS = 5_000
+const MEMORY_WRITE_ATTEMPTS = 8
+const MEMORY_WRITE_RETRY_MS = 25
 
 type Options = {
   enabled: boolean
@@ -467,17 +471,23 @@ function mergeLines(...lists: string[][]): string[] {
   return lines
 }
 
-function mergeGlobal(stored: GlobalState, local: GlobalState): GlobalState {
+function mergeGlobal(
+  stored: GlobalState,
+  local: GlobalState,
+  pending: FeedbackEntry[] = [],
+): GlobalState {
   const known = mergeLines(stored.known, local.known).slice(-KNOWN_MAX)
   const knownKeys = new Set(known.map((line) => noteKey(line)))
   const seen = mergeLines(stored.seen, local.seen)
     .filter((line) => !knownKeys.has(noteKey(line)))
     .slice(-SEEN_MAX)
 
-  // The newest per-key `at` wins, so a stale instance cannot restore an older
-  // verdict and a re-recorded topic keeps its new position.
+  // Only pending local mutations are merged into the stored feedback. A stale
+  // instance's whole snapshot is not authoritative, so an entry it loaded
+  // before another instance changed or evicted it cannot come back. The newest
+  // per-key `at` still wins among stored and pending.
   const memoryResetAt = Math.max(stored.memoryResetAt, local.memoryResetAt)
-  const feedback = normalizeFeedback([...stored.feedback, ...local.feedback], memoryResetAt).filter(
+  const feedback = normalizeFeedback([...stored.feedback, ...pending], memoryResetAt).filter(
     (entry) => !knownKeys.has(entry.key) && !knownKeys.has(memoryEntryKey(entry.text)),
   )
 
@@ -672,6 +682,17 @@ async function acquireSettingsWriteLease(): Promise<any> {
   throw new Error("settings write lease is held by another instance")
 }
 
+async function acquireMemoryWriteLease(): Promise<any> {
+  for (let attempt = 0; attempt < MEMORY_WRITE_ATTEMPTS; attempt++) {
+    const lease = await acquireCheckLease(MEMORY_WRITE_KEY, { ttlMs: MEMORY_WRITE_TTL_MS })
+    if (lease) return lease
+    if (attempt + 1 < MEMORY_WRITE_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, MEMORY_WRITE_RETRY_MS))
+    }
+  }
+  throw new Error("memory write lease is held by another instance")
+}
+
 async function readStoredSettings(ctx: any): Promise<Settings | null> {
   try {
     return readSettings(await ctx.storage.get(SETTINGS_KEY))
@@ -735,11 +756,26 @@ export default Plugin.define({
     state.enabled = options.enabled
 
     let saveChain = Promise.resolve()
+    // Feedback changes made by this instance that are not in shared storage
+    // yet. Only these are merged into the stored list; a loaded snapshot is not
+    // authoritative and must not resurrect entries another instance changed or
+    // evicted.
+    const pendingFeedback = new Map<string, FeedbackEntry>()
+
     const enqueue = (work: () => Promise<void>, label: string): Promise<void> => {
       saveChain = saveChain
         .then(work)
         .catch((error) => log(`${label} failed: ${String(error)}`))
       return saveChain
+    }
+
+    const enqueueStrict = (work: () => Promise<void>, label: string): Promise<void> => {
+      const run = saveChain.then(work)
+      saveChain = run.then(
+        () => undefined,
+        (error) => log(`${label} failed: ${String(error)}`),
+      )
+      return run
     }
 
     // Settings live under one versioned key and are applied over the config
@@ -803,31 +839,48 @@ export default Plugin.define({
     const persistGlobal = (): Promise<void> => {
       prune(state)
       return enqueue(async () => {
-        let stored: GlobalState = {
-          enabled: state.enabled,
-          known: [],
-          seen: [],
-          feedback: [],
-          memoryResetAt: 0,
-        }
+        // The read-merge-write spans instances, so `saveChain` alone is not
+        // enough. Hold the shared memory lease while reading, merging and
+        // writing so two distinct feedback entries cannot overwrite each other.
+        let lease: any = null
         try {
-          stored = readGlobal(await ctx.storage.get(STATE_KEY))
-        } catch (error) {
-          log(`state load for merge failed: ${String(error)}`)
+          lease = await acquireMemoryWriteLease()
+          let stored: GlobalState = {
+            enabled: state.enabled,
+            known: [],
+            seen: [],
+            feedback: [],
+            memoryResetAt: 0,
+          }
+          try {
+            stored = readGlobal(await ctx.storage.get(STATE_KEY))
+          } catch (error) {
+            log(`state load for merge failed: ${String(error)}`)
+          }
+          const pending = [...pendingFeedback.values()]
+          const merged = mergeGlobal(stored, state, pending)
+          state.known = merged.known
+          state.seen = merged.seen
+          state.feedback = merged.feedback
+          state.memoryResetAt = merged.memoryResetAt
+          await ctx.storage.set(STATE_KEY, {
+            version: STATE_VERSION,
+            enabled: state.enabled,
+            known: merged.known,
+            seen: merged.seen,
+            feedback: merged.feedback,
+            memoryResetAt: merged.memoryResetAt,
+          })
+          for (const entry of pending) {
+            if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
+          }
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`memory write lease release failed: ${String(error)}`)
+          }
         }
-        const merged = mergeGlobal(stored, state)
-        state.known = merged.known
-        state.seen = merged.seen
-        state.feedback = merged.feedback
-        state.memoryResetAt = merged.memoryResetAt
-        await ctx.storage.set(STATE_KEY, {
-          version: STATE_VERSION,
-          enabled: state.enabled,
-          known: merged.known,
-          seen: merged.seen,
-          feedback: merged.feedback,
-          memoryResetAt: merged.memoryResetAt,
-        })
       }, "state save")
     }
 
@@ -835,7 +888,8 @@ export default Plugin.define({
       await saveChain
       try {
         const stored = readGlobal(await ctx.storage.get(STATE_KEY))
-        const merged = mergeGlobal(stored, state)
+        const pending = [...pendingFeedback.values()]
+        const merged = mergeGlobal(stored, state, pending)
         state.known = merged.known
         state.seen = merged.seen
         state.feedback = merged.feedback
@@ -848,35 +902,56 @@ export default Plugin.define({
     // `/ysk reset memory` is an explicit clear, filtered by the reset marker so
     // stored or stale feedback cannot merge back in. Known and seen stay intact.
     function resetFeedbackMemory(): Promise<void> {
+      const previousFeedback = state.feedback
+      const previousResetAt = state.memoryResetAt
+      const previousPending = new Map(pendingFeedback)
       state.feedback = []
-      return enqueue(async () => {
-        let stored: GlobalState = defaultState()
+      pendingFeedback.clear()
+      return enqueueStrict(async () => {
+        let lease: any = null
         try {
-          stored = readGlobal(await ctx.storage.get(STATE_KEY))
+          lease = await acquireMemoryWriteLease()
+          let stored: GlobalState = defaultState()
+          try {
+            stored = readGlobal(await ctx.storage.get(STATE_KEY))
+          } catch (error) {
+            log(`state load for memory reset failed: ${String(error)}`)
+          }
+          const known = mergeLines(stored.known, state.known).slice(-KNOWN_MAX)
+          const knownKeys = new Set(known.map((line) => noteKey(line)))
+          const seen = mergeLines(stored.seen, state.seen)
+            .filter((line) => !knownKeys.has(noteKey(line)))
+            .slice(-SEEN_MAX)
+          const memoryResetAt = Math.max(
+            Date.now(),
+            state.memoryResetAt + 1,
+            stored.memoryResetAt + 1,
+            nextFeedbackAt(stored),
+          )
+          await ctx.storage.set(STATE_KEY, {
+            version: STATE_VERSION,
+            enabled: state.enabled,
+            known,
+            seen,
+            feedback: [],
+            memoryResetAt,
+          })
+          state.known = known
+          state.seen = seen
+          state.memoryResetAt = memoryResetAt
         } catch (error) {
-          log(`state load for memory reset failed: ${String(error)}`)
+          state.feedback = previousFeedback
+          state.memoryResetAt = previousResetAt
+          pendingFeedback.clear()
+          for (const [key, entry] of previousPending) pendingFeedback.set(key, entry)
+          throw error
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`memory write lease release failed: ${String(error)}`)
+          }
         }
-        const known = mergeLines(stored.known, state.known).slice(-KNOWN_MAX)
-        const knownKeys = new Set(known.map((line) => noteKey(line)))
-        const seen = mergeLines(stored.seen, state.seen)
-          .filter((line) => !knownKeys.has(noteKey(line)))
-          .slice(-SEEN_MAX)
-        state.memoryResetAt = Math.max(
-          Date.now(),
-          state.memoryResetAt + 1,
-          stored.memoryResetAt + 1,
-          nextFeedbackAt(stored),
-        )
-        state.known = known
-        state.seen = seen
-        await ctx.storage.set(STATE_KEY, {
-          version: STATE_VERSION,
-          enabled: state.enabled,
-          known,
-          seen,
-          feedback: [],
-          memoryResetAt: state.memoryResetAt,
-        })
       }, "memory reset")
     }
 
@@ -961,6 +1036,7 @@ export default Plugin.define({
         [...state.feedback.filter((item) => item.key !== key), entry],
         state.memoryResetAt,
       )
+      pendingFeedback.set(key, entry)
       await persistGlobal()
       return true
     }
@@ -977,6 +1053,7 @@ export default Plugin.define({
       state.feedback = state.feedback.filter(
         (entry) => entry.key !== key && memoryEntryKey(entry.text) !== key,
       )
+      pendingFeedback.delete(key)
       await persistGlobal()
       if (sessionID && (await clearDesktopNote(sessionID, line))) {
         log(`desktop note cleared as known in ${sessionID}`)
@@ -1017,8 +1094,13 @@ export default Plugin.define({
           body = formatChange(action, { options, overrides: settings.overrides })
         } else if (action.kind === "reset" && action.memory) {
           await refreshGlobal()
-          await resetFeedbackMemory()
-          body = formatChange(action, { options, overrides: settings.overrides })
+          try {
+            await resetFeedbackMemory()
+            body = formatChange(action, { options, overrides: settings.overrides })
+          } catch (error) {
+            log(`memory reset failed: ${String(error)}`)
+            body = "Memory could not be cleared; nothing changed."
+          }
         } else {
           await refreshSettings()
           let patch: SettingsPatch

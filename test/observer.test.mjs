@@ -1557,6 +1557,138 @@ test("a stale instance cannot overwrite a newer verdict", async () => {
   }
 })
 
+test("concurrent feedback writes from two instances both survive", async () => {
+  const storage = memoryStorage()
+  const baseGet = storage.get.bind(storage)
+  let delayStateRead = 0
+  storage.get = async (key) => {
+    const value = await baseGet(key)
+    if (key === "state" && delayStateRead > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayStateRead))
+    }
+    return value
+  }
+
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options, generate: async () => "learn: none" })
+  const second = makeContext({ storage, options, generate: async () => "learn: none" })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    delayStateRead = 60
+    await Promise.all([
+      first.state.tools.you_should_know_feedback.execute(
+        { line: "A useful note from the first writer.", verdict: "useful", tag: "Heads up" },
+        { sessionID: SESSION },
+      ),
+      second.state.tools.you_should_know_feedback.execute(
+        { line: "A useful note from the second writer.", verdict: "useful", tag: "Heads up" },
+        { sessionID: OTHER },
+      ),
+    ])
+    delayStateRead = 0
+
+    const texts = storedLines(storage, "useful")
+    assert.equal(texts.length, 2)
+    assert.ok(texts.some((entry) => entry.includes("first writer")))
+    assert.ok(texts.some((entry) => entry.includes("second writer")))
+    assert.equal((storage.values.get("state")?.feedback ?? []).length, 2)
+  } finally {
+    delayStateRead = 0
+    await teardownSecond()
+    await teardownFirst()
+    await removeLease("memory:write")
+  }
+})
+
+test("an evicted verdict cannot be resurrected by a stale instance", async () => {
+  const sessionID = "ses_feedback_evicted"
+  const line = "A verdict that will be evicted."
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options, generate: async () => "learn: none" })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await first.state.tools.you_should_know_feedback.execute(
+      { line, verdict: "useful", tag: "You should know" },
+      { sessionID },
+    )
+    await until(
+      () => (storage.values.get("state")?.feedback ?? [])[0]?.verdict === "useful",
+      "the initial useful verdict",
+    )
+
+    // The second instance loads the old useful snapshot.
+    const second = makeContext({ storage, options, generate: async () => "learn: none" })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      await first.state.tools.you_should_know_feedback.execute(
+        { line, verdict: "not_useful", tag: "You should know" },
+        { sessionID },
+      )
+      for (let index = 0; index < 12; index++) {
+        await first.state.tools.you_should_know_feedback.execute(
+          { line: `Eviction filler ${index}.`, verdict: "not_useful", tag: "You should know" },
+          { sessionID },
+        )
+      }
+      await until(
+        () => (storage.values.get("state")?.feedback ?? []).every((entry) => entry.key !== noteKey(line)),
+        "the evicted verdict",
+      )
+
+      // The stale instance must merge only its new mutation, not its old useful
+      // snapshot for the evicted key.
+      await second.state.tools.you_should_know_feedback.execute(
+        { line: "A later second-instance topic.", verdict: "useful", tag: "Heads up" },
+        { sessionID },
+      )
+      const entries = storage.values.get("state")?.feedback ?? []
+      assert.equal(entries.some((entry) => entry.key === noteKey(line)), false)
+      assert.equal(entries.some((entry) => entry.text.includes("later second-instance topic")), true)
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
+test("a known-removed verdict cannot be resurrected by a stale instance", async () => {
+  const sessionID = "ses_feedback_known_stale"
+  const line = "A known topic with a stale useful snapshot."
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const first = makeContext({ storage, options, generate: async () => "learn: none" })
+  const teardownFirst = await plugin.setup(first.ctx)
+  try {
+    await first.state.tools.you_should_know_feedback.execute(
+      { line, verdict: "useful", tag: "You should know" },
+      { sessionID },
+    )
+    const second = makeContext({ storage, options, generate: async () => "learn: none" })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      await first.state.tools.you_should_know_mark_known.execute({ line }, { sessionID })
+      await until(() => storedLines(storage, "known").includes(line), "the known line")
+      assert.deepEqual(storage.values.get("state")?.feedback, [])
+
+      await second.state.tools.you_should_know_feedback.execute(
+        { line: "A later second-instance note.", verdict: "useful", tag: "Heads up" },
+        { sessionID },
+      )
+      const entries = storage.values.get("state")?.feedback ?? []
+      assert.equal(entries.some((entry) => entry.key === noteKey(line)), false)
+    } finally {
+      await teardownSecond()
+    }
+  } finally {
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
 test("re-recording the oldest feedback on a full list keeps it newest", async () => {
   const sessionID = "ses_feedback_recency"
   const { ctx, state, storage } = makeContext({

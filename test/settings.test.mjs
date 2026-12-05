@@ -788,6 +788,40 @@ test("memory command shows counts and reset memory clears only feedback", async 
   }
 })
 
+test("a failed memory reset reports failure and keeps the feedback", async () => {
+  const storage = memoryStorage()
+  const originalSet = storage.set.bind(storage)
+  let failStateWrite = false
+  storage.set = async (key, value) => {
+    if (failStateWrite && key === "state") throw new Error("state write failed")
+    return originalSet(key, value)
+  }
+  const context = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await context.state.tools.you_should_know_feedback.execute(
+      { line: "A useful note that must survive a failed reset.", verdict: "useful", tag: "Heads up" },
+      { sessionID: SESSION },
+    )
+    await until(
+      () => (storage.values.get("state")?.feedback ?? []).length === 1,
+      "the useful entry",
+    )
+
+    failStateWrite = true
+    const reset = await runCommand(context, "reset memory")
+    assert.equal(reset.text, "Memory could not be cleared; nothing changed.")
+    failStateWrite = false
+
+    const after = await runCommand(context, "memory")
+    assert.match(after.text, /^useful: 1$/m)
+    assert.equal((storage.values.get("state")?.feedback ?? []).length, 1)
+  } finally {
+    failStateWrite = false
+    await teardown()
+  }
+})
+
 test("status reports checks used and the command posts a settings card", async () => {
   const context = makeContext({ options: { every: 2, minMessages: 2 } })
   const teardown = await plugin.setup(context.ctx)

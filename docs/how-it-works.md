@@ -113,9 +113,11 @@ negative one. **Ask agent**, custom mobile text and **Dismiss** record nothing.
 A note is stored once in a bounded feedback entry list with a stable `key`
 derived from the full line, a clipped `tag: line` prompt `text`, its `verdict`
 and an `at` sequence. The newest `at` wins per key, so a later opposite verdict
-moves the topic and a stale instance cannot restore an older snapshot. The
-prompt views hold at most 12 useful and 12 not-useful entries. `markKnown`
-removes the topic from both views.
+moves the topic. The read-merge-write holds a short shared `memory:write` lease,
+and only this instance's pending mutations are merged, so a stale snapshot
+cannot restore an older, evicted or known-removed entry. The prompt views hold
+at most 12 useful and 12 not-useful entries. `markKnown` removes the topic from
+both views.
 
 Each check adds the views to the prompt under "Notes this person found useful
 (prefer similar)" and "Notes this person dismissed (avoid similar)". This is

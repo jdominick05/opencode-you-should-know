@@ -19,7 +19,9 @@
   `{ key, text, verdict, at }`; prompt views hold at most 12 useful and 12
   dismissed examples, `text` is `tag: line` capped at 120 chars. The full-line
   `key` drives dedupe/move/known removal, and the newest `at` wins across
-  instances with the existing read-merge-write.
+  instances. The read-merge-write holds a short `memory:write` lease and merges
+  only pending local mutations, not a stale snapshot; evicted/known-removed
+  entries cannot come back.
 - Feedback sources: desktop **Useful** = useful, **Not useful** = dismissed,
   **Knew this** = known, **Ask agent**/**Dismiss** = neutral clear with no
   verdict; mobile `useful` = useful, `not_useful` = dismissed, `know` = known,
