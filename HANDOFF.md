@@ -8,9 +8,9 @@
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`. The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
 - `main` is at `d454509` (Release 0.8.0); protected, no direct pushes.
-- The local plugin at `C:/Users/Flame/.config/opencode/you-should-know` is
-  `0.8.0`; server code, package and README are synced. The desktop app needs a
-  restart to load the 0.8.0 GUI bundle (five-action card).
+- The local plugin install is `0.8.0`; server code, package and README are
+  synced. The desktop app needs a restart to load the 0.8.0 GUI bundle
+  (five-action card).
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
 - `1.0.0` is the next milestone.
