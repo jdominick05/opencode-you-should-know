@@ -80,6 +80,10 @@ type SessionRecord = {
   ignored: number
   skip: number
   lastCheckAt?: number
+  lastSuccessAt?: number
+  lastErrorAt?: number
+  lastError?: string
+  failures: number
 }
 
 type StoredForm = {
@@ -347,12 +351,28 @@ function readSessionRecord(value: any): SessionRecord | null {
     typeof value.lastCheckAt === "number" && Number.isFinite(value.lastCheckAt)
       ? value.lastCheckAt
       : undefined
+  const lastSuccessAt =
+    typeof value.lastSuccessAt === "number" && Number.isFinite(value.lastSuccessAt)
+      ? value.lastSuccessAt
+      : undefined
+  const lastErrorAt =
+    typeof value.lastErrorAt === "number" && Number.isFinite(value.lastErrorAt)
+      ? value.lastErrorAt
+      : undefined
+  const lastError =
+    typeof value.lastError === "string" && value.lastError.trim()
+      ? value.lastError.trim().slice(0, 240)
+      : undefined
   return {
     lastAssistant: nonNegativeInt(value.lastAssistant),
     checks: nonNegativeInt(value.checks),
     ignored: nonNegativeInt(value.ignored),
     skip: nonNegativeInt(value.skip),
+    failures: nonNegativeInt(value.failures),
     ...(lastCheckAt !== undefined ? { lastCheckAt } : {}),
+    ...(lastSuccessAt !== undefined ? { lastSuccessAt } : {}),
+    ...(lastErrorAt !== undefined ? { lastErrorAt } : {}),
+    ...(lastError !== undefined ? { lastError } : {}),
   }
 }
 
@@ -361,9 +381,37 @@ function newerSession(a: SessionRecord | null, b: SessionRecord | null): Session
   if (!b) return a
   const aAt = a.lastCheckAt ?? 0
   const bAt = b.lastCheckAt ?? 0
-  if (aAt !== bAt) return aAt > bAt ? a : b
-  if (a.checks !== b.checks) return a.checks > b.checks ? a : b
-  return a.lastAssistant >= b.lastAssistant ? a : b
+  let winner: SessionRecord
+  if (aAt !== bAt) winner = aAt > bAt ? a : b
+  else if (a.checks !== b.checks) winner = a.checks > b.checks ? a : b
+  else winner = a.lastAssistant >= b.lastAssistant ? a : b
+
+  // The attempt counters come from the newest attempt, but a success and a
+  // failure can be written by two instances at different times. Keep the
+  // newest of each and only report an error while it is newer than the last
+  // success.
+  const lastSuccessAt = Math.max(a.lastSuccessAt ?? 0, b.lastSuccessAt ?? 0)
+  const lastErrorAt = Math.max(a.lastErrorAt ?? 0, b.lastErrorAt ?? 0)
+  // On a timestamp tie the error wins; otherwise the clock did not advance
+  // between a failure and the next success in the same millisecond.
+  const failed = lastErrorAt > 0 && lastErrorAt >= lastSuccessAt
+  const errorSource = (a.lastErrorAt ?? 0) >= (b.lastErrorAt ?? 0) ? a : b
+  const merged: SessionRecord = {
+    ...winner,
+    ...(lastSuccessAt > 0 ? { lastSuccessAt } : {}),
+    failures: failed ? errorSource.failures : 0,
+  }
+  if (failed) {
+    merged.lastErrorAt = lastErrorAt
+    if (errorSource.lastError) merged.lastError = errorSource.lastError
+    else delete merged.lastError
+  } else {
+    // A newer success clears the previous failure; the spread above can carry
+    // the stale fields from whichever record supplied the attempt counters.
+    delete merged.lastErrorAt
+    delete merged.lastError
+  }
+  return merged
 }
 
 function readFeedbackEntry(value: any): FeedbackEntry | null {
@@ -1020,6 +1068,7 @@ export default Plugin.define({
           checks: 0,
           ignored: 0,
           skip: 0,
+          failures: 0,
         }
       )
     }
@@ -1717,7 +1766,14 @@ export default Plugin.define({
       }
     }
 
-    async function callSideModel(sessionID: string): Promise<Note | null> {
+    type SideModelResult = {
+      // False when the check stopped before generation (no transcript or no
+      // usable model). That is not a successful side call.
+      attempted: boolean
+      note: Note | null
+    }
+
+    async function callSideModel(sessionID: string): Promise<SideModelResult> {
       let model: { providerID: string; id: string; variant?: string } | undefined
       if (options.observerModel) {
         // A configured observer model never consults the session or the
@@ -1728,7 +1784,7 @@ export default Plugin.define({
       const session = options.observerModel ? undefined : unwrap(await ctx.session.get({ sessionID }))
       const messages = unwrap(await ctx.session.context({ sessionID })) ?? []
       const transcript = buildTranscript(messages, { maxChars: options.maxTranscriptChars })
-      if (!transcript.trim()) return null
+      if (!transcript.trim()) return { attempted: false, note: null }
 
       if (!model) {
         let fallback: any
@@ -1741,7 +1797,7 @@ export default Plugin.define({
       }
       if (!model) {
         log("no model available for the side call")
-        return null
+        return { attempted: false, note: null }
       }
 
       const prompt = [
@@ -1766,19 +1822,17 @@ export default Plugin.define({
       } catch (error) {
         if (error instanceof SideCallTimeout) {
           log(`side call timed out in ${sessionID} after ${options.sideCallTimeoutMs}ms`)
-          return null
-        }
-        if (options.observerModel) {
+        } else if (options.observerModel) {
           // Do not fall back to the session model: that would spend on the
           // model the person explicitly moved the observer away from.
           log(`observer model call failed in ${sessionID}: ${String(error)}`)
-          return null
         }
+        // The caller records the failed attempt so the status pill can show it.
         throw error
       }
 
       const text = typeof result === "string" ? result : result?.text
-      return parseNote(typeof text === "string" ? text : "")
+      return { attempted: true, note: parseNote(typeof text === "string" ? text : "") }
     }
 
     async function maybeCheck(sessionID: string, force = false): Promise<Note | null> {
@@ -1871,7 +1925,32 @@ export default Plugin.define({
         // Pull in notes another instance recorded while this check was queued
         // so the side call and the dedupe check see the current lists.
         await refreshGlobal()
-        const note = await callSideModel(sessionID)
+        let result: SideModelResult
+        try {
+          result = await callSideModel(sessionID)
+        } catch (error) {
+          // The attempt counters above still describe this attempt. Keep the
+          // previous success timestamp and record the consecutive failure.
+          record.lastErrorAt = Math.max(Date.now(), (record.lastSuccessAt ?? 0) + 1)
+          record.lastError = safeError(error) || "side call failed"
+          record.failures = (record.failures ?? 0) + 1
+          await persistSession(sessionID, record)
+          log(`check ${record.checks} in ${sessionID} failed: ${record.lastError}`)
+          return null
+        }
+
+        // A null note is a successful "learn: none"; only a thrown or timed-out
+        // side call is a failed check. A check that stopped before generation
+        // (no transcript or no usable model) is neither: it must not advance
+        // the success timestamp or clear a previous failure.
+        if (result.attempted) {
+          record.lastSuccessAt = Math.max(Date.now(), (record.lastErrorAt ?? 0) + 1)
+          record.failures = 0
+          delete record.lastErrorAt
+          delete record.lastError
+          await persistSession(sessionID, record)
+        }
+        const note = result.note
         if (!note) {
           log(`check ${record.checks} in ${sessionID}: nothing`)
           return null
@@ -2183,7 +2262,35 @@ export default Plugin.define({
           },
           status: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
-            const result = checking.status(sessionID)
+            // `state.enabled` and `options` are refreshed at setup, before
+            // every check and after a local `/ysk` change, so the 1.5s poll
+            // does not need a settings storage read. A change made by another
+            // instance is picked up on this instance's next check.
+            const session = sessionID ? unwrap(await ctx.session.get({ sessionID })) : null
+            const eligible =
+              Boolean(sessionID) &&
+              !session?.parentID &&
+              inScope(session?.location?.directory ?? ctx.location?.directory, options)
+            // Merge the stored record on every poll. Another instance may have
+            // recorded a check outcome since this one last looked, and a stale
+            // health signal is worse than the small local storage read. The
+            // merge keeps this instance's newer attempt counters when they win.
+            let record: SessionRecord | undefined
+            if (sessionID) {
+              record = await loadSessionRecord(sessionID)
+              state.sessions[sessionID] = record
+            }
+            const result = {
+              ...checking.status(sessionID),
+              enabled: state.enabled,
+              eligible,
+              failures: record?.failures ?? 0,
+              ...(record?.lastSuccessAt !== undefined
+                ? { lastSuccessAt: record.lastSuccessAt }
+                : {}),
+              ...(record?.lastErrorAt !== undefined ? { lastErrorAt: record.lastErrorAt } : {}),
+              ...(record?.lastError ? { lastError: record.lastError } : {}),
+            }
             const note = sessionID ? await readDesktopNote(sessionID) : null
             return note ? { ...result, note } : result
           },

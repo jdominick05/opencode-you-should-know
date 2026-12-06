@@ -6,7 +6,7 @@
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
-| RPC | `rpc.ts` | `status`, `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI |
+| RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI |
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
@@ -96,17 +96,62 @@ the card, not the note.
 With `afk` on, this is intentionally different: the note is a real prompt, so it
 starts one main-agent turn. That turn is the delivery and the triage.
 
-## The checking pill
+## The composer pill
+
+The desktop GUI polls `you_should_know.status` for the mounted session. The
+response carries `checking`, `enabled`, `eligible`, `failures`, the optional
+`lastSuccessAt`/`lastErrorAt`/`lastError` and an optional pending `note`, so one
+poll drives every pill state. In priority order:
+
+| State | Pill |
+|---|---|
+| a note is pending | the existing note pill and card, unchanged |
+| no status response yet, or the last poll failed | `You should know · connecting…`, with a static gray dot |
+| disabled globally | `You should know · paused`, never "watching" |
+| the session is a child or outside `projects`/`exclude` | `You should know · out of scope`, with a static gray dot |
+| a check is in flight | `You should know · checking…` |
+| the last completed check failed | `You should know · check failed`, with a static amber dot |
+| enabled, eligible, idle and no known failure | `You should know · watching`, with a small pulsing heartbeat dot |
+
+The heartbeat pill is persistent, so the person can see the observer is alive
+between notes. A session starts unreachable: only a successful status response
+turns the heartbeat on, and a failed poll turns it back off, so a stopped or
+restarting server cannot leave a green "watching" pulse behind. A cached note is
+not cleared by a failed poll; it stays visible because it is the person's
+pending item. The status handler mirrors the check's scope guard: a child
+session is not eligible, and `inScope` uses the session directory or the plugin
+directory against the in-process `projects` and `exclude` options. Adding the
+project to `projects` or removing it from `exclude` makes it eligible. A cached
+note still stays visible when the session is out of scope, because it is not a
+promise that a new check will run.
+
+The session record keeps the last attempt (`lastCheckAt`, `checks`) plus the
+outcome (`lastSuccessAt`, optional `lastErrorAt`/`lastError`, and consecutive
+`failures`). A thrown or timed-out side call records the error and increments
+`failures`; a successful call, including a legitimate "learn: none", clears the
+error and resets the count. A check that stops before generation (no transcript
+or no usable model) is not a successful side call: it leaves the success and
+failure timestamps unchanged. A failure never erases the previous success
+timestamp. The pill is green only while connected, eligible and not in a known
+failure state; **watching means the observer is connected and eligible, not that
+checks succeed**. The menu shows the last successful check time and the last
+error when failed. The dot uses the theme's success token and a CSS animation
+while watching, a static gray token while connecting, paused or out of scope,
+and a static amber token for a failed check; it does not animate under
+`prefers-reduced-motion: reduce`. The status handler reads the in-process
+`enabled` and scope values, while merging the stored session record on every
+1.5-second poll so a failure or recovery recorded by another plugin instance is
+visible to the instance serving the GUI. Settings are refreshed at setup, before
+every check and after a local `/ysk` change, so a setting changed by another
+instance corrects on this instance's next check. The pill is desktop-only; the
+native app does not load GUI plugins and has no plugin pill slot, so no synthetic
+heartbeat message is sent.
 
 The idle hook does not wait for the side model. It starts the check and returns
-immediately. The desktop GUI polls `you_should_know.status` for the mounted
-session and shows `You should know · checking…` while the check is in flight.
-The same response carries an optional pending `note`.
-
-That poll is a local RPC; it is not a model call. A pending note replaces the
-checking pill and stays after the check finishes, across prompts and reloads.
-If the host's “Working” spinner stays on while a check runs, the plugin is
-blocking the idle transition and should be updated.
+immediately. A pending note replaces the checking and watching pills and stays
+after the check finishes, across prompts and reloads. That poll is a local RPC;
+it is not a model call. If the host's “Working” spinner stays on while a check
+runs, the plugin is blocking the idle transition and should be updated.
 
 ## Feedback memory
 
@@ -167,7 +212,8 @@ The plugin uses OpenCode's plugin-scoped storage:
   120 chars. The full-line `key` drives dedupe, moves and known removal; `at`
   keeps the newest verdict and ordering.
 - `sessions`: per-session counters (`lastAssistant`, `checks`, `ignored`,
-  `skip`, `lastCheckAt`), pruned to the most recent 200.
+  `skip`, `lastCheckAt`) and check outcome (`lastSuccessAt`, optional
+  `lastErrorAt`/`lastError`, `failures`), pruned to the most recent 200.
 - `desktop-note:<sessionID>`: the pending desktop note `{ note, at }`. It is one
   key per session and is shared by every plugin instance, so the note survives a
   reload and a second instance sees it. `status` reads it, `dismiss` removes it

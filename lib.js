@@ -294,14 +294,22 @@ export function createChecking() {
 }
 
 /**
- * The composer pill for a session. A pending note always wins over the
- * in-flight indicator.
+ * The composer pill for a session. Priority: a pending note; an unreachable
+ * server ("connecting", with no false heartbeat or stale check); a globally
+ * disabled observer; an out-of-scope session; a check in flight; a failed last
+ * check; otherwise the enabled, eligible session is "watching". A note stays
+ * visible when the session is out of scope because it is the pending item, not
+ * a promise that a new check will run.
  *
  * @param {{ line?: string, tag?: string } | null | undefined} note
  * @param {boolean} checking
- * @returns {{ label: string, icon: string, tone?: string, title: string } | undefined}
+ * @param {boolean} [enabled]
+ * @param {boolean} [reachable] a status response has arrived for this session
+ * @param {boolean} [eligible] the session is not a child and is in scope
+ * @param {boolean} [failed] the last completed check failed
+ * @returns {{ label: string, icon?: string, tone?: string, title: string }}
  */
-export function pillFor(note, checking) {
+export function pillFor(note, checking, enabled = true, reachable = true, eligible = true, failed = false) {
   const line = typeof note?.line === "string" ? note.line : ""
   if (line) {
     const headsUp = note.tag === TAG_HEADS_UP
@@ -314,6 +322,27 @@ export function pillFor(note, checking) {
     }
   }
 
+  if (!reachable) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 connecting\u2026`,
+      title: "You should know is connecting to the server",
+    }
+  }
+
+  if (!enabled) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 paused`,
+      title: "You should know is paused",
+    }
+  }
+
+  if (!eligible) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 out of scope`,
+      title: "You should know is not watching this project",
+    }
+  }
+
   if (checking) {
     return {
       label: `${TAG_YOU_SHOULD_KNOW} \u00b7 checking\u2026`,
@@ -322,7 +351,17 @@ export function pillFor(note, checking) {
     }
   }
 
-  return undefined
+  if (failed) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 check failed`,
+      title: "The last observer check failed",
+    }
+  }
+
+  return {
+    label: `${TAG_YOU_SHOULD_KNOW} \u00b7 watching`,
+    title: "You should know is watching this session",
+  }
 }
 
 /**

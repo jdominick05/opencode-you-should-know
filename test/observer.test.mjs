@@ -7,8 +7,9 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import plugin from "../index.ts"
-import { noteKey } from "../lib.js"
+import { noteKey, pillFor } from "../lib.js"
 import { acquireCheckLease, leaseDirectory, releaseCheckLease } from "../lease.js"
+import { SETTINGS_KEY, SETTINGS_VERSION } from "../settings.js"
 
 // Keep the inbox pre-check away from a real local OpenCode service while the
 // suite runs. The plugin still exercises the "service unavailable" path.
@@ -152,6 +153,8 @@ function makeContext({
   initialMessages = messages,
   storage = memoryStorage(),
   prompt,
+  sessionParentID,
+  modelDefaultError = false,
 } = {}) {
   const state = {
     hook: undefined,
@@ -192,7 +195,13 @@ function makeContext({
         return { async dispose() {} }
       },
       async get({ sessionID }) {
-        return { data: { id: sessionID, location: { directory: "/work/app" } } }
+        return {
+          data: {
+            id: sessionID,
+            ...(sessionParentID ? { parentID: sessionParentID } : {}),
+            location: { directory: "/work/app" },
+          },
+        }
       },
       async context() {
         return { data: currentMessages }
@@ -210,6 +219,7 @@ function makeContext({
     model: {
       async default() {
         state.modelDefaultCalls += 1
+        if (modelDefaultError) throw new Error("no default model")
         return { providerID: "test", id: "model" }
       },
     },
@@ -335,12 +345,12 @@ test("an idle check runs in the background and status reports it", async () => {
   })
   const teardown = await plugin.setup(ctx)
   try {
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: false })
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: false, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0 })
 
     const hooked = state.hook({ sessionID: SESSION })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true })
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0 })
 
     const outcome = await Promise.race([
       hooked.then(() => "returned"),
@@ -359,6 +369,219 @@ test("an idle check runs in the background and status reports it", async () => {
   }
 })
 
+test("status reports enabled or paused from the cached setting without polling storage", async () => {
+  const storage = memoryStorage({
+    [SETTINGS_KEY]: {
+      version: SETTINGS_VERSION,
+      updatedAt: 1,
+      overrides: { enabled: false },
+    },
+  })
+  let settingsReads = 0
+  const get = storage.get.bind(storage)
+  storage.get = async (key) => {
+    if (key === SETTINGS_KEY) settingsReads += 1
+    return get(key)
+  }
+
+  const { ctx, state } = makeContext({ storage })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), {
+      checking: false,
+      enabled: false,
+      eligible: true,
+      failures: 0,
+    })
+
+    const before = settingsReads
+    await state.rpc.status({ sessionID: SESSION })
+    await state.rpc.status({ sessionID: OTHER })
+    assert.equal(settingsReads, before, "status must use the in-process enabled value")
+
+    // `/ysk` updates the same instance's cached value immediately.
+    const command = state.commands.get("ysk")
+    assert.ok(command, "the /ysk command must be registered")
+    await command.execute({ sessionID: SESSION, prompt: { text: "enabled on" } })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), {
+      checking: false,
+      enabled: true,
+      eligible: true,
+      failures: 0,
+    })
+
+    await command.execute({ sessionID: SESSION, prompt: { text: "enabled off" } })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), {
+      checking: false,
+      enabled: false,
+      eligible: true,
+      failures: 0,
+    })
+  } finally {
+    await teardown()
+  }
+})
+
+test("status reports in-scope and child sessions as eligible or not eligible", async () => {
+  const cases = [
+    ["a project outside the allowlist", { projects: ["/work/other"] }],
+    ["an excluded project", { exclude: ["/work/app"] }],
+  ]
+  for (const [label, options] of cases) {
+    const { ctx, state } = makeContext({ options })
+    const teardown = await plugin.setup(ctx)
+    try {
+      const status = await state.rpc.status({ sessionID: SESSION })
+      assert.equal(status.enabled, true)
+      assert.equal(status.eligible, false, label)
+    } finally {
+      await teardown()
+    }
+  }
+
+  const child = makeContext({ sessionParentID: "ses_parent" })
+  const teardownChild = await plugin.setup(child.ctx)
+  try {
+    const status = await child.state.rpc.status({ sessionID: SESSION })
+    assert.equal(status.enabled, true)
+    assert.equal(status.eligible, false, "a child session must not be watched")
+  } finally {
+    await teardownChild()
+  }
+
+  const { ctx, state } = makeContext({ options: { projects: ["/work/app"] } })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), {
+      checking: false,
+      enabled: true,
+      eligible: true,
+      failures: 0,
+    })
+  } finally {
+    await teardown()
+  }
+})
+
+test("status reports a failed check and the next success clears it", async () => {
+  let mode = "none"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      if (mode === "throw") throw new Error("side model exploded")
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_check
+    await tool.execute({}, { sessionID: SESSION })
+
+    const first = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(first.failures, 0)
+    assert.equal(typeof first.lastSuccessAt, "number")
+    assert.equal(first.lastErrorAt, undefined)
+    assert.equal(first.lastError, undefined)
+    const successAt = first.lastSuccessAt
+
+    mode = "throw"
+    await tool.execute({}, { sessionID: SESSION })
+    const failed = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(failed.failures, 1)
+    assert.equal(failed.lastSuccessAt, successAt, "a failure keeps the previous success timestamp")
+    assert.equal(typeof failed.lastErrorAt, "number")
+    assert.match(failed.lastError, /side model exploded/)
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 2, "the failed attempt still counts")
+    assert.equal(typeof sessionRecord(storage, SESSION)?.lastCheckAt, "number")
+
+    mode = "none"
+    await tool.execute({}, { sessionID: SESSION })
+    const recovered = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(recovered.failures, 0)
+    assert.equal(recovered.lastErrorAt, undefined)
+    assert.equal(recovered.lastError, undefined)
+    assert.ok(recovered.lastSuccessAt >= successAt)
+    assert.equal(sessionRecord(storage, SESSION)?.failures, 0)
+    assert.equal(sessionRecord(storage, SESSION)?.lastErrorAt, undefined)
+  } finally {
+    await teardown()
+    await removeLease(SESSION)
+  }
+})
+
+test("a check with no usable model does not record a successful check", async () => {
+  const { ctx, state, storage } = makeContext({
+    modelDefaultError: true,
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+    const status = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(status.failures, 0)
+    assert.equal(status.lastSuccessAt, undefined)
+    assert.equal(status.lastErrorAt, undefined)
+    assert.equal(status.lastError, undefined)
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 1, "the attempt still counts")
+  } finally {
+    await teardown()
+    await removeLease(SESSION)
+  }
+})
+
+test("a second instance sees a check failure and recovery from shared storage", async () => {
+  const sessionID = "ses_status_shared_outcome"
+  const storage = memoryStorage()
+  let mode = "throw"
+  const generate = async () => {
+    if (mode === "throw") throw new Error("shared side model failure")
+    return "learn: none"
+  }
+  const outcomeFailed = (status) =>
+    status.failures > 0 || (status.lastErrorAt ?? 0) > (status.lastSuccessAt ?? 0)
+
+  const first = makeContext({ storage, options: { every: 2, minMessages: 2 }, generate })
+  const second = makeContext({ storage, options: { every: 2, minMessages: 2 }, generate })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    // Cache a default record in the second instance before the other writes.
+    const initial = await second.state.rpc.status({ sessionID })
+    assert.equal(initial.failures, 0)
+
+    await first.state.tools.you_should_know_check.execute({}, { sessionID })
+    const failed = await second.state.rpc.status({ sessionID })
+    assert.equal(failed.enabled, true)
+    assert.equal(failed.eligible, true)
+    assert.equal(failed.failures, 1)
+    assert.equal(typeof failed.lastErrorAt, "number")
+    assert.match(failed.lastError, /shared side model failure/)
+    assert.equal(
+      pillFor(null, false, failed.enabled, true, failed.eligible, outcomeFailed(failed))?.label,
+      "You should know \u00b7 check failed",
+    )
+
+    mode = "none"
+    await first.state.tools.you_should_know_check.execute({}, { sessionID })
+    const recovered = await second.state.rpc.status({ sessionID })
+    assert.equal(recovered.enabled, true)
+    assert.equal(recovered.eligible, true)
+    assert.equal(recovered.failures, 0)
+    assert.equal(recovered.lastErrorAt, undefined)
+    assert.equal(recovered.lastError, undefined)
+    assert.equal(
+      pillFor(null, false, recovered.enabled, true, recovered.eligible, outcomeFailed(recovered))
+        ?.label,
+      "You should know \u00b7 watching",
+    )
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
 test("a failed check still clears checking", async () => {
   const { ctx, state } = makeContext({
     generate: () => Promise.reject(new Error("side model failed")),
@@ -366,7 +589,7 @@ test("a failed check still clears checking", async () => {
   const teardown = await plugin.setup(ctx)
   try {
     const hooked = state.hook({ sessionID: SESSION })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
     await hooked
     await until(
       async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
@@ -510,13 +733,13 @@ test("the event fallback schedules checks without awaiting them", async () => {
 
     state.idle.push({ type: "session.idle", data: { sessionID: SESSION } })
     await until(() => pending.length === 1, "the first side call")
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
 
     // If the subscription awaited the first check, this event could not start
     // a second one while the first side call is still pending.
     state.idle.push({ type: "session.idle", data: { sessionID: OTHER } })
     await until(() => pending.length === 2, "the second side call")
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: true })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: true, enabled: true, eligible: true, failures: 0 })
 
     pending[0].resolve("learn: none")
     pending[1].resolve("learn: none")
@@ -664,7 +887,7 @@ test("the idle hook and a public idle event share one check", async () => {
 
     assert.equal(pending.length, 1, "the hook and event must not make two side calls")
     assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
 
     pending[0].resolve("learn: none")
     await hooked
@@ -704,7 +927,7 @@ test("the idle hook and session.execution.succeeded share one check", async () =
 
     assert.equal(pending.length, 1, "the hook and execution event must not make two side calls")
     assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
 
     pending[0].resolve("learn: none")
     await hooked
@@ -1539,7 +1762,12 @@ test("without desktop presence the synthetic note path is unchanged", async () =
       "the synthetic check to finish",
     )
     assert.equal(desktopRecord(storage, sessionID), undefined)
-    assert.deepEqual(await state.rpc.status({ sessionID }), { checking: false })
+    const status = await state.rpc.status({ sessionID })
+    assert.equal(status.checking, false)
+    assert.equal(status.enabled, true)
+    assert.equal(status.eligible, true)
+    assert.equal(status.failures, 0)
+    assert.equal(typeof status.lastSuccessAt, "number")
   } finally {
     await teardown()
     await removeLease(sessionID)

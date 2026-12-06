@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-import { ComposerPill, Plugin, createKeyed, usePlugin } from "@opencode/plugin/gui"
+import { ComposerPill, Plugin, Style, createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Show, createSignal, onCleanup } from "solid-js"
 import { noteKey, pillFor } from "./lib.js"
 import { YskRpc } from "./rpc.ts"
@@ -10,6 +10,186 @@ type YskNote = {
   tag: string
   line: string
   explanation?: string
+}
+
+type YskOutcome = {
+  lastSuccessAt?: number
+  lastErrorAt?: number
+  lastError?: string
+  failures: number
+}
+
+const NO_OUTCOME: YskOutcome = { failures: 0 }
+
+function failedOutcome(outcome: YskOutcome | undefined): boolean {
+  const current = outcome ?? NO_OUTCOME
+  return current.failures > 0 || (current.lastErrorAt ?? 0) > (current.lastSuccessAt ?? 0)
+}
+
+function statusNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+function formatTime(value: number | undefined): string {
+  if (!value) return "never"
+  try {
+    return new Date(value).toLocaleString()
+  } catch {
+    return "unknown"
+  }
+}
+
+// The host renders plugin pill labels as text, so the heartbeat dot is a
+// ::before on the button. The accessible name is stable per state, which keeps
+// the selector scoped to this pill without styling another plugin's pill.
+const HEARTBEAT_CSS = `
+@keyframes ysk-heartbeat {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.7); }
+}
+[data-slot="session-plugin-pill"][aria-label="You should know is watching this session"]::before,
+[data-slot="session-plugin-pill"][aria-label="You should know is paused"]::before,
+[data-slot="session-plugin-pill"][aria-label="You should know is connecting to the server"]::before,
+[data-slot="session-plugin-pill"][aria-label="You should know is not watching this project"]::before,
+[data-slot="session-plugin-pill"][aria-label="The last observer check failed"]::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--v2-text-text-faint, #9ca3af);
+}
+[data-slot="session-plugin-pill"][aria-label="You should know is watching this session"]::before {
+  background: var(--v2-state-fg-success, #22c55e);
+  animation: ysk-heartbeat 1.8s ease-in-out infinite;
+}
+[data-slot="session-plugin-pill"][aria-label="The last observer check failed"]::before {
+  background: var(--v2-state-fg-warning, #f59e0b);
+}
+.ysk-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--v2-state-fg-success, #22c55e);
+  animation: ysk-heartbeat 1.8s ease-in-out infinite;
+}
+.ysk-status-dot[data-state="paused"],
+.ysk-status-dot[data-state="connecting"],
+.ysk-status-dot[data-state="scope"] {
+  background: var(--v2-text-text-faint, #9ca3af);
+  animation: none;
+}
+.ysk-status-dot[data-state="failed"] {
+  background: var(--v2-state-fg-warning, #f59e0b);
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="session-plugin-pill"][aria-label="You should know is watching this session"]::before,
+  .ysk-status-dot {
+    animation: none;
+  }
+}
+`
+
+function StatusPill(props: {
+  enabled: boolean
+  checking: boolean
+  reachable: boolean
+  eligible: boolean
+  outcome: YskOutcome
+}) {
+  const paused = () => props.reachable && props.enabled === false
+  const outOfScope = () => props.reachable && !paused() && !props.eligible
+  const failed = () =>
+    props.reachable &&
+    !paused() &&
+    !outOfScope() &&
+    !props.checking &&
+    failedOutcome(props.outcome)
+  const state = () =>
+    !props.reachable
+      ? "connecting"
+      : paused()
+        ? "paused"
+        : outOfScope()
+          ? "scope"
+          : props.checking
+            ? "checking"
+            : failed()
+              ? "failed"
+              : "watching"
+  const label = () =>
+    !props.reachable
+      ? "You should know \u00b7 connecting\u2026"
+      : paused()
+        ? "You should know \u00b7 paused"
+        : outOfScope()
+          ? "You should know \u00b7 out of scope"
+          : props.checking
+            ? "You should know \u00b7 checking\u2026"
+            : failed()
+              ? "You should know \u00b7 check failed"
+              : "You should know \u00b7 watching"
+  return (
+    <div style={{ display: "flex", "flex-direction": "column", gap: "8px", padding: "2px 0" }}>
+      <div
+        style={{
+          display: "inline-flex",
+          "align-items": "center",
+          gap: "8px",
+          "align-self": "flex-start",
+          "max-width": "100%",
+          padding: "5px 10px",
+          "border-radius": "999px",
+          border: "0.5px solid var(--v2-border-border-base, rgba(127,127,127,0.25))",
+          background: "var(--v2-background-bg-layer-01, rgba(127,127,127,0.08))",
+          "font-size": "13px",
+          "line-height": "1.4",
+          color: "var(--v2-text-text-muted, inherit)",
+        }}
+      >
+        <span class="ysk-status-dot" data-state={state()} />
+        <span
+          style={{
+            "min-width": 0,
+            overflow: "hidden",
+            "text-overflow": "ellipsis",
+            "white-space": "nowrap",
+          }}
+        >
+          {label()}
+        </span>
+      </div>
+      <div style={{ "font-size": "12px", opacity: 0.65, "padding-left": "2px" }}>
+        {!props.reachable
+          ? "The observer server is not reachable. This pill updates when a status response arrives."
+          : paused()
+            ? "Automatic checks are off. Run /ysk enabled on to resume."
+            : outOfScope()
+              ? "This project is outside the observer's scope. Add it to projects or remove it from exclude to enable watching."
+              : props.checking
+                ? "The side observer is checking this session now."
+                : failed()
+                  ? "The last observer check failed. Watching means the server is connected and this session is eligible, not that checks succeed."
+                  : "The side observer is watching this session. Notes appear here when something matters."}
+      </div>
+      <div style={{ "font-size": "12px", opacity: 0.65, "padding-left": "2px" }}>
+        Last successful check: {formatTime(props.outcome.lastSuccessAt)}
+      </div>
+      <Show when={failed()}>
+        <div
+          style={{
+            "font-size": "12px",
+            "padding-left": "2px",
+            color: "var(--v2-state-fg-warning, #f59e0b)",
+          }}
+        >
+          Last error: {props.outcome.lastError ?? "unknown error"}
+        </div>
+      </Show>
+    </div>
+  )
 }
 
 function newID(): string {
@@ -23,6 +203,11 @@ function newID(): string {
 function NoteCard(props: {
   session: any
   note: YskNote | undefined
+  enabled: boolean
+  checking: boolean
+  reachable: boolean
+  eligible: boolean
+  outcome: YskOutcome
   close: () => void
   cleared: (line: string) => void
 }) {
@@ -139,12 +324,13 @@ function NoteCard(props: {
     <Show
       when={note()}
       fallback={
-        <div style={{ display: "flex", "align-items": "flex-start", gap: "9px", padding: "2px 0" }}>
-          <ctx.ui.Icon name="info" size="normal" />
-          <div style={{ flex: 1, "min-width": 0, "font-size": "13px", opacity: 0.7 }}>
-            Checking this session for something you should know…
-          </div>
-        </div>
+        <StatusPill
+          enabled={props.enabled}
+          checking={props.checking}
+          reachable={props.reachable}
+          eligible={props.eligible}
+          outcome={props.outcome}
+        />
       }
     >
       {(current) => (
@@ -221,8 +407,14 @@ function NoteCard(props: {
 export default Plugin.define({
   setup(ctx) {
     const [checking, setChecking] = createSignal<Record<string, boolean>>({})
+    const [enabled, setEnabled] = createSignal<Record<string, boolean>>({})
+    const [eligible, setEligible] = createSignal<Record<string, boolean>>({})
+    const [reachable, setReachable] = createSignal<Record<string, boolean>>({})
+    const [outcome, setOutcome] = createSignal<Record<string, YskOutcome>>({})
     const [notes, setNotes] = createSignal<Record<string, YskNote>>({})
     const generations = new Map<string, number>()
+
+    ctx.add(Style, HEARTBEAT_CSS)
 
     const clearKey = (key: string, line?: string) => {
       generations.set(key, (generations.get(key) ?? 0) + 1)
@@ -254,7 +446,31 @@ export default Plugin.define({
             // different server than the desktop app's built-in one.
             const result = await session.server.client.rpc(YskRpc).status({ sessionID: session.id })
             if (!alive) return
+            setReachable((previous) => ({ ...previous, [key]: true }))
             setChecking((previous) => ({ ...previous, [key]: Boolean(result?.checking) }))
+            // An older server has no `enabled`; treat that as enabled rather
+            // than showing a paused pill it cannot mean.
+            setEnabled((previous) => ({ ...previous, [key]: result?.enabled !== false }))
+            // Eligibility is explicit: a server that does not report it must
+            // not be presented as watching this project.
+            setEligible((previous) => ({ ...previous, [key]: result?.eligible === true }))
+            const lastSuccessAt = statusNumber(result?.lastSuccessAt)
+            const lastErrorAt = statusNumber(result?.lastErrorAt)
+            const failures =
+              typeof result?.failures === "number" && Number.isFinite(result.failures)
+                ? Math.max(0, Math.round(result.failures))
+                : 0
+            setOutcome((previous) => ({
+              ...previous,
+              [key]: {
+                ...(lastSuccessAt !== undefined ? { lastSuccessAt } : {}),
+                ...(lastErrorAt !== undefined ? { lastErrorAt } : {}),
+                ...(typeof result?.lastError === "string" && result.lastError
+                  ? { lastError: result.lastError }
+                  : {}),
+                failures,
+              },
+            }))
             // A status response that started before Useful/Ask/Knew/Not useful/
             // Dismiss must not put the cleared note back. The next tick reads
             // the new state.
@@ -270,7 +486,9 @@ export default Plugin.define({
               return next
             })
           } catch {
-            // The server may be restarting; the next tick retries.
+            // The server may be restarting. Stop claiming a heartbeat until a
+            // successful status response proves the observer is reachable.
+            if (alive) setReachable((previous) => ({ ...previous, [key]: false }))
           } finally {
             inFlight = false
           }
@@ -298,6 +516,16 @@ export default Plugin.define({
           clearInterval(timer)
           clearInterval(presenceTimer)
           clearKey(key)
+          // A remounted session must prove reachability again before it can
+          // show a heartbeat.
+          for (const signal of [setReachable, setEligible, setOutcome]) {
+            signal((previous) => {
+              if (!(key in previous)) return previous
+              const next = { ...previous }
+              delete next[key]
+              return next
+            })
+          }
         })
       },
       { equals: (previous, next) => previous.key === next.key },
@@ -306,11 +534,24 @@ export default Plugin.define({
     ctx.add(ComposerPill, {
       id: "note",
       order: -10,
-      show: (input) => pillFor(notes()[input.session.key], checking()[input.session.key]),
+      show: (input) =>
+        pillFor(
+          notes()[input.session.key],
+          checking()[input.session.key],
+          enabled()[input.session.key] ?? true,
+          reachable()[input.session.key] ?? false,
+          eligible()[input.session.key] === true,
+          failedOutcome(outcome()[input.session.key]),
+        ),
       menu: (input) => (
         <NoteCard
           session={input.session}
           note={notes()[input.session.key]}
+          enabled={enabled()[input.session.key] ?? true}
+          checking={Boolean(checking()[input.session.key])}
+          reachable={reachable()[input.session.key] ?? false}
+          eligible={eligible()[input.session.key] === true}
+          outcome={outcome()[input.session.key] ?? NO_OUTCOME}
           close={input.close}
           cleared={(line) => clearKey(input.session.key, line)}
         />
