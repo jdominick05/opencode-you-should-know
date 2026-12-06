@@ -1,6 +1,6 @@
 {
   "name": "opencode-you-should-know",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "A side observer for OpenCode that surfaces the one thing you might have missed.",
   "license": "AGPL-3.0-or-later",
   "author": "jdominick05",
