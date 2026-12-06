@@ -2,48 +2,49 @@
 
 ## State
 
-- Package version: `0.10.0`.
-- `0.10.0` is live on npm and `latest`; the published artifact's SLSA provenance
-  is verified (2026-12-06). The OIDC trusted publisher is active.
+- Package version: `0.10.1`.
+- `0.10.0` is live on npm and `latest`; `0.10.1` is the release in issue #57.
+  After merge, `publish.yml` publishes it and `latest` moves to `0.10.1`. The
+  OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
-  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`. The pre-scrub `0.0.0-stage`,
-  `0.1.0` and `0.1.1` are gone.
-- `main` is at `1756947` (Record 0.10.0 live); protected, no direct pushes.
-- The local plugin is `0.10.0`; server code, package and README are synced. The
-  desktop app needs a restart to load the `0.10.0` GUI bundle.
+  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, and `0.10.1` on publish. The
+  pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` is at `3cbc84d` (skipped-check states); protected, no direct pushes.
+- The local plugin has the `0.10.1` server and GUI code; package metadata and
+  README sync to `0.10.1` after publish. The desktop app needs a restart to load
+  the new GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
 - `1.0.0` is the next milestone.
 
-## In flight (issue #55)
+## What landed (0.10.1)
 
-- Branch `fix/55-skip-outcomes`: a side call that stops before generation now
-  records `lastSkipAt`, `skipReason` (`no-context` or `no-model`) and
-  consecutive `skips`. `status` exposes them, and the pill shows
-  `waiting for context` or `observer unavailable` with a static dot instead of
-  green watching. A failure still wins over an older skip; a successful check
-  clears both. The status poll keeps merging the shared session record.
-- 169 tests; GUI bundle rebuilt. Awaiting review; no package version bump.
+- Skipped checks are now recorded instead of looking healthy:
+  `lastSkipAt`, `skipReason` and consecutive `skips` live in the session record
+  and merge across instances.
+- `no-model` shows **observer unavailable** with a static amber dot;
+  `no-context` shows **waiting for context** with a static gray dot. Neither is
+  green. A successful check clears the skip; a failure outranks an older skip.
+- The menu explains the skip reason and still shows the last success/error.
+- 169 tests, including no-context, no-model, skip -> success, skip -> error,
+  cross-instance skip/recovery and pill precedence.
 
 ## What landed (0.10.0)
 
-- Persistent desktop `ComposerPill` heartbeat. States, in priority order:
-  cached note, connecting (static gray) until a status response, paused when
-  disabled, out of scope (static gray) for an excluded or child session,
-  checking while a check runs, check failed (static amber) after a side-call
-  error, and watching (green pulse) only when connected, eligible, enabled and
-  not failed.
+- Persistent desktop `ComposerPill` heartbeat: cached note, connecting (static
+  gray) until a status response, paused when disabled, out of scope for an
+  excluded or child session, checking while a check runs, check failed (static
+  amber) after a side-call error, and watching (green pulse) only when
+  connected, eligible, enabled and not failed.
 - Watching means connected and eligible, not proof that checks succeed. A
   failed side call records `lastErrorAt`, `lastError` and consecutive
-  `failures`; the next successful check clears them. A skipped side call (no
-  usable model or empty transcript) does not count as success.
-- The status poll merges the shared session record on every poll, so a failure
-  recorded by another plugin instance is visible and a recovery clears it.
-- Per-session eligibility mirrors `maybeCheck`: child sessions and projects
-  outside `projects` or inside `exclude` show out of scope, not watching.
-- Desktop only. The native mobile app does not load GUI plugins and has no
-  plugin pill slot; no synthetic heartbeat messages.
-- 166 tests, including cross-instance failure/recovery and reduced-motion CSS.
+  `failures`; the next successful check clears them. A skipped side call does
+  not count as success.
+- The status poll merges the shared session record, so a failure or skip
+  recorded by another instance is visible and a recovery clears it.
+- Per-session eligibility mirrors `maybeCheck`; child and excluded sessions are
+  out of scope. Desktop only; no mobile plugin pill.
+- 166 tests.
 
 ## What landed (0.9.0)
 
@@ -70,18 +71,22 @@
 
 ## Next step
 
-1. Restart the desktop app once to load the `0.10.0` GUI bundle and see the
-   heartbeat pill.
-2. 1.0.0: set the release criteria, flip the docs-check early-access marker to
+1. Merge the `0.10.1` release PR (issue #57), run `publish.yml` on `main`, then
+   verify `npm view opencode-you-should-know version` is `0.10.1` and provenance
+   is present.
+2. Restart the desktop app once to load the `0.10.1` GUI bundle.
+3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
-3. Keep the release docs pass; the handoff is tracked; no direct pushes.
+4. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
-- Green watching means connected, eligible and no known failure; check failed is
-  the health signal. Connecting, paused and out of scope are distinct states.
-- Mobile has no plugin pill slot; do not simulate one with synthetic messages.
+- Skipped checks are a non-green state: observer unavailable (no model) or
+  waiting for context (no transcript). Watching requires a real, non-failed
+  check outcome.
+- Green watching means connected, eligible, enabled and no known failure; check
+  failed is the health signal. Mobile has no plugin pill slot.
 - Useful and Ask deliver identically; only the feedback memory differs.
 - The observer is event-driven: `session.execution.succeeded` is the primary
   trigger; idle/status and the hook are compatibility paths; no timer.
@@ -94,7 +99,7 @@
   suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
   bounded by `maxTranscriptChars` and the cadence.
-- Versioning: feature -> minor (`0.10.0` -> `0.11.0`), fix/docs -> patch
+- Versioning: feature -> minor (`0.10.1` -> `0.11.0`), fix/docs -> patch
   (`0.10.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
@@ -125,7 +130,7 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.10.0` GUI bundle; the server
+- The desktop app needs a restart to load the `0.10.1` GUI bundle; the server
   plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
