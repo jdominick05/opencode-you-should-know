@@ -3,16 +3,14 @@
 ## State
 
 - Package version: `0.10.1`.
-- `0.10.0` is live on npm and `latest`; `0.10.1` is the release in issue #57.
-  After merge, `publish.yml` publishes it and `latest` moves to `0.10.1`. The
-  OIDC trusted publisher is active.
+- `0.10.1` is live on npm and `latest`; the published artifact's SLSA provenance
+  is verified (2026-12-06). The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
-  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, and `0.10.1` on publish. The
-  pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` is at `3cbc84d` (skipped-check states); protected, no direct pushes.
-- The local plugin has the `0.10.1` server and GUI code; package metadata and
-  README sync to `0.10.1` after publish. The desktop app needs a restart to load
-  the new GUI bundle.
+  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`. The pre-scrub
+  `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` is at `f47cf22` (Release 0.10.1); protected, no direct pushes.
+- The local plugin is `0.10.1`; server code, package and README are synced. The
+  desktop app needs a restart to load the `0.10.1` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
 - `1.0.0` is the next milestone.
@@ -71,14 +69,11 @@
 
 ## Next step
 
-1. Merge the `0.10.1` release PR (issue #57), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.10.1` and provenance
-   is present.
-2. Restart the desktop app once to load the `0.10.1` GUI bundle.
-3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
+1. Restart the desktop app once to load the `0.10.1` GUI bundle.
+2. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
-4. Keep the release docs pass; the handoff is tracked; no direct pushes.
+3. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
