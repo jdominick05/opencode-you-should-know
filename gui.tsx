@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-import { ComposerPill, Plugin, createKeyed, usePlugin } from "@opencode/plugin/gui"
+import { ComposerPill, Plugin, Style, createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Show, createSignal, onCleanup } from "solid-js"
 import { noteKey, pillFor } from "./lib.js"
 import { YskRpc } from "./rpc.ts"
@@ -10,6 +10,96 @@ type YskNote = {
   tag: string
   line: string
   explanation?: string
+}
+
+// The host renders plugin pill labels as text, so the heartbeat dot is a
+// ::before on the button. The accessible name is stable per state, which keeps
+// the selector scoped to this pill without styling another plugin's pill.
+const HEARTBEAT_CSS = `
+@keyframes ysk-heartbeat {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.7); }
+}
+[data-slot="session-plugin-pill"][aria-label="You should know is watching this session"]::before,
+[data-slot="session-plugin-pill"][aria-label="You should know is paused"]::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--v2-text-text-faint, #9ca3af);
+}
+[data-slot="session-plugin-pill"][aria-label="You should know is watching this session"]::before {
+  background: var(--v2-state-fg-success, #22c55e);
+  animation: ysk-heartbeat 1.8s ease-in-out infinite;
+}
+.ysk-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--v2-state-fg-success, #22c55e);
+  animation: ysk-heartbeat 1.8s ease-in-out infinite;
+}
+.ysk-status-dot[data-state="paused"] {
+  background: var(--v2-text-text-faint, #9ca3af);
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="session-plugin-pill"][aria-label="You should know is watching this session"]::before,
+  .ysk-status-dot {
+    animation: none;
+  }
+}
+`
+
+function StatusPill(props: { enabled: boolean; checking: boolean }) {
+  const paused = () => props.enabled === false
+  const label = () =>
+    paused()
+      ? "You should know \u00b7 paused"
+      : props.checking
+        ? "You should know \u00b7 checking\u2026"
+        : "You should know \u00b7 watching"
+  return (
+    <div style={{ display: "flex", "flex-direction": "column", gap: "8px", padding: "2px 0" }}>
+      <div
+        style={{
+          display: "inline-flex",
+          "align-items": "center",
+          gap: "8px",
+          "align-self": "flex-start",
+          "max-width": "100%",
+          padding: "5px 10px",
+          "border-radius": "999px",
+          border: "0.5px solid var(--v2-border-border-base, rgba(127,127,127,0.25))",
+          background: "var(--v2-background-bg-layer-01, rgba(127,127,127,0.08))",
+          "font-size": "13px",
+          "line-height": "1.4",
+          color: "var(--v2-text-text-muted, inherit)",
+        }}
+      >
+        <span class="ysk-status-dot" data-state={paused() ? "paused" : "watching"} />
+        <span
+          style={{
+            "min-width": 0,
+            overflow: "hidden",
+            "text-overflow": "ellipsis",
+            "white-space": "nowrap",
+          }}
+        >
+          {label()}
+        </span>
+      </div>
+      <div style={{ "font-size": "12px", opacity: 0.65, "padding-left": "2px" }}>
+        {paused()
+          ? "Automatic checks are off. Run /ysk enabled on to resume."
+          : props.checking
+            ? "The side observer is checking this session now."
+            : "The side observer is watching this session. Notes appear here when something matters."}
+      </div>
+    </div>
+  )
 }
 
 function newID(): string {
@@ -23,6 +113,8 @@ function newID(): string {
 function NoteCard(props: {
   session: any
   note: YskNote | undefined
+  enabled: boolean
+  checking: boolean
   close: () => void
   cleared: (line: string) => void
 }) {
@@ -136,17 +228,7 @@ function NoteCard(props: {
   }
 
   return (
-    <Show
-      when={note()}
-      fallback={
-        <div style={{ display: "flex", "align-items": "flex-start", gap: "9px", padding: "2px 0" }}>
-          <ctx.ui.Icon name="info" size="normal" />
-          <div style={{ flex: 1, "min-width": 0, "font-size": "13px", opacity: 0.7 }}>
-            Checking this session for something you should know…
-          </div>
-        </div>
-      }
-    >
+    <Show when={note()} fallback={<StatusPill enabled={props.enabled} checking={props.checking} />}>
       {(current) => (
         <div
           style={{
@@ -221,8 +303,11 @@ function NoteCard(props: {
 export default Plugin.define({
   setup(ctx) {
     const [checking, setChecking] = createSignal<Record<string, boolean>>({})
+    const [enabled, setEnabled] = createSignal<Record<string, boolean>>({})
     const [notes, setNotes] = createSignal<Record<string, YskNote>>({})
     const generations = new Map<string, number>()
+
+    ctx.add(Style, HEARTBEAT_CSS)
 
     const clearKey = (key: string, line?: string) => {
       generations.set(key, (generations.get(key) ?? 0) + 1)
@@ -255,6 +340,9 @@ export default Plugin.define({
             const result = await session.server.client.rpc(YskRpc).status({ sessionID: session.id })
             if (!alive) return
             setChecking((previous) => ({ ...previous, [key]: Boolean(result?.checking) }))
+            // An older server has no `enabled`; treat that as enabled rather
+            // than showing a paused pill it cannot mean.
+            setEnabled((previous) => ({ ...previous, [key]: result?.enabled !== false }))
             // A status response that started before Useful/Ask/Knew/Not useful/
             // Dismiss must not put the cleared note back. The next tick reads
             // the new state.
@@ -306,11 +394,18 @@ export default Plugin.define({
     ctx.add(ComposerPill, {
       id: "note",
       order: -10,
-      show: (input) => pillFor(notes()[input.session.key], checking()[input.session.key]),
+      show: (input) =>
+        pillFor(
+          notes()[input.session.key],
+          checking()[input.session.key],
+          enabled()[input.session.key] ?? true,
+        ),
       menu: (input) => (
         <NoteCard
           session={input.session}
           note={notes()[input.session.key]}
+          enabled={enabled()[input.session.key] ?? true}
+          checking={Boolean(checking()[input.session.key])}
           close={input.close}
           cleared={(line) => clearKey(input.session.key, line)}
         />

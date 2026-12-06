@@ -2183,7 +2183,11 @@ export default Plugin.define({
           },
           status: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
-            const result = checking.status(sessionID)
+            // `state.enabled` is refreshed at setup, before every check and
+            // after a local `/ysk` change, so the 1.5s poll does not need a
+            // settings storage read. A change made by another instance is
+            // picked up on this instance's next check.
+            const result = { ...checking.status(sessionID), enabled: state.enabled }
             const note = sessionID ? await readDesktopNote(sessionID) : null
             return note ? { ...result, note } : result
           },

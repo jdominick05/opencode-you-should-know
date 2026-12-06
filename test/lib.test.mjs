@@ -216,10 +216,20 @@ test("checking state begins once, reports, and clears", () => {
   assert.deepEqual(checking.status(""), { checking: false })
 })
 
-test("the note pill wins over the checking pill", () => {
-  assert.equal(pillFor(null, false), undefined)
-  assert.equal(pillFor({}, true)?.label, "You should know \u00b7 checking\u2026")
+test("the note pill wins over the checking and heartbeat pills", () => {
+  assert.equal(pillFor(null, false, true)?.label, "You should know \u00b7 watching")
+  assert.equal(pillFor(null, false, true)?.icon, undefined)
+  assert.equal(pillFor(null, false, true)?.title, "You should know is watching this session")
+  assert.equal(pillFor(null, false, false)?.label, "You should know \u00b7 paused")
+  assert.equal(pillFor(null, false, false)?.title, "You should know is paused")
+
+  assert.equal(pillFor(null, true)?.label, "You should know \u00b7 checking\u2026")
   assert.equal(pillFor(null, true)?.title, "You should know is reviewing this session")
+  assert.equal(
+    pillFor(null, true, false)?.label,
+    "You should know \u00b7 checking\u2026",
+    "a running check wins over paused",
+  )
 
   const headsUp = pillFor({ line: "Rotate the key before the release.", tag: "Heads up" }, true)
   assert.equal(headsUp?.label, "Heads up \u00b7 Rotate the key before the release.")

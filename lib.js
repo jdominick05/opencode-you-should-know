@@ -295,13 +295,16 @@ export function createChecking() {
 
 /**
  * The composer pill for a session. A pending note always wins over the
- * in-flight indicator.
+ * in-flight indicator, which wins over the persistent heartbeat. The
+ * heartbeat is always present: enabled sessions show "watching"; disabled
+ * sessions show "paused" rather than claiming to watch.
  *
  * @param {{ line?: string, tag?: string } | null | undefined} note
  * @param {boolean} checking
- * @returns {{ label: string, icon: string, tone?: string, title: string } | undefined}
+ * @param {boolean} [enabled]
+ * @returns {{ label: string, icon?: string, tone?: string, title: string }}
  */
-export function pillFor(note, checking) {
+export function pillFor(note, checking, enabled = true) {
   const line = typeof note?.line === "string" ? note.line : ""
   if (line) {
     const headsUp = note.tag === TAG_HEADS_UP
@@ -322,7 +325,17 @@ export function pillFor(note, checking) {
     }
   }
 
-  return undefined
+  if (!enabled) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 paused`,
+      title: "You should know is paused",
+    }
+  }
+
+  return {
+    label: `${TAG_YOU_SHOULD_KNOW} \u00b7 watching`,
+    title: "You should know is watching this session",
+  }
 }
 
 /**

@@ -9,13 +9,25 @@
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, and `0.9.0` on publish. The pre-scrub
   `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` is at `45d7183` (Useful/Ask delivery); protected, no direct pushes.
+- `main` is at `7244514` (Release 0.9.0); protected, no direct pushes.
 - The local plugin has the `0.9.0` server and GUI code; package metadata and
   README sync to `0.9.0` after publish. The desktop app needs a restart to load
   the new GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
 - `1.0.0` is the milestone after the heartbeat pill (#47).
+
+## In flight (issue #47)
+
+- Branch `feat/47-heartbeat-pill`: a persistent desktop `ComposerPill`
+  heartbeat. Enabled and idle shows `You should know · watching` with a pulsing
+  dot that respects `prefers-reduced-motion`; a check keeps `checking…`; a
+  pending note is unchanged; disabled shows `You should know · paused`.
+  `status` now returns `enabled`, and the 1.5s poll uses the in-process value
+  instead of a settings storage read. Desktop-only; no mobile pill or synthetic
+  heartbeat message.
+- 162 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Awaiting review;
+  no package version bump.
 
 ## What landed (0.9.0)
 
@@ -113,7 +125,8 @@ npm pack --dry-run
 
 - The desktop app needs a restart to load the `0.9.0` GUI bundle; the server
   plugin is already reloaded.
-- The heartbeat pill (#47) is not implemented; it is desktop-only.
+- The heartbeat pill (#47) is on `feat/47-heartbeat-pill`; after merge the
+  desktop app needs a restart to load it. It is desktop-only.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
 - The feedback memory is global, not per project, and capped at 12 useful /
   12 dismissed examples.

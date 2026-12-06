@@ -72,8 +72,12 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 ## What you get
 
 - A pill above the composer: `You should know · …` or `Heads up · …`.
-- A `You should know · checking…` pill while a check runs; the session stays
-  idle and keeps accepting steers.
+- A persistent `You should know · watching` pill when the observer is enabled
+  and no note is pending, with a small pulsing heartbeat dot. A check shows
+  `You should know · checking…`; a pending note replaces both. Disabling the
+  observer shows `You should know · paused` instead of claiming to watch. The
+  heartbeat pill is desktop-only; the native app has no plugin pill slot.
+- The session stays idle while a check runs and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
   - **Useful** — attach the note to your prompt like **Ask agent**, then record
     a positive example. You add the question and send it; the note is identical.

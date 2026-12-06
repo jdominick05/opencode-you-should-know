@@ -41,6 +41,7 @@ export const YskRpc = Rpc.define({
         type: "object",
         properties: {
           checking: { type: "boolean" },
+          enabled: { type: "boolean" },
           note: {
             type: "object",
             properties: {
@@ -52,7 +53,7 @@ export const YskRpc = Rpc.define({
             additionalProperties: false,
           },
         },
-        required: ["checking"],
+        required: ["checking", "enabled"],
         additionalProperties: false,
       },
     },

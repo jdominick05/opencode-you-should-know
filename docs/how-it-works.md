@@ -6,7 +6,7 @@
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
-| RPC | `rpc.ts` | `status`, `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI |
+| RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI |
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
@@ -96,17 +96,33 @@ the card, not the note.
 With `afk` on, this is intentionally different: the note is a real prompt, so it
 starts one main-agent turn. That turn is the delivery and the triage.
 
-## The checking pill
+## The composer pill
+
+The desktop GUI polls `you_should_know.status` for the mounted session. The
+response carries `checking`, `enabled` and an optional pending `note`, so one
+poll drives every pill state:
+
+| State | Pill |
+|---|---|
+| enabled, idle | `You should know · watching`, with a small pulsing heartbeat dot |
+| a check is in flight | `You should know · checking…` |
+| a note is pending | the existing note pill and card, unchanged |
+| disabled | `You should know · paused`, never "watching" |
+
+The heartbeat pill is persistent, so the person can see the observer is alive
+between notes. The dot uses the theme's success token and a CSS animation; it
+does not animate under `prefers-reduced-motion: reduce`. The status handler
+reads the in-process `enabled` value rather than storage on every 1.5-second
+poll: settings are refreshed at setup, before every check and after a local
+`/ysk` change, so a stale value from another instance corrects on the next
+check. The pill is desktop-only; the native app does not load GUI plugins and
+has no plugin pill slot, so no synthetic heartbeat message is sent.
 
 The idle hook does not wait for the side model. It starts the check and returns
-immediately. The desktop GUI polls `you_should_know.status` for the mounted
-session and shows `You should know · checking…` while the check is in flight.
-The same response carries an optional pending `note`.
-
-That poll is a local RPC; it is not a model call. A pending note replaces the
-checking pill and stays after the check finishes, across prompts and reloads.
-If the host's “Working” spinner stays on while a check runs, the plugin is
-blocking the idle transition and should be updated.
+immediately. A pending note replaces the checking and watching pills and stays
+after the check finishes, across prompts and reloads. That poll is a local RPC;
+it is not a model call. If the host's “Working” spinner stays on while a check
+runs, the plugin is blocking the idle transition and should be updated.
 
 ## Feedback memory
 
