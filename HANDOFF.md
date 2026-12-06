@@ -9,14 +9,30 @@
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, and `0.8.1` on publish. The pre-scrub `0.0.0-stage`,
   `0.1.0` and `0.1.1` are gone.
-- `main` is at `c550209` (observer execution-event fix); protected, no direct
-  pushes.
+- `main` is at `889c693` (Release 0.8.1); protected, no direct pushes.
 - The local plugin has the execution-event server code; package metadata and
   README sync to `0.8.1` after publish. The desktop app needs a restart to load
   the `0.8.0` GUI bundle (five-action card).
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
 - `1.0.0` is the next milestone.
+
+## In flight (issue #45)
+
+- Branch: `feat/45-useful-delivery`;
+  PR: https://github.com/jdominick05/opencode-you-should-know/pull/46.
+- Useful and Ask agent deliver the same note. Desktop: both use one
+  `attachNote` helper; Useful records `useful` through `dismiss`, Ask clears
+  neutrally, and a failed Useful verdict keeps the pending card with the
+  composer copy. Mobile: Useful prompts `askPrompt(note)` then records
+  `useful`; Ask/custom text stay neutral and the note text is identical.
+- Tests: 161 pass, including Useful prompt + verdict, identical Useful/Ask
+  prompts, neutral custom Ask, and delivery despite a failed feedback write.
+- Docs updated: README, `docs/how-it-works.md`, `docs/configuration.md`,
+  `docs/troubleshooting.md`; `scripts/demo-mobile.mjs` proves the Useful
+  delivery.
+- Verification: `npm test` (161), all seven demos, docs-check and self-test,
+  privacy scan and self-test, `npm run build:gui`.
 
 ## What landed (0.8.1)
 
