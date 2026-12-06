@@ -20,15 +20,20 @@
 ## In flight (issue #47)
 
 - Branch `feat/47-heartbeat-pill`: a persistent desktop `ComposerPill`
-  heartbeat. Enabled and idle shows `You should know · watching` with a pulsing
-  dot that respects `prefers-reduced-motion`; a check keeps `checking…`; a
-  pending note is unchanged; disabled shows `You should know · paused`; an
-  unanswered status poll shows `You should know · connecting…` with a static
-  gray dot. `status` now returns `enabled`, and the 1.5s poll uses the in-process
-  value instead of a settings storage read. Desktop-only; no mobile pill or
-  synthetic heartbeat message.
-- 162 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Review finding on
-  reachability fixed; awaiting the new review. No package version bump.
+  heartbeat. Enabled, eligible and idle shows `You should know · watching` with
+  a pulsing dot that respects `prefers-reduced-motion`; a check keeps
+  `checking…`; a pending note is unchanged; disabled shows `You should know ·
+  paused`; an unanswered status poll shows `You should know · connecting…` with
+  a static gray dot; a child or out-of-scope session shows
+  `You should know · out of scope`; and a failed last check shows
+  `You should know · check failed` with a static amber dot. `status` now returns
+  `enabled`, `eligible`, `lastSuccessAt`, `lastErrorAt`, `failures` and
+  `lastError`, using in-process values instead of storage reads on the 1.5s
+  poll. Watching means connected and eligible, not that checks succeed.
+  Desktop-only; no mobile pill or synthetic heartbeat message.
+- 164 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Review findings
+  on reachability and scope fixed, failure state added; awaiting the new review.
+  No package version bump.
 
 ## What landed (0.9.0)
 

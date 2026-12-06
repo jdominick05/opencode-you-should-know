@@ -46,10 +46,38 @@ const note = { line: "Rotate the key before the release.", tag: "Heads up" }
 const notePill = pillFor(note, true)
 assert.equal(notePill?.label, "Heads up \u00b7 Rotate the key before the release.")
 assert.notEqual(notePill?.label, checkingPill?.label, "a pending note should win over checking")
-assert.equal(pillFor(null, false, true, true)?.label, "You should know \u00b7 watching")
-assert.equal(pillFor(null, false, false, true)?.label, "You should know \u00b7 paused")
+assert.equal(pillFor(null, false, true, true, true)?.label, "You should know \u00b7 watching")
+assert.equal(pillFor(null, false, false, true, true)?.label, "You should know \u00b7 paused")
+assert.equal(
+  pillFor(null, false, true, true, false)?.label,
+  "You should know \u00b7 out of scope",
+)
+assert.equal(
+  pillFor(null, false, false, true, false)?.label,
+  "You should know \u00b7 paused",
+  "disabled wins over out of scope",
+)
 assert.equal(pillFor(null, true, true, false)?.label, "You should know \u00b7 connecting\u2026")
 assert.equal(pillFor(null, false, true, false)?.label, "You should know \u00b7 connecting\u2026")
+assert.equal(
+  pillFor(note, false, true, false, true)?.label,
+  "Heads up \u00b7 Rotate the key before the release.",
+  "a cached note stays visible while unreachable",
+)
+assert.equal(
+  pillFor(note, false, true, true, false)?.label,
+  "Heads up \u00b7 Rotate the key before the release.",
+  "a cached note stays visible out of scope",
+)
+assert.equal(
+  pillFor(null, false, true, true, true, true)?.label,
+  "You should know \u00b7 check failed",
+)
+assert.equal(
+  pillFor(null, true, true, true, true, true)?.label,
+  "You should know \u00b7 checking\u2026",
+  "a running check wins over a previous failure",
+)
 
 release()
 await handle.settled

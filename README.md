@@ -78,8 +78,14 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   observer shows `You should know · paused` instead of claiming to watch, and a
   session whose server has not answered a status poll shows
   `You should know · connecting…` with a static gray dot instead of a false
-  heartbeat. The heartbeat pill is desktop-only; the native app has no plugin
-  pill slot.
+  heartbeat. A session outside `projects`, or inside `exclude`, shows
+  `You should know · out of scope` with a static gray dot and is not checked;
+  add the project to `projects` or remove it from `exclude` to enable watching.
+  If the last completed check failed, the pill shows
+  `You should know · check failed` with a static amber dot and the menu shows
+  the last successful check time and the error. Watching means the server is
+  connected and the session is eligible, not that checks succeed. The heartbeat
+  pill is desktop-only; the native app has no plugin pill slot.
 - The session stays idle while a check runs and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
   - **Useful** — attach the note to your prompt like **Ask agent**, then record
