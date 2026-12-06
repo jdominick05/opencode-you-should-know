@@ -17,13 +17,22 @@ type YskOutcome = {
   lastErrorAt?: number
   lastError?: string
   failures: number
+  lastSkipAt?: number
+  skipReason?: string
+  skips: number
 }
 
-const NO_OUTCOME: YskOutcome = { failures: 0 }
+const NO_OUTCOME: YskOutcome = { failures: 0, skips: 0 }
 
 function failedOutcome(outcome: YskOutcome | undefined): boolean {
   const current = outcome ?? NO_OUTCOME
   return current.failures > 0 || (current.lastErrorAt ?? 0) > (current.lastSuccessAt ?? 0)
+}
+
+function skipOutcome(outcome: YskOutcome | undefined): "" | "no-context" | "no-model" {
+  const current = outcome ?? NO_OUTCOME
+  if (failedOutcome(current) || current.skips <= 0) return ""
+  return current.skipReason === "no-context" ? "no-context" : "no-model"
 }
 
 function statusNumber(value: unknown): number | undefined {
@@ -51,7 +60,9 @@ const HEARTBEAT_CSS = `
 [data-slot="session-plugin-pill"][aria-label="You should know is paused"]::before,
 [data-slot="session-plugin-pill"][aria-label="You should know is connecting to the server"]::before,
 [data-slot="session-plugin-pill"][aria-label="You should know is not watching this project"]::before,
-[data-slot="session-plugin-pill"][aria-label="The last observer check failed"]::before {
+[data-slot="session-plugin-pill"][aria-label="The last observer check failed"]::before,
+[data-slot="session-plugin-pill"][aria-label="You should know is waiting for context"]::before,
+[data-slot="session-plugin-pill"][aria-label="The observer has no model available"]::before {
   content: "";
   flex: none;
   width: 7px;
@@ -63,7 +74,8 @@ const HEARTBEAT_CSS = `
   background: var(--v2-state-fg-success, #22c55e);
   animation: ysk-heartbeat 1.8s ease-in-out infinite;
 }
-[data-slot="session-plugin-pill"][aria-label="The last observer check failed"]::before {
+[data-slot="session-plugin-pill"][aria-label="The last observer check failed"]::before,
+[data-slot="session-plugin-pill"][aria-label="The observer has no model available"]::before {
   background: var(--v2-state-fg-warning, #f59e0b);
 }
 .ysk-status-dot {
@@ -76,11 +88,13 @@ const HEARTBEAT_CSS = `
 }
 .ysk-status-dot[data-state="paused"],
 .ysk-status-dot[data-state="connecting"],
-.ysk-status-dot[data-state="scope"] {
+.ysk-status-dot[data-state="scope"],
+.ysk-status-dot[data-state="skipped-context"] {
   background: var(--v2-text-text-faint, #9ca3af);
   animation: none;
 }
-.ysk-status-dot[data-state="failed"] {
+.ysk-status-dot[data-state="failed"],
+.ysk-status-dot[data-state="skipped-model"] {
   background: var(--v2-state-fg-warning, #f59e0b);
   animation: none;
 }
@@ -107,30 +121,42 @@ function StatusPill(props: {
     !outOfScope() &&
     !props.checking &&
     failedOutcome(props.outcome)
+  const skip = () =>
+    props.reachable && !paused() && !outOfScope() && !props.checking && !failed()
+      ? skipOutcome(props.outcome)
+      : ""
   const state = () =>
-    !props.reachable
-      ? "connecting"
-      : paused()
-        ? "paused"
-        : outOfScope()
-          ? "scope"
-          : props.checking
-            ? "checking"
+    props.checking
+      ? "checking"
+      : !props.reachable
+        ? "connecting"
+        : paused()
+          ? "paused"
+          : outOfScope()
+            ? "scope"
             : failed()
               ? "failed"
-              : "watching"
+              : skip() === "no-context"
+                ? "skipped-context"
+                : skip()
+                  ? "skipped-model"
+                  : "watching"
   const label = () =>
-    !props.reachable
-      ? "You should know \u00b7 connecting\u2026"
-      : paused()
-        ? "You should know \u00b7 paused"
-        : outOfScope()
-          ? "You should know \u00b7 out of scope"
-          : props.checking
-            ? "You should know \u00b7 checking\u2026"
+    props.checking
+      ? "You should know \u00b7 checking\u2026"
+      : !props.reachable
+        ? "You should know \u00b7 connecting\u2026"
+        : paused()
+          ? "You should know \u00b7 paused"
+          : outOfScope()
+            ? "You should know \u00b7 out of scope"
             : failed()
               ? "You should know \u00b7 check failed"
-              : "You should know \u00b7 watching"
+              : skip() === "no-context"
+                ? "You should know \u00b7 waiting for context"
+                : skip()
+                  ? "You should know \u00b7 observer unavailable"
+                  : "You should know \u00b7 watching"
   return (
     <div style={{ display: "flex", "flex-direction": "column", gap: "8px", padding: "2px 0" }}>
       <div
@@ -162,21 +188,30 @@ function StatusPill(props: {
         </span>
       </div>
       <div style={{ "font-size": "12px", opacity: 0.65, "padding-left": "2px" }}>
-        {!props.reachable
-          ? "The observer server is not reachable. This pill updates when a status response arrives."
-          : paused()
-            ? "Automatic checks are off. Run /ysk enabled on to resume."
-            : outOfScope()
-              ? "This project is outside the observer's scope. Add it to projects or remove it from exclude to enable watching."
-              : props.checking
-                ? "The side observer is checking this session now."
+        {props.checking
+          ? "The side observer is checking this session now."
+          : !props.reachable
+            ? "The observer server is not reachable. This pill updates when a status response arrives."
+            : paused()
+              ? "Automatic checks are off. Run /ysk enabled on to resume."
+              : outOfScope()
+                ? "This project is outside the observer's scope. Add it to projects or remove it from exclude to enable watching."
                 : failed()
                   ? "The last observer check failed. Watching means the server is connected and this session is eligible, not that checks succeed."
-                  : "The side observer is watching this session. Notes appear here when something matters."}
+                  : skip() === "no-context"
+                    ? "The session does not have enough transcript for a check yet. The observer is waiting for context."
+                    : skip()
+                      ? "The observer could not find a usable model for the side call, so no note can be produced."
+                      : "The side observer is watching this session. Notes appear here when something matters."}
       </div>
       <div style={{ "font-size": "12px", opacity: 0.65, "padding-left": "2px" }}>
         Last successful check: {formatTime(props.outcome.lastSuccessAt)}
       </div>
+      <Show when={skip()}>
+        <div style={{ "font-size": "12px", opacity: 0.65, "padding-left": "2px" }}>
+          Last skipped check: {formatTime(props.outcome.lastSkipAt)}
+        </div>
+      </Show>
       <Show when={failed()}>
         <div
           style={{
@@ -456,10 +491,19 @@ export default Plugin.define({
             setEligible((previous) => ({ ...previous, [key]: result?.eligible === true }))
             const lastSuccessAt = statusNumber(result?.lastSuccessAt)
             const lastErrorAt = statusNumber(result?.lastErrorAt)
+            const lastSkipAt = statusNumber(result?.lastSkipAt)
             const failures =
               typeof result?.failures === "number" && Number.isFinite(result.failures)
                 ? Math.max(0, Math.round(result.failures))
                 : 0
+            const skips =
+              typeof result?.skips === "number" && Number.isFinite(result.skips)
+                ? Math.max(0, Math.round(result.skips))
+                : 0
+            const skipReason =
+              result?.skipReason === "no-context" || result?.skipReason === "no-model"
+                ? result.skipReason
+                : undefined
             setOutcome((previous) => ({
               ...previous,
               [key]: {
@@ -468,7 +512,10 @@ export default Plugin.define({
                 ...(typeof result?.lastError === "string" && result.lastError
                   ? { lastError: result.lastError }
                   : {}),
+                ...(lastSkipAt !== undefined ? { lastSkipAt } : {}),
+                ...(skipReason ? { skipReason } : {}),
                 failures,
+                skips,
               },
             }))
             // A status response that started before Useful/Ask/Knew/Not useful/
@@ -542,6 +589,7 @@ export default Plugin.define({
           reachable()[input.session.key] ?? false,
           eligible()[input.session.key] === true,
           failedOutcome(outcome()[input.session.key]),
+          skipOutcome(outcome()[input.session.key]),
         ),
       menu: (input) => (
         <NoteCard

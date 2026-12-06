@@ -44,9 +44,12 @@ export const YskRpc = Rpc.define({
           enabled: { type: "boolean" },
           eligible: { type: "boolean" },
           failures: { type: "number" },
+          skips: { type: "number" },
           lastSuccessAt: { type: "number" },
           lastErrorAt: { type: "number" },
           lastError: { type: "string" },
+          lastSkipAt: { type: "number" },
+          skipReason: { type: "string", enum: ["no-context", "no-model"] },
           note: {
             type: "object",
             properties: {
@@ -58,7 +61,7 @@ export const YskRpc = Rpc.define({
             additionalProperties: false,
           },
         },
-        required: ["checking", "enabled", "eligible", "failures"],
+        required: ["checking", "enabled", "eligible", "failures", "skips"],
         additionalProperties: false,
       },
     },
