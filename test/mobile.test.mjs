@@ -422,7 +422,7 @@ async function withMobilePlugin(run, options = {}) {
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = root
   const pluginState = makePluginState()
-  const storage = memoryStorage(options.initialStorage)
+  const storage = options.storage ?? memoryStorage(options.initialStorage)
   const context = makePluginContext(pluginState, channelName, { ...options, storage })
   const teardown = await plugin.setup(context)
   try {
@@ -710,6 +710,7 @@ test("a form reply of ask cancels the inbox note and prompts the agent", async (
     })
 
     await until(() => state.prompts.length === 1, "the ask prompt")
+    assert.equal(state.prompts[0].text, askPrompt(NOTE))
     assert.match(state.prompts[0].text, /The build writes to the release directory/)
     assert.match(state.prompts[0].text, /artifact is written before the test gate/)
     await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
@@ -719,7 +720,7 @@ test("a form reply of ask cancels the inbox note and prompts the agent", async (
   })
 })
 
-test("a form reply of useful records a useful example", async () => {
+test("a form reply of useful prompts the note and records a useful example", async () => {
   await withMobilePlugin(async ({ fake, state }) => {
     await state.hook({ sessionID: SESSION })
     await until(() => fake.state.forms.length === 1, "the mobile form")
@@ -729,14 +730,48 @@ test("a form reply of useful records a useful example", async () => {
       data: { id: fake.state.forms[0].response.id, sessionID: SESSION, answer: { action: "useful" } },
     })
 
+    await until(() => state.prompts.length === 1, "the useful prompt")
+    assert.equal(state.prompts[0].text, askPrompt(NOTE), "Useful delivers the same note as Ask")
     await until(
       () => state.saved?.useful?.includes(`Heads up: ${NOTE.line}`) === true,
       "the useful example",
     )
     await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
-    assert.equal(state.prompts.length, 0)
     assert.equal(state.saved?.dismissed?.length ?? 0, 0)
   })
+})
+
+test("a failed useful feedback write does not block the note delivery", async () => {
+  const storage = memoryStorage()
+  let failed = false
+  const failing = {
+    ...storage,
+    async set(key, value) {
+      if (key === "state" && (value?.feedback ?? []).some((entry) => entry.verdict === "useful")) {
+        failed = true
+        throw new Error("simulated feedback write failure")
+      }
+      await storage.set(key, value)
+    },
+  }
+
+  await withMobilePlugin(
+    async ({ fake, state }) => {
+      await state.hook({ sessionID: SESSION })
+      await until(() => fake.state.forms.length === 1, "the mobile form")
+
+      state.events.push({
+        type: "form.replied",
+        data: { id: fake.state.forms[0].response.id, sessionID: SESSION, answer: { action: "useful" } },
+      })
+
+      await until(() => failed, "the failed useful save")
+      assert.equal(state.prompts.length, 1, "the prompt is the delivery and must still happen")
+      assert.equal(state.prompts[0].text, askPrompt(NOTE))
+      assert.equal(state.saved?.useful?.length ?? 0, 0)
+    },
+    { storage: failing },
+  )
 })
 
 test("a form reply of know records the line and cancels the inbox note", async () => {

@@ -34,11 +34,11 @@ returns the note or says nothing cleared the bar.
 ## The pill stays after I close the card
 
 That is the desktop note contract. The close button hides the card; it does not
-dismiss the note. Use **Useful** to record a positive example and clear it,
-**Not useful** to record a negative example and clear it, **Knew this** to stop
-offering the topic, **Ask agent** to copy it into the composer (neutral), or
-**Dismiss** to clear it neutrally. The pill stays until one of those actions,
-across prompts, image pastes and plugin reloads.
+dismiss the note. Use **Useful** to attach the note and record a positive
+example, **Not useful** to record a negative example and clear it, **Knew this**
+to stop offering the topic, **Ask agent** to attach it without a verdict
+(neutral), or **Dismiss** to clear it neutrally. The pill stays until one of
+those actions, across prompts, image pastes and plugin reloads.
 
 ## The desktop note disappeared when I sent a prompt
 
@@ -207,9 +207,9 @@ not teach the observer. Only **Useful**, **Not useful** and AFK `useful`/
 Explicit **Useful**/**Not useful** and the AFK feedback tool acknowledge only
 after the state read-merge-write succeeds. If plugin storage is temporarily
 unavailable, the pending mutation is kept for retry, the desktop note is left
-pending so you can act again, and the tool reports failure instead of claiming
-the verdict was recorded. A neutral **Dismiss**/**Ask agent** clears the note
-without needing a feedback write.
+pending and the composer still has the delivery copy, so you can act again; the
+tool reports failure instead of claiming the verdict was recorded. A neutral
+**Dismiss**/**Ask agent** clears the note without needing a feedback write.
 
 `/ysk reset memory` also reads the shared state before writing. If that read
 fails it reports `Memory could not be cleared; nothing changed.` and leaves the

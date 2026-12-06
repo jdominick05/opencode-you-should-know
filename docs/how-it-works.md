@@ -85,12 +85,13 @@ the note in the session inbox until the next real prompt, a dismissal, or a
 
 A desktop note is not a session message at all. It is plugin-local state read by
 the GUI through the RPC, so an unrelated prompt, an image paste or a reload
-cannot deliver or clear it. Only **Ask agent** copies it into the composer;
-**Useful**, **Knew this**, **Not useful** and **Dismiss** clear it, and **Ask**
-clears it when the composer copy is made. **Useful** records a positive verdict,
-**Not useful** records a negative one, **Knew this** records the topic as known
-and removes it from both feedback views, and **Ask**/**Dismiss** are neutral
-clears with no verdict. Closing the card hides the card, not the note.
+cannot deliver or clear it. **Useful** and **Ask agent** copy the same note into
+the composer; **Knew this**, **Not useful** and **Dismiss** clear it directly,
+and **Useful**/**Ask** clear it when the composer copy is made. **Useful**
+records a positive verdict, **Not useful** records a negative one, **Knew this**
+records the topic as known and removes it from both feedback views, and
+**Ask**/**Dismiss** are neutral clears with no verdict. Closing the card hides
+the card, not the note.
 
 With `afk` on, this is intentionally different: the note is a real prompt, so it
 starts one main-agent turn. That turn is the delivery and the triage.

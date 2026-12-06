@@ -97,7 +97,8 @@ instance cannot restore an evicted or known-removed entry. An explicit verdict
 is acknowledged only after the read-merge-write succeeds; a failed read or write
 keeps the mutation pending for retry and the tool reports failure.
 
-- **Useful** on desktop or mobile records `useful`.
+- **Useful** on desktop or mobile sends the note like **Ask agent** and records
+  `useful`.
 - **Not useful** on desktop or mobile records `dismissed`.
 - AFK adds `you_should_know_feedback` with `{ line, verdict }`; the main agent
   calls it with `useful` after acting or `not_useful` for noise.
@@ -127,9 +128,10 @@ forms and push a notification for them. With `mobileForms` left at its default
 - the choices are `Useful`, `Ask agent`, `Knew this`, `Not useful` and `Dismiss`;
 - a typed custom answer is sent with the note as an `Ask agent` instruction;
   an empty answer is treated as a neutral `Dismiss`;
-- `Useful` records a useful example, `Not useful` records a dismissed example,
-  `Knew this` records the topic as known and clears both views, and
-  `Ask agent`/custom text/`Dismiss` record nothing.
+- `Useful` sends the note like `Ask agent` and records a useful example,
+  `Not useful` records a dismissed example, `Knew this` records the topic as
+  known and clears both views, and `Ask agent`/custom text/`Dismiss` record
+  nothing.
 
 The desktop GUI also renders the note. While a session is mounted there, the
 GUI sends a presence heartbeat on mount, on session change and about every 30
