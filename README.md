@@ -84,10 +84,13 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   If the last completed check failed, the pill shows
   `You should know · check failed` with a static amber dot and the menu shows
   the last successful check time and the error. A check that stops before the
-  side model runs, such as when no model is available, does not count as a
-  success. Watching means the server is connected and the session is eligible,
-  not that checks succeed. The heartbeat pill is desktop-only; the native app
-  has no plugin pill slot.
+  side model runs does not count as a success: no usable model shows
+  `You should know · observer unavailable`, and an empty transcript shows
+  `You should know · waiting for context`, both with a static dot. Watching is
+  only shown when the latest recorded outcome is not a skip or failure; it means
+  the server is connected and the session is eligible, not that checks succeed.
+  The skipped and not-configured states are distinct from watching. The
+  heartbeat pill is desktop-only; the native app has no plugin pill slot.
 - The session stays idle while a check runs and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
   - **Useful** — attach the note to your prompt like **Ask agent**, then record

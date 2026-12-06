@@ -294,12 +294,13 @@ export function createChecking() {
 }
 
 /**
- * The composer pill for a session. Priority: a pending note; an unreachable
- * server ("connecting", with no false heartbeat or stale check); a globally
- * disabled observer; an out-of-scope session; a check in flight; a failed last
- * check; otherwise the enabled, eligible session is "watching". A note stays
- * visible when the session is out of scope because it is the pending item, not
- * a promise that a new check will run.
+ * The composer pill for a session. Priority: a pending note; a check in
+ * flight; an unreachable server ("connecting"); a globally disabled observer;
+ * an out-of-scope session; a failed last check; a skipped last check; otherwise
+ * the enabled, eligible session is "watching". Watching requires a real
+ * attempted side call; a skip is never green. A note stays visible when the
+ * session is out of scope because it is the pending item, not a promise that a
+ * new check will run.
  *
  * @param {{ line?: string, tag?: string } | null | undefined} note
  * @param {boolean} checking
@@ -307,9 +308,18 @@ export function createChecking() {
  * @param {boolean} [reachable] a status response has arrived for this session
  * @param {boolean} [eligible] the session is not a child and is in scope
  * @param {boolean} [failed] the last completed check failed
+ * @param {"no-context" | "no-model" | ""} [skipReason] why the last check stopped early
  * @returns {{ label: string, icon?: string, tone?: string, title: string }}
  */
-export function pillFor(note, checking, enabled = true, reachable = true, eligible = true, failed = false) {
+export function pillFor(
+  note,
+  checking,
+  enabled = true,
+  reachable = true,
+  eligible = true,
+  failed = false,
+  skipReason = "",
+) {
   const line = typeof note?.line === "string" ? note.line : ""
   if (line) {
     const headsUp = note.tag === TAG_HEADS_UP
@@ -319,6 +329,14 @@ export function pillFor(note, checking, enabled = true, reachable = true, eligib
       icon: headsUp ? "warning" : "info",
       ...(headsUp ? { tone: "warning" } : {}),
       title: `${tag}: ${line}`,
+    }
+  }
+
+  if (checking) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 checking\u2026`,
+      icon: "info",
+      title: "You should know is reviewing this session",
     }
   }
 
@@ -343,18 +361,24 @@ export function pillFor(note, checking, enabled = true, reachable = true, eligib
     }
   }
 
-  if (checking) {
-    return {
-      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 checking\u2026`,
-      icon: "info",
-      title: "You should know is reviewing this session",
-    }
-  }
-
   if (failed) {
     return {
       label: `${TAG_YOU_SHOULD_KNOW} \u00b7 check failed`,
       title: "The last observer check failed",
+    }
+  }
+
+  if (skipReason === "no-context") {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 waiting for context`,
+      title: "You should know is waiting for context",
+    }
+  }
+
+  if (skipReason === "no-model" || skipReason) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 observer unavailable`,
+      title: "The observer has no model available",
     }
   }
 

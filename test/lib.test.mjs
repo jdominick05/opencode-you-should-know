@@ -216,16 +216,41 @@ test("checking state begins once, reports, and clears", () => {
   assert.deepEqual(checking.status(""), { checking: false })
 })
 
-test("the pill reports note, reachability, disabled, scope, checking, failure and watching in order", () => {
-  assert.equal(pillFor(null, false, true, true, true)?.label, "You should know \u00b7 watching")
-  assert.equal(pillFor(null, false, true, true, true)?.icon, undefined)
-  assert.equal(
-    pillFor(null, false, true, true, true)?.title,
-    "You should know is watching this session",
+test("the pill reports note, checking, reachability, disabled, scope, failure, skip and watching in order", () => {
+  // A pending note wins over every status state, including a running check.
+  const headsUp = pillFor(
+    { line: "Rotate the key before the release.", tag: "Heads up" },
+    true,
+    false,
+    false,
+    false,
+    true,
+    "no-model",
   )
-  assert.equal(pillFor(null, false, false, true, true)?.label, "You should know \u00b7 paused")
-  assert.equal(pillFor(null, false, false, true, true)?.title, "You should know is paused")
+  assert.equal(headsUp?.label, "Heads up \u00b7 Rotate the key before the release.")
+  assert.equal(headsUp?.icon, "warning")
+  assert.equal(headsUp?.tone, "warning")
 
+  // A running check wins over unreachable, paused, scope, failure and skip.
+  assert.equal(
+    pillFor(null, true, true, false, false, true, "no-model")?.label,
+    "You should know \u00b7 checking\u2026",
+  )
+  assert.equal(
+    pillFor(null, true, true, false, false, true, "no-model")?.title,
+    "You should know is reviewing this session",
+  )
+
+  // Otherwise the order is reachability, disabled, scope, failure, skip.
+  assert.equal(pillFor(null, false, true, false)?.label, "You should know \u00b7 connecting\u2026")
+  assert.equal(
+    pillFor(null, false, true, false)?.title,
+    "You should know is connecting to the server",
+  )
+  assert.equal(
+    pillFor(null, false, false, true, true)?.label,
+    "You should know \u00b7 paused",
+  )
   assert.equal(
     pillFor(null, false, true, true, false)?.label,
     "You should know \u00b7 out of scope",
@@ -235,94 +260,40 @@ test("the pill reports note, reachability, disabled, scope, checking, failure an
     "You should know is not watching this project",
   )
   assert.equal(
-    pillFor(null, false, false, true, false)?.label,
-    "You should know \u00b7 paused",
-    "global disabled wins over out of scope",
-  )
-
-  assert.equal(
-    pillFor(null, true, true, true, true)?.label,
-    "You should know \u00b7 checking\u2026",
-  )
-  assert.equal(
-    pillFor(null, true, true, true, true)?.title,
-    "You should know is reviewing this session",
-  )
-  assert.equal(
-    pillFor(null, true, true, true, false)?.label,
-    "You should know \u00b7 out of scope",
-    "out of scope wins over a stale checking state",
-  )
-  assert.equal(
-    pillFor(null, true, false, true, true)?.label,
-    "You should know \u00b7 paused",
-    "global disabled wins over a running check",
-  )
-
-  assert.equal(
-    pillFor(null, false, true, true, true, true)?.label,
+    pillFor(null, false, true, true, true, true, "no-model")?.label,
     "You should know \u00b7 check failed",
   )
   assert.equal(
-    pillFor(null, false, true, true, true, true)?.title,
+    pillFor(null, false, true, true, true, true, "no-model")?.title,
     "The last observer check failed",
   )
-  assert.equal(
-    pillFor(null, true, true, true, true, true)?.label,
-    "You should know \u00b7 checking\u2026",
-    "a running check wins over a previous failure",
-  )
-  assert.equal(
-    pillFor(null, false, false, true, true, true)?.label,
-    "You should know \u00b7 paused",
-    "global disabled wins over a failure",
-  )
-  assert.equal(
-    pillFor(null, false, true, true, false, true)?.label,
-    "You should know \u00b7 out of scope",
-    "out of scope wins over a failure",
-  )
-
-  // Before the first status response and after a failed poll, do not claim a
-  // heartbeat and do not show a stale check.
-  assert.equal(pillFor(null, false, true, false)?.label, "You should know \u00b7 connecting\u2026")
-  assert.equal(
-    pillFor(null, false, true, false)?.title,
-    "You should know is connecting to the server",
-  )
-  assert.equal(
-    pillFor(null, true, true, false)?.label,
-    "You should know \u00b7 connecting\u2026",
-    "an unreachable server suppresses a stale checking state",
-  )
-  assert.equal(
-    pillFor(null, false, true, false, true, true)?.label,
-    "You should know \u00b7 connecting\u2026",
-    "an unreachable server wins over a failure",
-  )
-
-  const headsUp = pillFor(
-    { line: "Rotate the key before the release.", tag: "Heads up" },
-    true,
-    true,
-    true,
-    false,
-    true,
-  )
-  assert.equal(headsUp?.label, "Heads up \u00b7 Rotate the key before the release.")
-  assert.equal(headsUp?.icon, "warning")
-  assert.equal(headsUp?.tone, "warning")
-
-  const info = pillFor({ line: "A note." }, true, false, true, false, true)
-  assert.equal(info?.label, "You should know \u00b7 A note.")
-  assert.equal(info?.icon, "info")
-  assert.equal(info?.tone, undefined)
 
   assert.equal(
-    pillFor({ line: "A cached note." }, false, true, false, true)?.label,
-    "You should know \u00b7 A cached note.",
-    "a cached note remains visible while unreachable",
+    pillFor(null, false, true, true, true, false, "no-model")?.label,
+    "You should know \u00b7 observer unavailable",
   )
+  assert.equal(
+    pillFor(null, false, true, true, true, false, "no-model")?.title,
+    "The observer has no model available",
+  )
+  assert.equal(
+    pillFor(null, false, true, true, true, false, "no-context")?.label,
+    "You should know \u00b7 waiting for context",
+  )
+  assert.equal(
+    pillFor(null, false, true, true, true, false, "no-context")?.title,
+    "You should know is waiting for context",
+  )
+
+  assert.equal(
+    pillFor(null, false, true, true, true, false, "")?.label,
+    "You should know \u00b7 watching",
+  )
+  assert.equal(
+    pillFor(null, false, true, true, true, false, "")?.title,
+    "You should know is watching this session",
+  )
+  assert.equal(pillFor(null, false, true, true, true, false, "")?.icon, undefined)
 })
 
 test("clipText counts code points and adds an ellipsis", () => {

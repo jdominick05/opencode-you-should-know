@@ -74,6 +74,8 @@ type Note = {
   explanation?: string
 }
 
+type SkipReason = "no-context" | "no-model"
+
 type SessionRecord = {
   lastAssistant: number
   checks: number
@@ -84,6 +86,9 @@ type SessionRecord = {
   lastErrorAt?: number
   lastError?: string
   failures: number
+  lastSkipAt?: number
+  skipReason?: SkipReason
+  skips: number
 }
 
 type StoredForm = {
@@ -345,6 +350,10 @@ function nonNegativeInt(value: unknown): number {
   return Math.max(0, Math.round(value))
 }
 
+function readSkipReason(value: unknown): SkipReason | undefined {
+  return value === "no-context" || value === "no-model" ? value : undefined
+}
+
 function readSessionRecord(value: any): SessionRecord | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const lastCheckAt =
@@ -363,16 +372,24 @@ function readSessionRecord(value: any): SessionRecord | null {
     typeof value.lastError === "string" && value.lastError.trim()
       ? value.lastError.trim().slice(0, 240)
       : undefined
+  const lastSkipAt =
+    typeof value.lastSkipAt === "number" && Number.isFinite(value.lastSkipAt)
+      ? value.lastSkipAt
+      : undefined
+  const skipReason = readSkipReason(value.skipReason)
   return {
     lastAssistant: nonNegativeInt(value.lastAssistant),
     checks: nonNegativeInt(value.checks),
     ignored: nonNegativeInt(value.ignored),
     skip: nonNegativeInt(value.skip),
     failures: nonNegativeInt(value.failures),
+    skips: nonNegativeInt(value.skips),
     ...(lastCheckAt !== undefined ? { lastCheckAt } : {}),
     ...(lastSuccessAt !== undefined ? { lastSuccessAt } : {}),
     ...(lastErrorAt !== undefined ? { lastErrorAt } : {}),
     ...(lastError !== undefined ? { lastError } : {}),
+    ...(lastSkipAt !== undefined ? { lastSkipAt } : {}),
+    ...(skipReason !== undefined ? { skipReason } : {}),
   }
 }
 
@@ -386,20 +403,23 @@ function newerSession(a: SessionRecord | null, b: SessionRecord | null): Session
   else if (a.checks !== b.checks) winner = a.checks > b.checks ? a : b
   else winner = a.lastAssistant >= b.lastAssistant ? a : b
 
-  // The attempt counters come from the newest attempt, but a success and a
-  // failure can be written by two instances at different times. Keep the
-  // newest of each and only report an error while it is newer than the last
-  // success.
+  // The attempt counters come from the newest attempt, but a success, a
+  // failure and a skip can be written by two instances at different times.
+  // Keep the newest of each and let a success clear the older outcomes.
   const lastSuccessAt = Math.max(a.lastSuccessAt ?? 0, b.lastSuccessAt ?? 0)
   const lastErrorAt = Math.max(a.lastErrorAt ?? 0, b.lastErrorAt ?? 0)
+  const lastSkipAt = Math.max(a.lastSkipAt ?? 0, b.lastSkipAt ?? 0)
   // On a timestamp tie the error wins; otherwise the clock did not advance
   // between a failure and the next success in the same millisecond.
   const failed = lastErrorAt > 0 && lastErrorAt >= lastSuccessAt
+  const skipped = lastSkipAt > 0 && lastSkipAt > lastSuccessAt
   const errorSource = (a.lastErrorAt ?? 0) >= (b.lastErrorAt ?? 0) ? a : b
+  const skipSource = (a.lastSkipAt ?? 0) >= (b.lastSkipAt ?? 0) ? a : b
   const merged: SessionRecord = {
     ...winner,
     ...(lastSuccessAt > 0 ? { lastSuccessAt } : {}),
     failures: failed ? errorSource.failures : 0,
+    skips: skipped ? skipSource.skips : 0,
   }
   if (failed) {
     merged.lastErrorAt = lastErrorAt
@@ -410,6 +430,14 @@ function newerSession(a: SessionRecord | null, b: SessionRecord | null): Session
     // the stale fields from whichever record supplied the attempt counters.
     delete merged.lastErrorAt
     delete merged.lastError
+  }
+  if (skipped) {
+    merged.lastSkipAt = lastSkipAt
+    if (skipSource.skipReason) merged.skipReason = skipSource.skipReason
+    else delete merged.skipReason
+  } else {
+    delete merged.lastSkipAt
+    delete merged.skipReason
   }
   return merged
 }
@@ -1069,6 +1097,7 @@ export default Plugin.define({
           ignored: 0,
           skip: 0,
           failures: 0,
+          skips: 0,
         }
       )
     }
@@ -1768,9 +1797,10 @@ export default Plugin.define({
 
     type SideModelResult = {
       // False when the check stopped before generation (no transcript or no
-      // usable model). That is not a successful side call.
+      // usable model). That is neither a success nor a failure.
       attempted: boolean
       note: Note | null
+      reason?: SkipReason
     }
 
     async function callSideModel(sessionID: string): Promise<SideModelResult> {
@@ -1784,7 +1814,9 @@ export default Plugin.define({
       const session = options.observerModel ? undefined : unwrap(await ctx.session.get({ sessionID }))
       const messages = unwrap(await ctx.session.context({ sessionID })) ?? []
       const transcript = buildTranscript(messages, { maxChars: options.maxTranscriptChars })
-      if (!transcript.trim()) return { attempted: false, note: null }
+      if (!transcript.trim()) {
+        return { attempted: false, note: null, reason: "no-context" }
+      }
 
       if (!model) {
         let fallback: any
@@ -1797,7 +1829,7 @@ export default Plugin.define({
       }
       if (!model) {
         log("no model available for the side call")
-        return { attempted: false, note: null }
+        return { attempted: false, note: null, reason: "no-model" }
       }
 
       const prompt = [
@@ -1941,14 +1973,32 @@ export default Plugin.define({
 
         // A null note is a successful "learn: none"; only a thrown or timed-out
         // side call is a failed check. A check that stopped before generation
-        // (no transcript or no usable model) is neither: it must not advance
-        // the success timestamp or clear a previous failure.
+        // (no transcript or no usable model) is a skip: it records why no note
+        // could be produced without advancing success or clearing a failure.
         if (result.attempted) {
-          record.lastSuccessAt = Math.max(Date.now(), (record.lastErrorAt ?? 0) + 1)
+          record.lastSuccessAt = Math.max(
+            Date.now(),
+            (record.lastErrorAt ?? 0) + 1,
+            (record.lastSkipAt ?? 0) + 1,
+          )
           record.failures = 0
+          record.skips = 0
           delete record.lastErrorAt
           delete record.lastError
+          delete record.lastSkipAt
+          delete record.skipReason
           await persistSession(sessionID, record)
+        } else {
+          record.lastSkipAt = Math.max(
+            Date.now(),
+            (record.lastSuccessAt ?? 0) + 1,
+            (record.lastErrorAt ?? 0) + 1,
+            (record.lastSkipAt ?? 0) + 1,
+          )
+          record.skipReason = result.reason ?? "no-model"
+          record.skips = (record.skips ?? 0) + 1
+          await persistSession(sessionID, record)
+          log(`check ${record.checks} in ${sessionID} skipped: ${record.skipReason}`)
         }
         const note = result.note
         if (!note) {
@@ -2285,11 +2335,14 @@ export default Plugin.define({
               enabled: state.enabled,
               eligible,
               failures: record?.failures ?? 0,
+              skips: record?.skips ?? 0,
               ...(record?.lastSuccessAt !== undefined
                 ? { lastSuccessAt: record.lastSuccessAt }
                 : {}),
               ...(record?.lastErrorAt !== undefined ? { lastErrorAt: record.lastErrorAt } : {}),
               ...(record?.lastError ? { lastError: record.lastError } : {}),
+              ...(record?.lastSkipAt !== undefined ? { lastSkipAt: record.lastSkipAt } : {}),
+              ...(record?.skipReason ? { skipReason: record.skipReason } : {}),
             }
             const note = sessionID ? await readDesktopNote(sessionID) : null
             return note ? { ...result, note } : result

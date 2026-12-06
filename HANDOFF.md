@@ -8,12 +8,22 @@
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`. The pre-scrub `0.0.0-stage`,
   `0.1.0` and `0.1.1` are gone.
-- `main` is at `a11f724` (Release 0.10.0); protected, no direct pushes.
+- `main` is at `1756947` (Record 0.10.0 live); protected, no direct pushes.
 - The local plugin is `0.10.0`; server code, package and README are synced. The
   desktop app needs a restart to load the `0.10.0` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
 - `1.0.0` is the next milestone.
+
+## In flight (issue #55)
+
+- Branch `fix/55-skip-outcomes`: a side call that stops before generation now
+  records `lastSkipAt`, `skipReason` (`no-context` or `no-model`) and
+  consecutive `skips`. `status` exposes them, and the pill shows
+  `waiting for context` or `observer unavailable` with a static dot instead of
+  green watching. A failure still wins over an older skip; a successful check
+  clears both. The status poll keeps merging the shared session record.
+- 169 tests; GUI bundle rebuilt. Awaiting review; no package version bump.
 
 ## What landed (0.10.0)
 

@@ -99,19 +99,22 @@ starts one main-agent turn. That turn is the delivery and the triage.
 ## The composer pill
 
 The desktop GUI polls `you_should_know.status` for the mounted session. The
-response carries `checking`, `enabled`, `eligible`, `failures`, the optional
-`lastSuccessAt`/`lastErrorAt`/`lastError` and an optional pending `note`, so one
-poll drives every pill state. In priority order:
+response carries `checking`, `enabled`, `eligible`, `failures`, `skips`, the
+optional `lastSuccessAt`/`lastErrorAt`/`lastError`, the optional
+`lastSkipAt`/`skipReason` and an optional pending `note`, so one poll drives
+every pill state. In priority order:
 
 | State | Pill |
 |---|---|
 | a note is pending | the existing note pill and card, unchanged |
+| a check is in flight | `You should know · checking…` |
 | no status response yet, or the last poll failed | `You should know · connecting…`, with a static gray dot |
 | disabled globally | `You should know · paused`, never "watching" |
 | the session is a child or outside `projects`/`exclude` | `You should know · out of scope`, with a static gray dot |
-| a check is in flight | `You should know · checking…` |
 | the last completed check failed | `You should know · check failed`, with a static amber dot |
-| enabled, eligible, idle and no known failure | `You should know · watching`, with a small pulsing heartbeat dot |
+| the last check had no usable model | `You should know · observer unavailable`, with a static amber dot |
+| the last check had an empty transcript | `You should know · waiting for context`, with a static gray dot |
+| enabled, eligible, idle and no recorded skip or failure | `You should know · watching`, with a small pulsing heartbeat dot |
 
 The heartbeat pill is persistent, so the person can see the observer is alive
 between notes. A session starts unreachable: only a successful status response
@@ -126,19 +129,26 @@ note still stays visible when the session is out of scope, because it is not a
 promise that a new check will run.
 
 The session record keeps the last attempt (`lastCheckAt`, `checks`) plus the
-outcome (`lastSuccessAt`, optional `lastErrorAt`/`lastError`, and consecutive
-`failures`). A thrown or timed-out side call records the error and increments
-`failures`; a successful call, including a legitimate "learn: none", clears the
-error and resets the count. A check that stops before generation (no transcript
-or no usable model) is not a successful side call: it leaves the success and
-failure timestamps unchanged. A failure never erases the previous success
-timestamp. The pill is green only while connected, eligible and not in a known
-failure state; **watching means the observer is connected and eligible, not that
-checks succeed**. The menu shows the last successful check time and the last
-error when failed. The dot uses the theme's success token and a CSS animation
-while watching, a static gray token while connecting, paused or out of scope,
-and a static amber token for a failed check; it does not animate under
-`prefers-reduced-motion: reduce`. The status handler reads the in-process
+outcome (`lastSuccessAt`, optional `lastErrorAt`/`lastError`, consecutive
+`failures`, optional `lastSkipAt`/`skipReason`, and consecutive `skips`). A
+thrown or timed-out side call records the error and increments `failures`; a
+successful call, including a legitimate "learn: none", clears the error and the
+skip and resets both counts. A check that stops before generation records a
+skip without advancing the success timestamp, clearing a failure, or
+incrementing `failures`: an empty transcript is `no-context`, and no usable
+model is `no-model`. A newer failure still takes precedence over an older skip;
+a skip after a success is shown as skipped until the next attempted check. A
+failure never erases the previous success timestamp. The pill is green only
+while connected, eligible and not in a known failure or skip state; **watching
+requires a real attempted check outcome, and skipped/not-configured states are
+distinct**. Watching means the observer is connected and eligible, not that
+checks succeed or produce a note. The menu shows the last successful check
+time, the last skipped check time, and the last error when failed. The dot uses
+the theme's success token and a CSS animation while watching, a static gray
+token while connecting, paused, out of scope or waiting for context, and a
+static amber token for a failed check or unavailable observer; it does not
+animate under `prefers-reduced-motion: reduce`. The status handler reads the
+in-process
 `enabled` and scope values, while merging the stored session record on every
 1.5-second poll so a failure or recovery recorded by another plugin instance is
 visible to the instance serving the GUI. Settings are refreshed at setup, before
@@ -213,7 +223,8 @@ The plugin uses OpenCode's plugin-scoped storage:
   keeps the newest verdict and ordering.
 - `sessions`: per-session counters (`lastAssistant`, `checks`, `ignored`,
   `skip`, `lastCheckAt`) and check outcome (`lastSuccessAt`, optional
-  `lastErrorAt`/`lastError`, `failures`), pruned to the most recent 200.
+  `lastErrorAt`/`lastError`, `failures`, optional `lastSkipAt`/`skipReason`,
+  `skips`), pruned to the most recent 200.
 - `desktop-note:<sessionID>`: the pending desktop note `{ note, at }`. It is one
   key per session and is shared by every plugin instance, so the note survives a
   reload and a second instance sees it. `status` reads it, `dismiss` removes it

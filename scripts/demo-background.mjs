@@ -57,7 +57,11 @@ assert.equal(
   "You should know \u00b7 paused",
   "disabled wins over out of scope",
 )
-assert.equal(pillFor(null, true, true, false)?.label, "You should know \u00b7 connecting\u2026")
+assert.equal(
+  pillFor(null, true, true, false)?.label,
+  "You should know \u00b7 checking\u2026",
+  "a running check wins over connecting",
+)
 assert.equal(pillFor(null, false, true, false)?.label, "You should know \u00b7 connecting\u2026")
 assert.equal(
   pillFor(note, false, true, false, true)?.label,
@@ -77,6 +81,24 @@ assert.equal(
   pillFor(null, true, true, true, true, true)?.label,
   "You should know \u00b7 checking\u2026",
   "a running check wins over a previous failure",
+)
+assert.equal(
+  pillFor(null, false, true, true, true, false, "no-model")?.label,
+  "You should know \u00b7 observer unavailable",
+)
+assert.equal(
+  pillFor(null, false, true, true, true, false, "no-context")?.label,
+  "You should know \u00b7 waiting for context",
+)
+assert.equal(
+  pillFor(null, false, true, true, true, true, "no-model")?.label,
+  "You should know \u00b7 check failed",
+  "a failure wins over a skip",
+)
+assert.equal(
+  pillFor(null, true, true, true, true, true, "no-model")?.label,
+  "You should know \u00b7 checking\u2026",
+  "a running check wins over a skip",
 )
 
 release()

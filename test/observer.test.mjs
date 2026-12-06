@@ -345,12 +345,12 @@ test("an idle check runs in the background and status reports it", async () => {
   })
   const teardown = await plugin.setup(ctx)
   try {
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: false, enabled: true, eligible: true, failures: 0 })
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: false, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0, skips: 0 })
 
     const hooked = state.hook({ sessionID: SESSION })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0, skips: 0 })
 
     const outcome = await Promise.race([
       hooked.then(() => "returned"),
@@ -392,6 +392,7 @@ test("status reports enabled or paused from the cached setting without polling s
       enabled: false,
       eligible: true,
       failures: 0,
+      skips: 0,
     })
 
     const before = settingsReads
@@ -408,6 +409,7 @@ test("status reports enabled or paused from the cached setting without polling s
       enabled: true,
       eligible: true,
       failures: 0,
+      skips: 0,
     })
 
     await command.execute({ sessionID: SESSION, prompt: { text: "enabled off" } })
@@ -416,6 +418,7 @@ test("status reports enabled or paused from the cached setting without polling s
       enabled: false,
       eligible: true,
       failures: 0,
+      skips: 0,
     })
   } finally {
     await teardown()
@@ -457,6 +460,7 @@ test("status reports in-scope and child sessions as eligible or not eligible", a
       enabled: true,
       eligible: true,
       failures: 0,
+      skips: 0,
     })
   } finally {
     await teardown()
@@ -509,7 +513,7 @@ test("status reports a failed check and the next success clears it", async () =>
   }
 })
 
-test("a check with no usable model does not record a successful check", async () => {
+test("a check with no usable model records a no-model skip", async () => {
   const { ctx, state, storage } = makeContext({
     modelDefaultError: true,
     options: { every: 2, minMessages: 2 },
@@ -520,10 +524,114 @@ test("a check with no usable model does not record a successful check", async ()
     await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
     const status = await state.rpc.status({ sessionID: SESSION })
     assert.equal(status.failures, 0)
+    assert.equal(status.skips, 1)
+    assert.equal(typeof status.lastSkipAt, "number")
+    assert.equal(status.skipReason, "no-model")
     assert.equal(status.lastSuccessAt, undefined)
     assert.equal(status.lastErrorAt, undefined)
     assert.equal(status.lastError, undefined)
+    assert.equal(
+      pillFor(null, false, status.enabled, true, status.eligible, false, status.skipReason)?.label,
+      "You should know \u00b7 observer unavailable",
+    )
     assert.equal(sessionRecord(storage, SESSION)?.checks, 1, "the attempt still counts")
+    assert.equal(sessionRecord(storage, SESSION)?.skips, 1)
+    assert.equal(sessionRecord(storage, SESSION)?.skipReason, "no-model")
+  } finally {
+    await teardown()
+    await removeLease(SESSION)
+  }
+})
+
+test("an empty transcript records a no-context skip and the next success clears it", async () => {
+  const { ctx, state, storage, setMessages } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    initialMessages: [],
+    generate: async () => "learn: none",
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_check
+    await tool.execute({}, { sessionID: SESSION })
+    const skipped = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(skipped.failures, 0)
+    assert.equal(skipped.skips, 1)
+    assert.equal(skipped.skipReason, "no-context")
+    assert.equal(typeof skipped.lastSkipAt, "number")
+    assert.equal(skipped.lastSuccessAt, undefined)
+    assert.equal(
+      pillFor(null, false, skipped.enabled, true, skipped.eligible, false, skipped.skipReason)
+        ?.label,
+      "You should know \u00b7 waiting for context",
+    )
+
+    setMessages(messages)
+    await tool.execute({}, { sessionID: SESSION })
+    const recovered = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(recovered.failures, 0)
+    assert.equal(recovered.skips, 0)
+    assert.equal(recovered.skipReason, undefined)
+    assert.equal(recovered.lastSkipAt, undefined)
+    assert.equal(typeof recovered.lastSuccessAt, "number")
+    assert.equal(
+      pillFor(
+        null,
+        false,
+        recovered.enabled,
+        true,
+        recovered.eligible,
+        false,
+        "",
+      )?.label,
+      "You should know \u00b7 watching",
+    )
+    assert.equal(sessionRecord(storage, SESSION)?.skips, 0)
+    assert.equal(sessionRecord(storage, SESSION)?.lastSkipAt, undefined)
+  } finally {
+    await teardown()
+    await removeLease(SESSION)
+  }
+})
+
+test("a failure after a skip is reported as failed and a success clears both", async () => {
+  let mode = "none"
+  const { ctx, state, setMessages } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    initialMessages: [],
+    generate: async () => {
+      if (mode === "throw") throw new Error("failure after skip")
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_check
+    await tool.execute({}, { sessionID: SESSION })
+    const skipped = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(skipped.skips, 1)
+    assert.equal(skipped.skipReason, "no-context")
+
+    setMessages(messages)
+    mode = "throw"
+    await tool.execute({}, { sessionID: SESSION })
+    const failed = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(failed.failures, 1)
+    assert.equal(typeof failed.lastErrorAt, "number")
+    assert.match(failed.lastError, /failure after skip/)
+    assert.equal(failed.skips, 1, "the older skip is kept but failure wins")
+    assert.equal(
+      pillFor(null, false, failed.enabled, true, failed.eligible, true, failed.skipReason)?.label,
+      "You should know \u00b7 check failed",
+    )
+
+    mode = "none"
+    await tool.execute({}, { sessionID: SESSION })
+    const recovered = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(recovered.failures, 0)
+    assert.equal(recovered.skips, 0)
+    assert.equal(recovered.skipReason, undefined)
+    assert.equal(recovered.lastSkipAt, undefined)
+    assert.equal(typeof recovered.lastSuccessAt, "number")
   } finally {
     await teardown()
     await removeLease(SESSION)
@@ -582,6 +690,61 @@ test("a second instance sees a check failure and recovery from shared storage", 
   }
 })
 
+test("a second instance sees a skip and recovery from shared storage", async () => {
+  const sessionID = "ses_status_shared_skip"
+  const storage = memoryStorage()
+  const first = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2 },
+    initialMessages: [],
+    generate: async () => "learn: none",
+  })
+  const second = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+  })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const initial = await second.state.rpc.status({ sessionID })
+    assert.equal(initial.skips, 0)
+
+    await first.state.tools.you_should_know_check.execute({}, { sessionID })
+    const skipped = await second.state.rpc.status({ sessionID })
+    assert.equal(skipped.enabled, true)
+    assert.equal(skipped.eligible, true)
+    assert.equal(skipped.failures, 0)
+    assert.equal(skipped.skips, 1)
+    assert.equal(skipped.skipReason, "no-context")
+    assert.equal(typeof skipped.lastSkipAt, "number")
+    assert.equal(
+      pillFor(null, false, skipped.enabled, true, skipped.eligible, false, skipped.skipReason)
+        ?.label,
+      "You should know \u00b7 waiting for context",
+    )
+
+    first.setMessages(messages)
+    await first.state.tools.you_should_know_check.execute({}, { sessionID })
+    const recovered = await second.state.rpc.status({ sessionID })
+    assert.equal(recovered.enabled, true)
+    assert.equal(recovered.eligible, true)
+    assert.equal(recovered.failures, 0)
+    assert.equal(recovered.skips, 0)
+    assert.equal(recovered.lastSkipAt, undefined)
+    assert.equal(recovered.skipReason, undefined)
+    assert.equal(typeof recovered.lastSuccessAt, "number")
+    assert.equal(
+      pillFor(null, false, recovered.enabled, true, recovered.eligible, false, "")?.label,
+      "You should know \u00b7 watching",
+    )
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
 test("a failed check still clears checking", async () => {
   const { ctx, state } = makeContext({
     generate: () => Promise.reject(new Error("side model failed")),
@@ -589,7 +752,7 @@ test("a failed check still clears checking", async () => {
   const teardown = await plugin.setup(ctx)
   try {
     const hooked = state.hook({ sessionID: SESSION })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
     await hooked
     await until(
       async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
@@ -733,13 +896,13 @@ test("the event fallback schedules checks without awaiting them", async () => {
 
     state.idle.push({ type: "session.idle", data: { sessionID: SESSION } })
     await until(() => pending.length === 1, "the first side call")
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
 
     // If the subscription awaited the first check, this event could not start
     // a second one while the first side call is still pending.
     state.idle.push({ type: "session.idle", data: { sessionID: OTHER } })
     await until(() => pending.length === 2, "the second side call")
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: true, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
 
     pending[0].resolve("learn: none")
     pending[1].resolve("learn: none")
@@ -887,7 +1050,7 @@ test("the idle hook and a public idle event share one check", async () => {
 
     assert.equal(pending.length, 1, "the hook and event must not make two side calls")
     assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
 
     pending[0].resolve("learn: none")
     await hooked
@@ -927,7 +1090,7 @@ test("the idle hook and session.execution.succeeded share one check", async () =
 
     assert.equal(pending.length, 1, "the hook and execution event must not make two side calls")
     assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
 
     pending[0].resolve("learn: none")
     await hooked
