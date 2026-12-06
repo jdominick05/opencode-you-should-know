@@ -20,7 +20,9 @@ single GUI file. Rebuild it with `npm run build:gui`.
 
 ## A check, step by step
 
-1. A session finishes a turn and OpenCode fires `experimental.idle`. The hook
+1. A session finishes a turn and OpenCode emits a public
+   `session.execution.succeeded`, `session.idle` or idle `session.status` event
+   (the `experimental.idle` hook remains for compatibility). The trigger
    schedules the check and returns, so the session goes idle and accepts
    steers.
 2. The background check skips the session if it is disabled, is a subagent, is
