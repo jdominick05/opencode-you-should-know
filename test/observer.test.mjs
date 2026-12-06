@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import plugin from "../index.ts"
-import { noteKey } from "../lib.js"
+import { noteKey, pillFor } from "../lib.js"
 import { acquireCheckLease, leaseDirectory, releaseCheckLease } from "../lease.js"
 import { SETTINGS_KEY, SETTINGS_VERSION } from "../settings.js"
 
@@ -504,6 +504,58 @@ test("status reports a failed check and the next success clears it", async () =>
   } finally {
     await teardown()
     await removeLease(SESSION)
+  }
+})
+
+test("a second instance sees a check failure and recovery from shared storage", async () => {
+  const sessionID = "ses_status_shared_outcome"
+  const storage = memoryStorage()
+  let mode = "throw"
+  const generate = async () => {
+    if (mode === "throw") throw new Error("shared side model failure")
+    return "learn: none"
+  }
+  const outcomeFailed = (status) =>
+    status.failures > 0 || (status.lastErrorAt ?? 0) > (status.lastSuccessAt ?? 0)
+
+  const first = makeContext({ storage, options: { every: 2, minMessages: 2 }, generate })
+  const second = makeContext({ storage, options: { every: 2, minMessages: 2 }, generate })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    // Cache a default record in the second instance before the other writes.
+    const initial = await second.state.rpc.status({ sessionID })
+    assert.equal(initial.failures, 0)
+
+    await first.state.tools.you_should_know_check.execute({}, { sessionID })
+    const failed = await second.state.rpc.status({ sessionID })
+    assert.equal(failed.enabled, true)
+    assert.equal(failed.eligible, true)
+    assert.equal(failed.failures, 1)
+    assert.equal(typeof failed.lastErrorAt, "number")
+    assert.match(failed.lastError, /shared side model failure/)
+    assert.equal(
+      pillFor(null, false, failed.enabled, true, failed.eligible, outcomeFailed(failed))?.label,
+      "You should know \u00b7 check failed",
+    )
+
+    mode = "none"
+    await first.state.tools.you_should_know_check.execute({}, { sessionID })
+    const recovered = await second.state.rpc.status({ sessionID })
+    assert.equal(recovered.enabled, true)
+    assert.equal(recovered.eligible, true)
+    assert.equal(recovered.failures, 0)
+    assert.equal(recovered.lastErrorAt, undefined)
+    assert.equal(recovered.lastError, undefined)
+    assert.equal(
+      pillFor(null, false, recovered.enabled, true, recovered.eligible, outcomeFailed(recovered))
+        ?.label,
+      "You should know \u00b7 watching",
+    )
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+    await removeLease(sessionID)
   }
 })
 

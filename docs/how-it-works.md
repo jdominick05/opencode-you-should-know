@@ -137,12 +137,13 @@ error when failed. The dot uses the theme's success token and a CSS animation
 while watching, a static gray token while connecting, paused or out of scope,
 and a static amber token for a failed check; it does not animate under
 `prefers-reduced-motion: reduce`. The status handler reads the in-process
-`enabled`, scope and session-outcome values rather than storage on every
-1.5-second poll: settings are refreshed at setup, before every check and after a
-local `/ysk` change, and the session record is loaded only when this instance has
-not seen it. A stale value from another instance corrects on the next check. The
-pill is desktop-only; the native app does not load GUI plugins and has no plugin
-pill slot, so no synthetic heartbeat message is sent.
+`enabled` and scope values, while merging the stored session record on every
+1.5-second poll so a failure or recovery recorded by another plugin instance is
+visible to the instance serving the GUI. Settings are refreshed at setup, before
+every check and after a local `/ysk` change, so a setting changed by another
+instance corrects on this instance's next check. The pill is desktop-only; the
+native app does not load GUI plugins and has no plugin pill slot, so no synthetic
+heartbeat message is sent.
 
 The idle hook does not wait for the side model. It starts the check and returns
 immediately. A pending note replaces the checking and watching pills and stays

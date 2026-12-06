@@ -28,10 +28,11 @@
   `You should know · out of scope`; and a failed last check shows
   `You should know · check failed` with a static amber dot. `status` now returns
   `enabled`, `eligible`, `lastSuccessAt`, `lastErrorAt`, `failures` and
-  `lastError`, using in-process values instead of storage reads on the 1.5s
-  poll. Watching means connected and eligible, not that checks succeed.
-  Desktop-only; no mobile pill or synthetic heartbeat message.
-- 164 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Review findings
+  `lastError`; the status poll merges the stored session record so another
+  instance's failure or recovery is visible. Watching means connected and
+  eligible, not that checks succeed. Desktop-only; no mobile pill or synthetic
+  heartbeat message.
+- 165 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Review findings
   on reachability and scope fixed, failure state added; awaiting the new review.
   No package version bump.
 

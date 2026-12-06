@@ -2259,11 +2259,12 @@ export default Plugin.define({
               Boolean(sessionID) &&
               !session?.parentID &&
               inScope(session?.location?.directory ?? ctx.location?.directory, options)
-            // The in-process record is kept current by maybeCheck. Load it from
-            // storage only for a session this instance has not seen yet, so the
-            // 1.5s poll does not read the session record every time.
-            let record = sessionID ? state.sessions[sessionID] : undefined
-            if (sessionID && !record) {
+            // Merge the stored record on every poll. Another instance may have
+            // recorded a check outcome since this one last looked, and a stale
+            // health signal is worse than the small local storage read. The
+            // merge keeps this instance's newer attempt counters when they win.
+            let record: SessionRecord | undefined
+            if (sessionID) {
               record = await loadSessionRecord(sessionID)
               state.sessions[sessionID] = record
             }
