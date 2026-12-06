@@ -129,7 +129,9 @@ The session record keeps the last attempt (`lastCheckAt`, `checks`) plus the
 outcome (`lastSuccessAt`, optional `lastErrorAt`/`lastError`, and consecutive
 `failures`). A thrown or timed-out side call records the error and increments
 `failures`; a successful call, including a legitimate "learn: none", clears the
-error and resets the count. A failure never erases the previous success
+error and resets the count. A check that stops before generation (no transcript
+or no usable model) is not a successful side call: it leaves the success and
+failure timestamps unchanged. A failure never erases the previous success
 timestamp. The pill is green only while connected, eligible and not in a known
 failure state; **watching means the observer is connected and eligible, not that
 checks succeed**. The menu shows the last successful check time and the last

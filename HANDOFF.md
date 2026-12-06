@@ -32,7 +32,7 @@
   instance's failure or recovery is visible. Watching means connected and
   eligible, not that checks succeed. Desktop-only; no mobile pill or synthetic
   heartbeat message.
-- 165 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Review findings
+- 166 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Review findings
   on reachability and scope fixed, failure state added; awaiting the new review.
   No package version bump.
 

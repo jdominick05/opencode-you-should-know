@@ -1766,7 +1766,14 @@ export default Plugin.define({
       }
     }
 
-    async function callSideModel(sessionID: string): Promise<Note | null> {
+    type SideModelResult = {
+      // False when the check stopped before generation (no transcript or no
+      // usable model). That is not a successful side call.
+      attempted: boolean
+      note: Note | null
+    }
+
+    async function callSideModel(sessionID: string): Promise<SideModelResult> {
       let model: { providerID: string; id: string; variant?: string } | undefined
       if (options.observerModel) {
         // A configured observer model never consults the session or the
@@ -1777,7 +1784,7 @@ export default Plugin.define({
       const session = options.observerModel ? undefined : unwrap(await ctx.session.get({ sessionID }))
       const messages = unwrap(await ctx.session.context({ sessionID })) ?? []
       const transcript = buildTranscript(messages, { maxChars: options.maxTranscriptChars })
-      if (!transcript.trim()) return null
+      if (!transcript.trim()) return { attempted: false, note: null }
 
       if (!model) {
         let fallback: any
@@ -1790,7 +1797,7 @@ export default Plugin.define({
       }
       if (!model) {
         log("no model available for the side call")
-        return null
+        return { attempted: false, note: null }
       }
 
       const prompt = [
@@ -1825,7 +1832,7 @@ export default Plugin.define({
       }
 
       const text = typeof result === "string" ? result : result?.text
-      return parseNote(typeof text === "string" ? text : "")
+      return { attempted: true, note: parseNote(typeof text === "string" ? text : "") }
     }
 
     async function maybeCheck(sessionID: string, force = false): Promise<Note | null> {
@@ -1918,9 +1925,9 @@ export default Plugin.define({
         // Pull in notes another instance recorded while this check was queued
         // so the side call and the dedupe check see the current lists.
         await refreshGlobal()
-        let note: Note | null
+        let result: SideModelResult
         try {
-          note = await callSideModel(sessionID)
+          result = await callSideModel(sessionID)
         } catch (error) {
           // The attempt counters above still describe this attempt. Keep the
           // previous success timestamp and record the consecutive failure.
@@ -1933,12 +1940,17 @@ export default Plugin.define({
         }
 
         // A null note is a successful "learn: none"; only a thrown or timed-out
-        // side call is a failed check.
-        record.lastSuccessAt = Math.max(Date.now(), (record.lastErrorAt ?? 0) + 1)
-        record.failures = 0
-        delete record.lastErrorAt
-        delete record.lastError
-        await persistSession(sessionID, record)
+        // side call is a failed check. A check that stopped before generation
+        // (no transcript or no usable model) is neither: it must not advance
+        // the success timestamp or clear a previous failure.
+        if (result.attempted) {
+          record.lastSuccessAt = Math.max(Date.now(), (record.lastErrorAt ?? 0) + 1)
+          record.failures = 0
+          delete record.lastErrorAt
+          delete record.lastError
+          await persistSession(sessionID, record)
+        }
+        const note = result.note
         if (!note) {
           log(`check ${record.checks} in ${sessionID}: nothing`)
           return null

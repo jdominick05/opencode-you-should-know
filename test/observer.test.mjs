@@ -154,6 +154,7 @@ function makeContext({
   storage = memoryStorage(),
   prompt,
   sessionParentID,
+  modelDefaultError = false,
 } = {}) {
   const state = {
     hook: undefined,
@@ -218,6 +219,7 @@ function makeContext({
     model: {
       async default() {
         state.modelDefaultCalls += 1
+        if (modelDefaultError) throw new Error("no default model")
         return { providerID: "test", id: "model" }
       },
     },
@@ -501,6 +503,27 @@ test("status reports a failed check and the next success clears it", async () =>
     assert.ok(recovered.lastSuccessAt >= successAt)
     assert.equal(sessionRecord(storage, SESSION)?.failures, 0)
     assert.equal(sessionRecord(storage, SESSION)?.lastErrorAt, undefined)
+  } finally {
+    await teardown()
+    await removeLease(SESSION)
+  }
+})
+
+test("a check with no usable model does not record a successful check", async () => {
+  const { ctx, state, storage } = makeContext({
+    modelDefaultError: true,
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+    const status = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(status.failures, 0)
+    assert.equal(status.lastSuccessAt, undefined)
+    assert.equal(status.lastErrorAt, undefined)
+    assert.equal(status.lastError, undefined)
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 1, "the attempt still counts")
   } finally {
     await teardown()
     await removeLease(SESSION)
