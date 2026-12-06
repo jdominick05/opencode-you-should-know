@@ -21,7 +21,8 @@ const HEARTBEAT_CSS = `
   50% { opacity: 0.35; transform: scale(0.7); }
 }
 [data-slot="session-plugin-pill"][aria-label="You should know is watching this session"]::before,
-[data-slot="session-plugin-pill"][aria-label="You should know is paused"]::before {
+[data-slot="session-plugin-pill"][aria-label="You should know is paused"]::before,
+[data-slot="session-plugin-pill"][aria-label="You should know is connecting to the server"]::before {
   content: "";
   flex: none;
   width: 7px;
@@ -41,7 +42,8 @@ const HEARTBEAT_CSS = `
   background: var(--v2-state-fg-success, #22c55e);
   animation: ysk-heartbeat 1.8s ease-in-out infinite;
 }
-.ysk-status-dot[data-state="paused"] {
+.ysk-status-dot[data-state="paused"],
+.ysk-status-dot[data-state="connecting"] {
   background: var(--v2-text-text-faint, #9ca3af);
   animation: none;
 }
@@ -53,14 +55,18 @@ const HEARTBEAT_CSS = `
 }
 `
 
-function StatusPill(props: { enabled: boolean; checking: boolean }) {
-  const paused = () => props.enabled === false
+function StatusPill(props: { enabled: boolean; checking: boolean; reachable: boolean }) {
+  const paused = () => props.reachable && props.enabled === false
+  const state = () =>
+    !props.reachable ? "connecting" : paused() ? "paused" : props.checking ? "checking" : "watching"
   const label = () =>
-    paused()
-      ? "You should know \u00b7 paused"
-      : props.checking
-        ? "You should know \u00b7 checking\u2026"
-        : "You should know \u00b7 watching"
+    !props.reachable
+      ? "You should know \u00b7 connecting\u2026"
+      : paused()
+        ? "You should know \u00b7 paused"
+        : props.checking
+          ? "You should know \u00b7 checking\u2026"
+          : "You should know \u00b7 watching"
   return (
     <div style={{ display: "flex", "flex-direction": "column", gap: "8px", padding: "2px 0" }}>
       <div
@@ -79,7 +85,7 @@ function StatusPill(props: { enabled: boolean; checking: boolean }) {
           color: "var(--v2-text-text-muted, inherit)",
         }}
       >
-        <span class="ysk-status-dot" data-state={paused() ? "paused" : "watching"} />
+        <span class="ysk-status-dot" data-state={state()} />
         <span
           style={{
             "min-width": 0,
@@ -92,11 +98,13 @@ function StatusPill(props: { enabled: boolean; checking: boolean }) {
         </span>
       </div>
       <div style={{ "font-size": "12px", opacity: 0.65, "padding-left": "2px" }}>
-        {paused()
-          ? "Automatic checks are off. Run /ysk enabled on to resume."
-          : props.checking
-            ? "The side observer is checking this session now."
-            : "The side observer is watching this session. Notes appear here when something matters."}
+        {!props.reachable
+          ? "The observer server is not reachable. This pill updates when a status response arrives."
+          : paused()
+            ? "Automatic checks are off. Run /ysk enabled on to resume."
+            : props.checking
+              ? "The side observer is checking this session now."
+              : "The side observer is watching this session. Notes appear here when something matters."}
       </div>
     </div>
   )
@@ -115,6 +123,7 @@ function NoteCard(props: {
   note: YskNote | undefined
   enabled: boolean
   checking: boolean
+  reachable: boolean
   close: () => void
   cleared: (line: string) => void
 }) {
@@ -228,7 +237,16 @@ function NoteCard(props: {
   }
 
   return (
-    <Show when={note()} fallback={<StatusPill enabled={props.enabled} checking={props.checking} />}>
+    <Show
+      when={note()}
+      fallback={
+        <StatusPill
+          enabled={props.enabled}
+          checking={props.checking}
+          reachable={props.reachable}
+        />
+      }
+    >
       {(current) => (
         <div
           style={{
@@ -304,6 +322,7 @@ export default Plugin.define({
   setup(ctx) {
     const [checking, setChecking] = createSignal<Record<string, boolean>>({})
     const [enabled, setEnabled] = createSignal<Record<string, boolean>>({})
+    const [reachable, setReachable] = createSignal<Record<string, boolean>>({})
     const [notes, setNotes] = createSignal<Record<string, YskNote>>({})
     const generations = new Map<string, number>()
 
@@ -339,6 +358,7 @@ export default Plugin.define({
             // different server than the desktop app's built-in one.
             const result = await session.server.client.rpc(YskRpc).status({ sessionID: session.id })
             if (!alive) return
+            setReachable((previous) => ({ ...previous, [key]: true }))
             setChecking((previous) => ({ ...previous, [key]: Boolean(result?.checking) }))
             // An older server has no `enabled`; treat that as enabled rather
             // than showing a paused pill it cannot mean.
@@ -358,7 +378,9 @@ export default Plugin.define({
               return next
             })
           } catch {
-            // The server may be restarting; the next tick retries.
+            // The server may be restarting. Stop claiming a heartbeat until a
+            // successful status response proves the observer is reachable.
+            if (alive) setReachable((previous) => ({ ...previous, [key]: false }))
           } finally {
             inFlight = false
           }
@@ -386,6 +408,14 @@ export default Plugin.define({
           clearInterval(timer)
           clearInterval(presenceTimer)
           clearKey(key)
+          // A remounted session must prove reachability again before it can
+          // show a heartbeat.
+          setReachable((previous) => {
+            if (!(key in previous)) return previous
+            const next = { ...previous }
+            delete next[key]
+            return next
+          })
         })
       },
       { equals: (previous, next) => previous.key === next.key },
@@ -399,6 +429,7 @@ export default Plugin.define({
           notes()[input.session.key],
           checking()[input.session.key],
           enabled()[input.session.key] ?? true,
+          reachable()[input.session.key] ?? false,
         ),
       menu: (input) => (
         <NoteCard
@@ -406,6 +437,7 @@ export default Plugin.define({
           note={notes()[input.session.key]}
           enabled={enabled()[input.session.key] ?? true}
           checking={Boolean(checking()[input.session.key])}
+          reachable={reachable()[input.session.key] ?? false}
           close={input.close}
           cleared={(line) => clearKey(input.session.key, line)}
         />

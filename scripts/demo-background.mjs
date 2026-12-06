@@ -46,8 +46,10 @@ const note = { line: "Rotate the key before the release.", tag: "Heads up" }
 const notePill = pillFor(note, true)
 assert.equal(notePill?.label, "Heads up \u00b7 Rotate the key before the release.")
 assert.notEqual(notePill?.label, checkingPill?.label, "a pending note should win over checking")
-assert.equal(pillFor(null, false)?.label, "You should know \u00b7 watching")
-assert.equal(pillFor(null, false, false)?.label, "You should know \u00b7 paused")
+assert.equal(pillFor(null, false, true, true)?.label, "You should know \u00b7 watching")
+assert.equal(pillFor(null, false, false, true)?.label, "You should know \u00b7 paused")
+assert.equal(pillFor(null, true, true, false)?.label, "You should know \u00b7 connecting\u2026")
+assert.equal(pillFor(null, false, true, false)?.label, "You should know \u00b7 connecting\u2026")
 
 release()
 await handle.settled

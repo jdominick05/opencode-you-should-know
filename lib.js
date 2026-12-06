@@ -294,17 +294,18 @@ export function createChecking() {
 }
 
 /**
- * The composer pill for a session. A pending note always wins over the
- * in-flight indicator, which wins over the persistent heartbeat. The
- * heartbeat is always present: enabled sessions show "watching"; disabled
- * sessions show "paused" rather than claiming to watch.
+ * The composer pill for a session. A pending note always wins so the card
+ * stays reachable; it does not imply the server is connected. Otherwise the
+ * status state wins: an unreachable server shows "connecting" instead of a
+ * false heartbeat or a stale check, then checking, paused and watching follow.
  *
  * @param {{ line?: string, tag?: string } | null | undefined} note
  * @param {boolean} checking
  * @param {boolean} [enabled]
+ * @param {boolean} [reachable] a status response has arrived for this session
  * @returns {{ label: string, icon?: string, tone?: string, title: string }}
  */
-export function pillFor(note, checking, enabled = true) {
+export function pillFor(note, checking, enabled = true, reachable = true) {
   const line = typeof note?.line === "string" ? note.line : ""
   if (line) {
     const headsUp = note.tag === TAG_HEADS_UP
@@ -314,6 +315,13 @@ export function pillFor(note, checking, enabled = true) {
       icon: headsUp ? "warning" : "info",
       ...(headsUp ? { tone: "warning" } : {}),
       title: `${tag}: ${line}`,
+    }
+  }
+
+  if (!reachable) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 connecting\u2026`,
+      title: "You should know is connecting to the server",
     }
   }
 

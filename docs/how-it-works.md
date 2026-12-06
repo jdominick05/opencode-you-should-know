@@ -104,19 +104,25 @@ poll drives every pill state:
 
 | State | Pill |
 |---|---|
+| no status response yet, or the last poll failed | `You should know · connecting…`, with a static gray dot |
 | enabled, idle | `You should know · watching`, with a small pulsing heartbeat dot |
 | a check is in flight | `You should know · checking…` |
 | a note is pending | the existing note pill and card, unchanged |
 | disabled | `You should know · paused`, never "watching" |
 
 The heartbeat pill is persistent, so the person can see the observer is alive
-between notes. The dot uses the theme's success token and a CSS animation; it
-does not animate under `prefers-reduced-motion: reduce`. The status handler
-reads the in-process `enabled` value rather than storage on every 1.5-second
-poll: settings are refreshed at setup, before every check and after a local
-`/ysk` change, so a stale value from another instance corrects on the next
-check. The pill is desktop-only; the native app does not load GUI plugins and
-has no plugin pill slot, so no synthetic heartbeat message is sent.
+between notes. A session starts unreachable: only a successful status response
+turns the heartbeat on, and a failed poll turns it back off, so a stopped or
+restarting server cannot leave a green "watching" pulse behind. A cached note
+stays visible through a failed poll because it is the person's pending item, not
+a reachability claim. The dot uses the theme's success token and a CSS animation
+while watching, and a static gray token while connecting or paused; it does not
+animate under `prefers-reduced-motion: reduce`. The status handler reads the
+in-process `enabled` value rather than storage on every 1.5-second poll: settings
+are refreshed at setup, before every check and after a local `/ysk` change, so a
+stale value from another instance corrects on the next check. The pill is
+desktop-only; the native app does not load GUI plugins and has no plugin pill
+slot, so no synthetic heartbeat message is sent.
 
 The idle hook does not wait for the side model. It starts the check and returns
 immediately. A pending note replaces the checking and watching pills and stays

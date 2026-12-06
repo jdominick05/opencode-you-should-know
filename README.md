@@ -75,8 +75,11 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 - A persistent `You should know · watching` pill when the observer is enabled
   and no note is pending, with a small pulsing heartbeat dot. A check shows
   `You should know · checking…`; a pending note replaces both. Disabling the
-  observer shows `You should know · paused` instead of claiming to watch. The
-  heartbeat pill is desktop-only; the native app has no plugin pill slot.
+  observer shows `You should know · paused` instead of claiming to watch, and a
+  session whose server has not answered a status poll shows
+  `You should know · connecting…` with a static gray dot instead of a false
+  heartbeat. The heartbeat pill is desktop-only; the native app has no plugin
+  pill slot.
 - The session stays idle while a check runs and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
   - **Useful** — attach the note to your prompt like **Ask agent**, then record

@@ -22,12 +22,13 @@
 - Branch `feat/47-heartbeat-pill`: a persistent desktop `ComposerPill`
   heartbeat. Enabled and idle shows `You should know · watching` with a pulsing
   dot that respects `prefers-reduced-motion`; a check keeps `checking…`; a
-  pending note is unchanged; disabled shows `You should know · paused`.
-  `status` now returns `enabled`, and the 1.5s poll uses the in-process value
-  instead of a settings storage read. Desktop-only; no mobile pill or synthetic
-  heartbeat message.
-- 162 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Awaiting review;
-  no package version bump.
+  pending note is unchanged; disabled shows `You should know · paused`; an
+  unanswered status poll shows `You should know · connecting…` with a static
+  gray dot. `status` now returns `enabled`, and the 1.5s poll uses the in-process
+  value instead of a settings storage read. Desktop-only; no mobile pill or
+  synthetic heartbeat message.
+- 162 tests; GUI bundle rebuilt (`dist/gui-experimental.cjs`). Review finding on
+  reachability fixed; awaiting the new review. No package version bump.
 
 ## What landed (0.9.0)
 

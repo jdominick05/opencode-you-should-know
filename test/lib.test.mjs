@@ -217,26 +217,50 @@ test("checking state begins once, reports, and clears", () => {
 })
 
 test("the note pill wins over the checking and heartbeat pills", () => {
-  assert.equal(pillFor(null, false, true)?.label, "You should know \u00b7 watching")
-  assert.equal(pillFor(null, false, true)?.icon, undefined)
-  assert.equal(pillFor(null, false, true)?.title, "You should know is watching this session")
-  assert.equal(pillFor(null, false, false)?.label, "You should know \u00b7 paused")
-  assert.equal(pillFor(null, false, false)?.title, "You should know is paused")
-
-  assert.equal(pillFor(null, true)?.label, "You should know \u00b7 checking\u2026")
-  assert.equal(pillFor(null, true)?.title, "You should know is reviewing this session")
+  assert.equal(pillFor(null, false, true, true)?.label, "You should know \u00b7 watching")
+  assert.equal(pillFor(null, false, true, true)?.icon, undefined)
   assert.equal(
-    pillFor(null, true, false)?.label,
+    pillFor(null, false, true, true)?.title,
+    "You should know is watching this session",
+  )
+  assert.equal(pillFor(null, false, false, true)?.label, "You should know \u00b7 paused")
+  assert.equal(pillFor(null, false, false, true)?.title, "You should know is paused")
+
+  assert.equal(pillFor(null, true, true, true)?.label, "You should know \u00b7 checking\u2026")
+  assert.equal(
+    pillFor(null, true, true, true)?.title,
+    "You should know is reviewing this session",
+  )
+  assert.equal(
+    pillFor(null, true, false, true)?.label,
     "You should know \u00b7 checking\u2026",
     "a running check wins over paused",
   )
 
-  const headsUp = pillFor({ line: "Rotate the key before the release.", tag: "Heads up" }, true)
+  // Before the first status response and after a failed poll, do not claim a
+  // heartbeat and do not show a stale check.
+  assert.equal(pillFor(null, false, true, false)?.label, "You should know \u00b7 connecting\u2026")
+  assert.equal(
+    pillFor(null, false, true, false)?.title,
+    "You should know is connecting to the server",
+  )
+  assert.equal(
+    pillFor(null, true, true, false)?.label,
+    "You should know \u00b7 connecting\u2026",
+    "an unreachable server suppresses a stale checking state",
+  )
+
+  const headsUp = pillFor(
+    { line: "Rotate the key before the release.", tag: "Heads up" },
+    true,
+    true,
+    false,
+  )
   assert.equal(headsUp?.label, "Heads up \u00b7 Rotate the key before the release.")
   assert.equal(headsUp?.icon, "warning")
   assert.equal(headsUp?.tone, "warning")
 
-  const info = pillFor({ line: "A note." }, false)
+  const info = pillFor({ line: "A note." }, false, false, false)
   assert.equal(info?.label, "You should know \u00b7 A note.")
   assert.equal(info?.icon, "info")
   assert.equal(info?.tone, undefined)
