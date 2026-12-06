@@ -2,47 +2,38 @@
 
 ## State
 
-- Package version: `0.8.1`.
-- `0.8.0` is live on npm and `latest`; `0.8.1` is the release in issue #43.
-  After merge, `publish.yml` publishes it and `latest` moves to `0.8.1`. The
+- Package version: `0.9.0`.
+- `0.8.1` is live on npm and `latest`; `0.9.0` is the release in issue #48.
+  After merge, `publish.yml` publishes it and `latest` moves to `0.9.0`. The
   OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
-  `0.7.0`, `0.8.0`, and `0.8.1` on publish. The pre-scrub `0.0.0-stage`,
-  `0.1.0` and `0.1.1` are gone.
-- `main` is at `889c693` (Release 0.8.1); protected, no direct pushes.
-- The local plugin has the execution-event server code; package metadata and
-  README sync to `0.8.1` after publish. The desktop app needs a restart to load
-  the `0.8.0` GUI bundle (five-action card).
+  `0.7.0`, `0.8.0`, `0.8.1`, and `0.9.0` on publish. The pre-scrub
+  `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` is at `45d7183` (Useful/Ask delivery); protected, no direct pushes.
+- The local plugin has the `0.9.0` server and GUI code; package metadata and
+  README sync to `0.9.0` after publish. The desktop app needs a restart to load
+  the new GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
-- `1.0.0` is the next milestone.
+- `1.0.0` is the milestone after the heartbeat pill (#47).
 
-## In flight (issue #45)
+## What landed (0.9.0)
 
-- Branch: `feat/45-useful-delivery`;
-  PR: https://github.com/jdominick05/opencode-you-should-know/pull/46.
-- Useful and Ask agent deliver the same note. Desktop: both use one
-  `attachNote` helper; Useful records `useful` through `dismiss`, Ask clears
-  neutrally, and a failed Useful verdict keeps the pending card with the
-  composer copy. Mobile: Useful prompts `askPrompt(note)` then records
-  `useful`; Ask/custom text stay neutral and the note text is identical.
-- Tests: 161 pass, including Useful prompt + verdict, identical Useful/Ask
-  prompts, neutral custom Ask, and delivery despite a failed feedback write.
-- Docs updated: README, `docs/how-it-works.md`, `docs/configuration.md`,
-  `docs/troubleshooting.md`; `scripts/demo-mobile.mjs` proves the Useful
-  delivery.
-- Verification: `npm test` (161), all seven demos, docs-check and self-test,
-  privacy scan and self-test, `npm run build:gui`.
+- **Useful** and **Ask agent** deliver the note identically: the desktop
+  attaches the same composer note and focuses it; mobile sends the same
+  `askPrompt` to the main agent. The only difference is feedback: Useful
+  records a positive example, Ask records nothing.
+- Delivery is primary: a failed useful feedback write does not block the
+  desktop composer copy or the mobile prompt.
+- GUI bundle rebuilt; 161 tests, including identical Useful/Ask prompts and the
+  failed-write delivery path.
 
 ## What landed (0.8.1)
 
-- Automatic observer checks now subscribe unconditionally to the public
+- Automatic observer checks subscribe unconditionally to the public
   `session.execution.succeeded` event, the confirmed end-of-turn signal on
   remote sessions. `session.idle` and idle `session.status` remain; the
-  `experimental.idle` hook stays for compatibility.
-- A live `/api/event` capture showed no idle/status event after execution, but
-  `session.execution.succeeded` arrived after each parent turn. No polling
-  timer was added.
+  `experimental.idle` hook stays for compatibility, with no polling timer.
 - All triggers share `checking.begin`, the check lease, the session record and
   the pending-note guards; one turn cannot spend two side calls.
 - 160 tests, including hook-succeeds event triggers, busy/retry and
@@ -64,18 +55,20 @@
 
 ## Next step
 
-1. Merge the `0.8.1` release PR (issue #43), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.8.1` and provenance
+1. Merge the `0.9.0` release PR (issue #48), run `publish.yml` on `main`, then
+   verify `npm view opencode-you-should-know version` is `0.9.0` and provenance
    is present.
-2. Restart the desktop app once to load the `0.8.0` GUI bundle (five-action
-   card).
-3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
+2. Restart the desktop app once to load the `0.9.0` GUI bundle.
+3. Start the desktop heartbeat pill (#47): persistent "watching" state, the
+   existing checking/note states, and a paused/hidden state when disabled.
+   Mobile has no plugin pill slot; do not simulate one with synthetic messages.
+4. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
-4. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
+- Useful and Ask deliver identically; only the feedback memory differs.
 - The observer is event-driven: `session.execution.succeeded` is the primary
   trigger; idle/status and the hook are compatibility paths; no timer.
 - Dismiss and Ask/custom are neutral; Useful/Not useful are explicit verdicts;
@@ -84,16 +77,16 @@
   training, embeddings or a vector store. Strict persistence; a reset cannot be
   resurrected by a stale instance.
 - Sticky desktop notes are plugin-local; one note per session; presence
-  suppresses new forms and adopts queued notes; Dismiss/Ask are neutral.
+  suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
   bounded by `maxTranscriptChars` and the cadence.
-- Versioning: feature -> minor (`0.8.1` -> `0.9.0`), fix/docs -> patch
-  (`0.8.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- Versioning: feature -> minor (`0.9.0` -> `0.10.0`), fix/docs -> patch
+  (`0.9.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
 - npm trusted publishing via OIDC; no tokens stored; old tokens revoked.
-- Desktop note is the `ComposerPill`; mobile uses server forms; exact form
-  answers keep their meaning and custom text is an ask.
+- Desktop note is the `ComposerPill`; mobile uses server forms; the native app
+  does not load GUI plugins.
 - License AGPL-3.0-or-later; cost examples use a generic premium row.
 
 ## Verification
@@ -118,8 +111,9 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.8.0` GUI bundle; the server
+- The desktop app needs a restart to load the `0.9.0` GUI bundle; the server
   plugin is already reloaded.
+- The heartbeat pill (#47) is not implemented; it is desktop-only.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
 - The feedback memory is global, not per project, and capped at 12 useful /
   12 dismissed examples.
