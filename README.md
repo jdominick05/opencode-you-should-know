@@ -1,6 +1,6 @@
 # You should know, for OpenCode
 
-[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm&v=0.10.0)](https://www.npmjs.com/package/opencode-you-should-know)
+[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm&v=0.10.1)](https://www.npmjs.com/package/opencode-you-should-know)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![CI](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml/badge.svg)](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml)
 
