@@ -15,6 +15,26 @@
   `projects`/`exclude` as configured.
 - `1.0.0` is the next milestone.
 
+## In flight (issue #41)
+
+- Branch: `fix/41-observer-idle-events`;
+  PR: https://github.com/jdominick05/opencode-you-should-know/pull/42.
+- Automatic checks subscribe unconditionally to the public events:
+  `session.execution.succeeded` is the primary confirmed end-of-turn trigger;
+  `session.idle` and idle `session.status` are also accepted. The
+  `experimental.idle` hook stays for compatibility.
+- A live `/api/event` capture showed no idle/status event after execution, but
+  `session.execution.succeeded` arrived after each parent turn. No polling
+  timer was added.
+- All triggers share `checking.begin`, the check lease, the session record and
+  the pending-note guards, so one turn cannot spend two side calls.
+- Tests: 160 pass, including an event trigger with a successful hook,
+  busy/retry non-triggers, an execution-started non-trigger and hook+event
+  dedupe.
+- Docs updated: README, `docs/configuration.md`, `docs/how-it-works.md`.
+- Verification: `npm test` (160), all seven demos, docs-check and self-test,
+  privacy scan and self-test, `npm run build:gui`.
+
 ## What landed (0.8.0)
 
 - Feedback memory: bounded in-context entries `{ key, text, verdict, at }`;
@@ -38,11 +58,13 @@
 
 ## Next step
 
-1. Restart the desktop app once to load the 0.8.0 GUI bundle (five-action card).
-2. 1.0.0: set the release criteria, flip the docs-check early-access marker to
+1. Review and merge issue #41 (PR #42) with the head-bound gate; do not bump the
+   version or publish from the PR.
+2. Restart the desktop app once to load the 0.8.0 GUI bundle (five-action card).
+3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish 1.0.0, and decide what to do with the old clean npm
    versions.
-3. Keep the release docs pass; the handoff is tracked; no direct pushes.
+4. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
