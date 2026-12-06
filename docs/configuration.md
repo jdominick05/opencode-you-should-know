@@ -212,7 +212,9 @@ costs no model call.
 
 ## Cadence
 
-Checks run only at the end of a turn, from OpenCode's `experimental.idle` hook.
+Checks run only at the end of a turn, from OpenCode's public
+`session.execution.succeeded`, `session.idle` or idle `session.status` events.
+The `experimental.idle` hook is kept for compatibility.
 
 - First check at `minMessages` assistant messages (default 8).
 - Then one check per `every` new assistant messages (default 6).

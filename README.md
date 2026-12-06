@@ -149,7 +149,9 @@ path, and pinning a version keeps a 0.x install from moving under you.
 
 ## How it decides
 
-Checks run at the end of a turn (`experimental.idle`), never on a timer and
+Checks run at the end of a turn, triggered by OpenCode's public
+`session.execution.succeeded`, `session.idle` or idle `session.status` events
+(the `experimental.idle` hook remains for compatibility), never on a timer and
 never mid-turn. A check is skipped when:
 
 1. The plugin is disabled.

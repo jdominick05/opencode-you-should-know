@@ -173,7 +173,12 @@ async function until(predicate, label) {
 
 function startPlugin() {
   const storage = memoryStorage()
-  const events = channel()
+  const subscribers = []
+  const events = {
+    push(value) {
+      for (const subscriber of subscribers) subscriber.push(value)
+    },
+  }
   const prompts = []
   const pluginState = { hook: undefined, rpc: undefined, events, prompts }
   let generateCount = 0
@@ -224,6 +229,10 @@ function startPlugin() {
     },
     event: {
       subscribe({ signal }) {
+        // Each subscription is its own stream, as on a real host; a pushed
+        // event reaches every open subscriber.
+        const events = channel()
+        subscribers.push(events)
         if (signal) {
           if (signal.aborted) events.close()
           else signal.addEventListener("abort", () => events.close(), { once: true })

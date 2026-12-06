@@ -1946,42 +1946,63 @@ export default Plugin.define({
 
     const registrations: any[] = []
 
+    const scheduleCheck = (sessionID: string): void => {
+      // Start the check in the background. Awaiting it keeps the session
+      // "working" and queues the person's steers until the side model
+      // finishes. Both the idle hook and the public events land here, and
+      // maybeCheck dedupes on checking.begin, the check lease and the session
+      // record, so one idle cannot spend two side calls.
+      startBackground(
+        () => maybeCheck(sessionID),
+        (error) => log(`idle handler failed: ${String(error)}`),
+      )
+    }
+
+    // Keep the hook for compatibility, but it is not the primary trigger: on
+    // some hosts it registers without ever firing (for example when a remote
+    // client keeps the session non-idle). The public events below are always
+    // subscribed; a host that fires several paths is deduped in maybeCheck.
     try {
       registrations.push(
         await ctx.session.hook("experimental.idle", async (event: any) => {
           const sessionID = event?.sessionID
           if (!sessionID) return
-          // Start the check in the background. Awaiting it here keeps the
-          // session "working" and queues the person's steers until the side
-          // model finishes.
-          startBackground(
-            () => maybeCheck(sessionID),
-            (error) => log(`idle handler failed: ${String(error)}`),
-          )
+          scheduleCheck(sessionID)
         }),
       )
     } catch (error) {
-      log(`idle hook unavailable, falling back to events: ${String(error)}`)
-      const controller = new AbortController()
-      registrations.push({ dispose: async () => controller.abort() })
-      void (async () => {
-        try {
-          for await (const event of ctx.event.subscribe({
-            types: ["session.idle"],
-            signal: controller.signal,
-          })) {
-            const sessionID = (event as any)?.data?.sessionID ?? (event as any)?.sessionID
-            if (!sessionID) continue
-            startBackground(
-              () => maybeCheck(sessionID),
-              (error) => log(`idle handler failed: ${String(error)}`),
-            )
-          }
-        } catch (error) {
-          if (!controller.signal.aborted) log(`event subscription failed: ${String(error)}`)
-        }
-      })()
+      log(`idle hook unavailable, continuing with events: ${String(error)}`)
     }
+
+    // `session.execution.succeeded` is the confirmed end-of-turn signal on a
+    // remote server that never emits `session.idle` or an idle status; the
+    // older events remain for hosts that do emit them.
+    const idleController = new AbortController()
+    registrations.push({ dispose: async () => idleController.abort() })
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({
+          types: ["session.idle", "session.status", "session.execution.succeeded"],
+          signal: idleController.signal,
+        })) {
+          const type = (event as any)?.type
+          const data = (event as any)?.data
+          const sessionID = data?.sessionID ?? (event as any)?.sessionID
+          if (!sessionID) continue
+          if (type === "session.status" && data?.status?.type !== "idle") continue
+          if (
+            type !== "session.idle" &&
+            type !== "session.status" &&
+            type !== "session.execution.succeeded"
+          ) {
+            continue
+          }
+          scheduleCheck(sessionID)
+        }
+      } catch (error) {
+        if (!idleController.signal.aborted) log(`event subscription failed: ${String(error)}`)
+      }
+    })()
 
     // Track notes waiting in a session's inbox and the matching mobile form. A
     // note is delivered on the next prompt, dismissed from either client, or

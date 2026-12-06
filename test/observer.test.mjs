@@ -157,6 +157,8 @@ function makeContext({
     hook: undefined,
     rpc: undefined,
     idle: undefined,
+    status: undefined,
+    execution: undefined,
     saved: undefined,
     commands: new Map(),
     tools: {},
@@ -220,6 +222,8 @@ function makeContext({
       subscribe({ types = [], signal }) {
         const events = channel()
         if (types.includes("session.idle")) state.idle = events
+        if (types.includes("session.status")) state.status = events
+        if (types.includes("session.execution.succeeded")) state.execution = events
         if (signal) {
           if (signal.aborted) events.close()
           else signal.addEventListener("abort", () => events.close(), { once: true })
@@ -521,6 +525,194 @@ test("the event fallback schedules checks without awaiting them", async () => {
       const second = await state.rpc.status({ sessionID: OTHER })
       return !first.checking && !second.checking
     }, "both checks to finish")
+  } finally {
+    await teardown()
+  }
+})
+
+test("a public idle event triggers a check when the hook registers", async () => {
+  let calls = 0
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.equal(typeof state.hook, "function", "the compatibility hook must register")
+    await until(() => Boolean(state.idle), "the idle event subscription")
+    assert.ok(state.status, "the status event subscription must exist beside the hook")
+    assert.ok(state.execution, "the execution event subscription must exist beside the hook")
+
+    state.idle.push({ type: "session.idle", data: { sessionID: SESSION } })
+    await until(
+      () => calls === 1 && sessionRecord(storage, SESSION)?.checks === 1,
+      "the event-triggered check",
+    )
+  } finally {
+    await teardown()
+  }
+})
+
+test("session.status only triggers a check when its status is idle", async () => {
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await until(() => Boolean(state.status), "the status event subscription")
+
+    state.status.push({
+      type: "session.status",
+      data: { sessionID: SESSION, status: { type: "busy" } },
+    })
+    state.status.push({
+      type: "session.status",
+      data: { sessionID: SESSION, status: { type: "retry" } },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(calls, 0, "busy and retry statuses must not start a check")
+
+    state.status.push({
+      type: "session.status",
+      data: { sessionID: SESSION, status: { type: "idle" } },
+    })
+    await until(() => calls === 1, "the idle-status check")
+  } finally {
+    await teardown()
+  }
+})
+
+test("session.execution.succeeded triggers a check when the hook registers", async () => {
+  let calls = 0
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    assert.equal(typeof state.hook, "function", "the compatibility hook must register")
+    await until(() => Boolean(state.execution), "the execution event subscription")
+
+    state.execution.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: SESSION },
+    })
+    await until(
+      () => calls === 1 && sessionRecord(storage, SESSION)?.checks === 1,
+      "the execution-triggered check",
+    )
+  } finally {
+    await teardown()
+  }
+})
+
+test("session.execution.started does not trigger a check", async () => {
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await until(() => Boolean(state.execution), "the execution event subscription")
+
+    state.execution.push({
+      type: "session.execution.started",
+      data: { sessionID: SESSION },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(calls, 0, "an execution start must not start a check")
+  } finally {
+    await teardown()
+  }
+})
+
+test("the idle hook and a public idle event share one check", async () => {
+  const pending = []
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: () => {
+      const call = deferred()
+      pending.push(call)
+      return call.promise
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await until(() => Boolean(state.idle), "the idle event subscription")
+
+    // The hook starts the check synchronously, so the pending side call holds
+    // the checking lease when the event for the same idle arrives.
+    const hooked = state.hook({ sessionID: SESSION })
+    state.idle.push({ type: "session.idle", data: { sessionID: SESSION } })
+    await until(() => pending.length === 1, "the one side call")
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    assert.equal(pending.length, 1, "the hook and event must not make two side calls")
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true })
+
+    pending[0].resolve("learn: none")
+    await hooked
+    await until(
+      async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+      "the shared check to finish",
+    )
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
+  } finally {
+    await teardown()
+  }
+})
+
+test("the idle hook and session.execution.succeeded share one check", async () => {
+  const pending = []
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: () => {
+      const call = deferred()
+      pending.push(call)
+      return call.promise
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await until(() => Boolean(state.execution), "the execution event subscription")
+
+    // The hook starts the check synchronously, so the pending side call holds
+    // the checking lease when the event for the same turn arrives.
+    const hooked = state.hook({ sessionID: SESSION })
+    state.execution.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: SESSION },
+    })
+    await until(() => pending.length === 1, "the one side call")
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    assert.equal(pending.length, 1, "the hook and execution event must not make two side calls")
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true })
+
+    pending[0].resolve("learn: none")
+    await hooked
+    await until(
+      async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
+      "the shared check to finish",
+    )
+    assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
   } finally {
     await teardown()
   }
