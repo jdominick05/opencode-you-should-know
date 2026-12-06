@@ -75,7 +75,8 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 - A `You should know · checking…` pill while a check runs; the session stays
   idle and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
-  - **Useful** — remove it and record a positive example.
+  - **Useful** — attach the note to your prompt like **Ask agent**, then record
+    a positive example. You add the question and send it; the note is identical.
   - **Ask agent** — attach the note to your prompt; you add the question and
     send it. Asking is neutral: it records no feedback because you may be
     asking the agent to verify a suspect note.
@@ -85,13 +86,15 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 - On the desktop the note is plugin-local and stays pending until you choose
   **Useful**, **Ask agent**, **Knew this**, **Not useful** or **Dismiss**.
   Sending an unrelated prompt, pasting an image or reloading the plugin does not
-  deliver or clear it; only **Ask** puts it into the composer, and the agent sees
-  it when you send.
+  deliver or clear it; only **Useful** and **Ask agent** put it into the
+  composer, and the agent sees it when you send.
 - The note does not interrupt the running agent.
 - On the native mobile app, the same note arrives as a server question form
   with **Useful**, **Ask agent**, **Knew this**, **Not useful** and **Dismiss**,
-  plus a free-text answer. This needs a registered push device and the server
-  part; the native app does not load GUI plugins.
+  plus a free-text answer. **Useful** and **Ask agent** send the note to the
+  main agent; **Useful** also records a positive example. This needs a
+  registered push device and the server part; the native app does not load GUI
+  plugins.
 - When the desktop GUI has the session open, it suppresses new mobile forms for
   that session; a form from an earlier note is left for you to dismiss, except
   when that note is adopted into the desktop pill. A typed mobile answer is sent

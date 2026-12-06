@@ -1629,23 +1629,24 @@ export default Plugin.define({
       // happens to be newest in `waiting` after a forced check.
       await cancelInboxNote(sessionID, pending.inboxID)
       const instruction = typeof action === "object" ? action.text : ""
-      if (action === "ask" || instruction) {
-        // Asking is neutral: the person wants an explanation or a check, not
-        // necessarily a positive signal for the observer.
+      if (action === "ask" || instruction || action === "useful") {
+        // Useful and Ask hand the same note to the main agent. Useful also
+        // records a positive verdict; Ask and custom text stay neutral. The
+        // prompt is the delivery, so a feedback write failure must not block
+        // it.
         try {
           await ctx.session.prompt({ sessionID, text: askPrompt(pending.note, instruction) })
         } catch (error) {
           log(`mobile ask failed in ${sessionID}: ${safeError(error)}`)
         }
-        return
-      }
-      if (action === "useful") {
-        try {
-          if (!(await recordFeedback(pending.note.line, "useful", pending.note.tag))) {
-            log(`mobile useful save failed in ${sessionID}`)
+        if (action === "useful") {
+          try {
+            if (!(await recordFeedback(pending.note.line, "useful", pending.note.tag))) {
+              log(`mobile useful save failed in ${sessionID}`)
+            }
+          } catch (error) {
+            log(`mobile useful save failed in ${sessionID}: ${safeError(error)}`)
           }
-        } catch (error) {
-          log(`mobile useful save failed in ${sessionID}: ${safeError(error)}`)
         }
         return
       }

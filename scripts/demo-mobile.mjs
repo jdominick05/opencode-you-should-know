@@ -9,6 +9,7 @@ import path from "node:path"
 import plugin from "../index.ts"
 import {
   answerAction,
+  askPrompt,
   basicAuth,
   discoverService,
   formPayload,
@@ -339,12 +340,37 @@ try {
     await mobile.teardown()
   }
 
+  // Useful: the same note reaches the agent, then a positive example is saved.
+  const useful = await startPlugin()
+  try {
+    const before = state.forms.length
+    await useful.hook({ sessionID: SESSION })
+    await until(() => state.forms.length === before + 1, "the useful form")
+    const formID = state.forms[before].response.id
+    useful.events.push({
+      type: "form.replied",
+      data: { id: formID, sessionID: SESSION, answer: { action: "useful" } },
+    })
+    await until(() => useful.prompts.length === 1, "the useful prompt")
+    assert.equal(useful.prompts[0].text, askPrompt(NOTE), "Useful delivers the same note as Ask")
+    await until(
+      () =>
+        (useful.storage.values.get("state")?.feedback ?? []).some(
+          (entry) => entry.verdict === "useful" && entry.text === `Heads up: ${NOTE.line}`,
+        ),
+      "the useful feedback entry",
+    )
+  } finally {
+    await useful.teardown()
+  }
+
   // Custom text: the main agent receives the note plus the person's words.
   const custom = await startPlugin()
   try {
+    const before = state.forms.length
     await custom.hook({ sessionID: SESSION })
-    await until(() => state.forms.length === 2, "the custom-answer form")
-    const formID = state.forms[1].response.id
+    await until(() => state.forms.length === before + 1, "the custom-answer form")
+    const formID = state.forms[before].response.id
     custom.events.push({
       type: "form.replied",
       data: {
@@ -364,6 +390,7 @@ try {
   console.log(`push devices: ${push.devices.length}`)
   console.log(`form: ${created.id}, header=${created.fields[0].title}, answer=${formState.status}`)
   console.log("desktop presence: suppressed a new form; an existing form and inbox were left alone")
+  console.log("useful: note reached the agent prompt; positive example recorded")
   console.log("custom answer: note and instruction reached the agent prompt")
   console.log("RESULT mobile ok")
 } finally {

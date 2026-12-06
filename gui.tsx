@@ -72,36 +72,12 @@ function NoteCard(props: {
     }
   }
 
-  const recordVerdict = async (verdict: "useful" | "not_useful") => {
-    const current = note()
-    if (!current?.line) {
-      props.close()
-      return
-    }
-    setBusy(true)
-    try {
-      await (props.session.server.client as any).rpc(YskRpc).dismiss({
-        sessionID: props.session.id,
-        line: current.line,
-        verdict,
-      })
-      props.cleared(current.line)
-    } catch (error) {
-      ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
-    } finally {
-      setBusy(false)
-      props.close()
-    }
-  }
-
-  const useful = () => recordVerdict("useful")
-  const notUseful = () => recordVerdict("not_useful")
-
-  const ask = () => {
-    const current = note()
+  // Useful and Ask deliver the same note into the composer; only the verdict
+  // differs. The card is cleared after the server settles the note (or, for
+  // Ask, when the composer copy is made).
+  const attachNote = (current: YskNote): boolean => {
     const screen = ctx.screen.current()
-    if (!current?.line || !screen) return
-
+    if (!screen) return false
     const tag = current.tag ?? "You should know"
     screen.composer.attach({
       type: "note",
@@ -115,6 +91,40 @@ function NoteCard(props: {
       comment: "",
     })
     screen.composer.focus()
+    return true
+  }
+
+  const recordVerdict = async (verdict: "useful" | "not_useful", deliver = false) => {
+    const current = note()
+    if (!current?.line) {
+      props.close()
+      return
+    }
+    if (deliver) attachNote(current)
+    setBusy(true)
+    try {
+      await (props.session.server.client as any).rpc(YskRpc).dismiss({
+        sessionID: props.session.id,
+        line: current.line,
+        verdict,
+      })
+      props.cleared(current.line)
+    } catch (error) {
+      // A failed verdict write leaves the note pending. For Useful the
+      // composer still has the copy; keep the card so it can be retried.
+      ctx.toast.show({ title: "You should know", message: String(error), variant: "error" })
+    } finally {
+      setBusy(false)
+      props.close()
+    }
+  }
+
+  const useful = () => recordVerdict("useful", true)
+  const notUseful = () => recordVerdict("not_useful")
+
+  const ask = () => {
+    const current = note()
+    if (!current?.line || !attachNote(current)) return
     // Asking is neutral: attach the note for explanation or verification
     // without recording a useful verdict.
     void (props.session.server.client as any)
