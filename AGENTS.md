@@ -103,6 +103,10 @@ Every release runs a docs pass before publishing:
 - choose the bump by the versioning rule: a feature is `0.x.0`, a fix or
   docs-only release is `0.x.y` (the last number), and a major is `x.0.0`;
   never ship a feature in a patch release;
+- ship one minor release per feature slice and one patch release per fix/bug
+  slice; a grouped feature slice (for example #69–#72 -> #80) counts as one
+  feature release. Do not bundle multiple features or multiple fixes into one
+  release;
 - bump `package.json` and `package-lock.json`;
 - update the README npm badge cache-buster to `&v=<version>`;
 - update `HANDOFF.md` (current version, what is live on npm, next step);
