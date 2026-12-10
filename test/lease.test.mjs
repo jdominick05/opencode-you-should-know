@@ -10,6 +10,7 @@ import {
   COMMAND_LEASE_TTL_MS,
   LEASE_PRUNE_GRACE_MS,
   LEASE_TTL_MS,
+  MAX_SIDE_CALL_TIMEOUT_MS,
   SIDE_CALL_TIMEOUT_MS,
   SideCallTimeout,
   acquireCheckLease,
@@ -34,9 +35,11 @@ async function makeRoot() {
   return fs.promises.mkdtemp(path.join(os.tmpdir(), "ysk-lease-"))
 }
 
-test("the lease outlives the side-call timeout", () => {
+test("the lease outlives one full side-call attempt", () => {
+  assert.equal(MAX_SIDE_CALL_TIMEOUT_MS, 119_000)
+  assert.ok(LEASE_TTL_MS > MAX_SIDE_CALL_TIMEOUT_MS)
   assert.ok(LEASE_TTL_MS > SIDE_CALL_TIMEOUT_MS)
-  assert.ok(LEASE_TTL_MS - SIDE_CALL_TIMEOUT_MS >= 30_000)
+  assert.ok(LEASE_TTL_MS - MAX_SIDE_CALL_TIMEOUT_MS >= 1_000)
 })
 
 test("100 parallel contenders elect exactly one winner", async () => {

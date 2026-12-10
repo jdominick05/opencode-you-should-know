@@ -91,6 +91,12 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   the server is connected and the session is eligible, not that checks succeed.
   The skipped and not-configured states are distinct from watching. The
   heartbeat pill is desktop-only; the native app has no plugin pill slot.
+- A failed or timed-out side call is retried once. Each attempt gets the full
+  `sideCallTimeoutMs` (up to 119s, never 180s); after a primary timeout the
+  check lease is released and reacquired so the fallback has its own safe
+  budget. Set `observerFallbackModel` to use a different model, or leave it
+  unset to retry the same model. A fallback success is a normal watching state;
+  only two failures show `check failed`.
 - The session stays idle while a check runs and keeps accepting steers.
 - A card with the full note, a plain-language explanation, and:
   - **Useful** — attach the note to your prompt like **Ask agent**, then record

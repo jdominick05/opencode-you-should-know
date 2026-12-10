@@ -35,7 +35,11 @@ single GUI file. Rebuild it with `npm run build:gui`.
    opening task and the most recent work up to `maxTranscriptChars`.
 4. It calls `experimental.generate.text` with the observer prompt, the bounded
    `seen`/`known` lists, the `useful`/`dismissed` examples and the transcript.
-   The call is stateless and has no tools.
+   The call is stateless and has no tools. Up to two sequential attempts are
+   allowed at the full `sideCallTimeoutMs` each (maximum 119s). After a primary
+   failure, the check lease is released and reacquired before the fallback;
+   `observerFallbackModel` can select a different fallback model, otherwise the
+   primary model is retried. A primary success skips the fallback.
 5. It parses the answer:
    - `learn: none` → nothing.
    - `learn: …` / `tag: …` / `explain: …` → one note.

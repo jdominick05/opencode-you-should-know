@@ -1538,7 +1538,7 @@ test("the inbox pre-check blocks a check when another instance queued the note",
   )
 })
 
-test("a side call past the timeout posts nothing and releases the lease", async () => {
+test("both timed-out attempts post nothing and release the lease", async () => {
   let calls = 0
   let notes = 0
   let releaseFirst
@@ -1549,16 +1549,16 @@ test("a side call past the timeout posts nothing and releases the lease", async 
   await withMobilePlugin(
     async ({ fake, state }) => {
       await state.hook({ sessionID: SESSION })
-      await until(() => calls === 1, "the timed-out side call")
+      await until(() => calls === 2, "both timed-out side calls")
       await until(
         async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
-        "the side-call timeout",
+        "the side-call timeouts",
       )
       assert.equal(notes, 0)
       assert.equal(fake.state.forms.length, 0)
 
-      // Resolve after the timeout. The race has already settled, so this late
-      // result must not queue a note or create a form.
+      // Resolve after the timeouts. The races have already settled, so these
+      // late results must not queue a note or create a form.
       releaseFirst(NOTE_RAW)
       await new Promise((resolve) => setTimeout(resolve, 30))
       assert.equal(notes, 0, "a late side result must not post a note")
@@ -1566,14 +1566,14 @@ test("a side call past the timeout posts nothing and releases the lease", async 
 
       state.messages.push(...assistantMessages(2))
       await state.hook({ sessionID: SESSION })
-      await until(() => calls === 2 && fake.state.forms.length === 1, "the later check")
+      await until(() => calls === 3 && fake.state.forms.length === 1, "the later check")
       assert.equal(notes, 1, "the next check must be able to take the lease")
     },
     {
-      options: { every: 2, minMessages: 2, sideCallTimeoutMs: 50 },
+      options: { every: 2, minMessages: 2, sideCallTimeoutMs: 30 },
       generate: () => {
         calls += 1
-        return calls === 1 ? first : NOTE_RAW
+        return calls <= 2 ? first : NOTE_RAW
       },
       synthetic: async () => {
         notes += 1

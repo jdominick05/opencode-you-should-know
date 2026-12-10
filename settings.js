@@ -25,6 +25,7 @@ export const SETTING_KEYS = [
   "mobileForms",
   "afk",
   "observerModel",
+  "observerFallbackModel",
   "every",
   "minMessages",
   "maxChecks",
@@ -36,7 +37,7 @@ export const SETTING_KEYS = [
 const BOOLEAN_KEYS = new Set(["enabled", "mobileForms", "afk"])
 const INTEGER_KEYS = new Set(["every", "minMessages", "maxChecks", "maxTranscriptChars"])
 const LIST_KEYS = new Set(["projects", "exclude"])
-const MODEL_KEYS = new Set(["observerModel"])
+const MODEL_KEYS = new Set(["observerModel", "observerFallbackModel"])
 
 const COMMAND_ALIASES = {
   maxchecks: "maxChecks",
@@ -47,6 +48,7 @@ const COMMAND_ALIASES = {
   mobileforms: "mobileForms",
   afk: "afk",
   observermodel: "observerModel",
+  observerfallbackmodel: "observerFallbackModel",
   enabled: "enabled",
   projects: "projects",
   exclude: "exclude",
@@ -57,6 +59,7 @@ const LABELS = {
   mobileForms: "mobile forms",
   afk: "afk",
   observerModel: "observer model",
+  observerFallbackModel: "observer fallback model",
   every: "every",
   minMessages: "minMessages",
   maxChecks: "maxChecks",
@@ -70,6 +73,7 @@ const USAGE = {
   mobileForms: "/ysk mobileForms on|off",
   afk: "/ysk afk on|off",
   observerModel: "/ysk observerModel <provider/model>",
+  observerFallbackModel: "/ysk observerFallbackModel <provider/model>",
   every: "/ysk every <2-100>",
   minMessages: "/ysk minMessages <2-100>",
   maxChecks: "/ysk maxChecks <0-200> (0 = unlimited)",
@@ -434,7 +438,7 @@ export function parseCommand(text) {
     if (!rest || /\s/.test(rest)) return error(`Usage: ${usageFor(key)}`, key)
     const model = normalizeModelRef(rest)
     if (!model) {
-      return error("Observer model must be provider/model with no spaces or control characters.", key)
+      return error(`${LABELS[key]} must be provider/model with no spaces or control characters.`, key)
     }
     return { kind: "set", key, value: model }
   }
@@ -448,7 +452,7 @@ export function parseCommand(text) {
  * for project paths; no machine path, token or secret appears here.
  *
  * @param {{
- *   options: { enabled: boolean, mobileForms: boolean, afk: boolean, observerModel?: { providerID: string, id: string, variant?: string }, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
+ *   options: { enabled: boolean, mobileForms: boolean, afk: boolean, observerModel?: { providerID: string, id: string, variant?: string }, observerFallbackModel?: { providerID: string, id: string, variant?: string }, every: number, minMessages: number, maxChecks: number, maxTranscriptChars: number, projects: string[], exclude: string[] },
  *   overrides: Record<string, unknown>,
  *   checks: number,
  * }} input
@@ -462,6 +466,7 @@ export function formatStatus(input) {
     return `${number} ${number === 1 ? "entry" : "entries"}`
   }
   const observer = formatModelRef(options.observerModel) || "same as session"
+  const fallback = formatModelRef(options.observerFallbackModel) || "same as primary"
   return [
     "You should know settings",
     "",
@@ -472,6 +477,7 @@ export function formatStatus(input) {
     `mobile forms: ${options.mobileForms ? "on" : "off"}${mark("mobileForms")}`,
     `afk: ${options.afk ? "on" : "off"}${mark("afk")}`,
     `observer model: ${observer}${mark("observerModel")}`,
+    `observer fallback model: ${fallback}${mark("observerFallbackModel")}`,
     `projects allowlist: ${count(options.projects)}${mark("projects")}`,
     `exclude: ${count(options.exclude)}${mark("exclude")}`,
     `overrides: ${keys.length ? keys.map((key) => LABELS[key]).join(", ") : "none"}`,
@@ -515,6 +521,7 @@ export function formatHelp() {
     "/ysk mobileForms on|off",
     "/ysk afk on|off",
     "/ysk observerModel <provider/model>",
+    "/ysk observerFallbackModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
     "/ysk maxChecks <0-200> (0 = unlimited)",
@@ -569,7 +576,7 @@ export function applyListChange(current, action) {
 export function formatChange(action, state) {
   const { options, overrides } = state
   if (action.kind === "set") {
-    if (action.key === "observerModel") {
+    if (action.key === "observerModel" || action.key === "observerFallbackModel") {
       return `${LABELS[action.key]} set to ${formatModelRef(action.value)} (override).`
     }
     if (action.key === "enabled" || action.key === "mobileForms" || action.key === "afk") {
@@ -598,6 +605,9 @@ export function formatChange(action, state) {
     const key = action.key
     if (key === "observerModel") {
       return `${LABELS[key]} reset to config: ${formatModelRef(options.observerModel) || "same as session"}.`
+    }
+    if (key === "observerFallbackModel") {
+      return `${LABELS[key]} reset to config: ${formatModelRef(options.observerFallbackModel) || "same as primary"}.`
     }
     if (key === "projects" || key === "exclude") {
       const count = options[key].length
