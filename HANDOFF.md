@@ -3,18 +3,17 @@
 ## State
 
 - Package version: `0.11.1`.
-- `0.11.0` is live on npm and `latest`; `0.11.1` is the release in issue #84.
-  After merge, `publish.yml` publishes it and `latest` moves to `0.11.1`. The
-  OIDC trusted publisher is active.
+- `0.11.1` is live on npm and `latest`, verified via
+  `npm view opencode-you-should-know version` -> `0.11.1`. The OIDC trusted
+  publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
-  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`
-  (live), and `0.11.1` on publish. The pre-scrub `0.0.0-stage`, `0.1.0` and
-  `0.1.1` are gone.
-- `main` is at `d701406` (the #68 transcript-ordering fix, PR #78); protected,
-  no direct pushes.
+  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`, and
+  `0.11.1` (live). The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` points at `5ebe883`, the `0.11.1` release commit (issue #84, PR #85);
+  protected, no direct pushes.
 - The local plugin has the `0.11.1` server and GUI code; package metadata and
-  README sync to `0.11.1` after publish. The desktop app needs a restart to
-  load the `0.11.1` GUI bundle.
+  the README are at `0.11.1`. The desktop app needs a restart to load the
+  `0.11.1` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
@@ -102,9 +101,7 @@
 
 ## Next step
 
-1. Merge the `0.11.1` release PR (issue #84), run `publish.yml` on `main`,
-   then verify `npm view opencode-you-should-know version` is `0.11.1` and
-   provenance is present; then implement #80 and ship `0.12.0`.
+1. Implement #80 and release `0.12.0`.
 2. Restart the desktop app once to load the `0.11.1` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
