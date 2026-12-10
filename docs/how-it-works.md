@@ -6,13 +6,15 @@
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
-| RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI |
+| RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI and the CLI/TUI |
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
+| CLI/TUI | `tui.tsx`, `tui-model.js` | Status line, `/ysk-panel` note panel, actions and presence in the terminal |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
 | AFK demo | `scripts/demo-afk.mjs` | `/ysk afk on` → prompt → mark known → reset |
 | Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
+| CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -51,15 +53,16 @@ single GUI file. Rebuild it with `npm run build:gui`.
    synthetic item, mobile form, waiting marker or desktop note is created. If
    that prompt fails, the check falls through to the synthetic-note path so the
    note is not lost.
-8. Otherwise, if the session has had desktop presence in the last 90 seconds,
-   the line is recorded in `seen` and the note is stored under the session's
-   shared `desktop-note:` key. The check returns without creating a synthetic
-   item, a waiting marker or a mobile form. The desktop GUI polls `status` and
-   reads the note from there. If a plugin note was already queued in the inbox
-   before the GUI mounted, presence adopts the latest one into the same store,
-   cancels the inbox item, clears its waiting marker and cancels its paired
-   mobile form. If the inbox cancel fails, the sticky copy is withdrawn and the
-   next heartbeat retries, so the note is not both sticky and queued.
+8. Otherwise, if the session has had client presence in the last 90 seconds
+   (desktop GUI or CLI/TUI), the line is recorded in `seen` and the note is
+   stored under the session's shared `desktop-note:` key. The check returns
+   without creating a synthetic item, a waiting marker or a mobile form. The
+   desktop GUI or the TUI panel polls `status` and reads the note from there. If
+   a plugin note was already queued in the inbox before the client mounted,
+   presence adopts the latest one into the same store, cancels the inbox item,
+   clears its waiting marker and cancels its paired mobile form. If the inbox
+   cancel fails, the sticky copy is withdrawn and the next heartbeat retries, so
+   the note is not both sticky and queued.
 9. Without desktop presence, it posts the note as a synthetic message with
    `resume: false` and stores its structured metadata on the item. If
    `mobileForms` is on, it discovers the local service, checks for a registered
@@ -167,6 +170,58 @@ after the check finishes, across prompts and reloads. That poll is a local RPC;
 it is not a model call. If the host's “Working” spinner stays on while a check
 runs, the plugin is blocking the idle transition and should be updated.
 
+## The CLI/TUI part
+
+The terminal loads the package's `./tui` export when the package is listed in
+the global CLI config (`~/.config/opencode/cli.json` or
+`$XDG_CONFIG_HOME/opencode/cli.json`). The server part still comes from
+`opencode.json(c)`. The TUI part does not import `gui.tsx`, SolidJS desktop
+components or a browser; it uses `@opencode/plugin/tui` and the same `YskRpc`
+contract as the desktop GUI.
+
+`tui.tsx` registers two slots and one command:
+
+- `session.composer.top` renders the compact status line.
+- `session.panel` renders the `/ysk-panel` panel.
+- `you-should-know.open` is a palette and slash command (`/ysk-panel`, alias
+  `/ysk-note`) that opens the panel in the current session.
+
+The status line and panel reuse `pillFor` from `lib.js`, so the priority and
+wording match the desktop pill: a pending note wins, then checking, connecting,
+paused, out of scope, check failed, observer unavailable, waiting for context,
+and watching. `tui-model.js` maps the RPC fields to those states and is tested
+without a terminal.
+
+The panel shows the note tag, line, title (the first bold line of the
+explanation) and the full explanation. The action keys are `u` **Useful**, `a`
+**Ask agent**, `k` **Knew this**, `n` **Not useful** and `d` **Dismiss**:
+
+| Action | RPC and prompt sequence | Feedback |
+|---|---|---|
+| Useful | send the note prompt, then `dismiss` with `useful` | positive |
+| Ask agent | ask for an optional question, send the note prompt, then `dismiss` without a verdict | neutral |
+| Knew this | `markKnown`, then `dismiss` without a verdict | known |
+| Not useful | `dismiss` with `not_useful` | negative |
+| Dismiss | `dismiss` without a verdict | neutral |
+
+A failed delivery or storage write leaves the note pending so it can be retried.
+The terminal has no composer-attachment API, so Useful and Ask send the note as
+a prompt immediately and the agent starts a turn. Desktop Useful and Ask attach
+the note to the composer and wait for the person to send it.
+
+While a session is open, both TUI components send a presence heartbeat about
+every 30 seconds through `YskRpc.presence`. That keeps a note produced during the
+session in the shared `desktop-note:<sessionID>` store instead of the synthetic
+inbox, adopts a note that was queued before the TUI opened, and suppresses a new
+mobile form for that session. The TUI never runs a check or a model call; it only
+polls `status` and calls `presence`, `dismiss` or `markKnown`. The desktop pill is
+desktop-only; the TUI has its own panel, and the native mobile app still uses
+server forms.
+
+`commandText` in `settings.js` accepts both the argument-only form used by the
+desktop host and a full `/ysk ...` string from a TUI host. `parseCommand` accepts
+`status` as an explicit alias for the bare `/ysk` status form.
+
 ## Feedback memory
 
 The observer learns from explicit actions, not from raw transcripts. **Useful**
@@ -229,12 +284,13 @@ The plugin uses OpenCode's plugin-scoped storage:
   `skip`, `lastCheckAt`) and check outcome (`lastSuccessAt`, optional
   `lastErrorAt`/`lastError`, `failures`, optional `lastSkipAt`/`skipReason`,
   `skips`), pruned to the most recent 200.
-- `desktop-note:<sessionID>`: the pending desktop note `{ note, at }`. It is one
-  key per session and is shared by every plugin instance, so the note survives a
-  reload and a second instance sees it. `status` reads it, `dismiss` removes it
-  only when the displayed line matches, and `markKnown` removes it when the line
-  matches.
-- `presence:<sessionID>`: the last desktop heartbeat, live for 90 seconds.
+- `desktop-note:<sessionID>`: the pending note `{ note, at }` shared by the
+  desktop GUI and the CLI/TUI. It is one key per session and is shared by every
+  plugin instance, so the note survives a reload and a second instance sees it.
+  `status` reads it, `dismiss` removes it only when the displayed line matches,
+  and `markKnown` removes it when the line matches.
+- `presence:<sessionID>`: the last desktop-GUI or CLI/TUI heartbeat, live for
+  90 seconds.
 - `form:<formID>`: the stored mobile form used to reconcile replies and cancels.
 
 There is no separate database. Removing the plugin entry stops new checks; the
@@ -248,7 +304,7 @@ out-of-scope session stops after the cheap session lookup. The
 `you_should_know_check` tool returns the same message instead of running a
 check.
 
-## Desktop and mobile
+## Desktop, CLI/TUI and mobile
 
 - **Desktop:** the GUI renders the native pill and card. While the session is
   mounted it sends a presence heartbeat; a note produced then is stored as
@@ -256,6 +312,11 @@ check.
   **Knew this**, **Not useful** or **Dismiss**. A note queued before the GUI
   mounted is adopted into that state and removed from the inbox on the next
   heartbeat.
+- **CLI/TUI:** the TUI part renders a status line and the `/ysk-panel` panel.
+  While the session is open it sends the same presence heartbeat, so the note is
+  stored in the shared pending state and a queued note is adopted. The panel
+  actions call the same RPC; Useful and Ask send the note as a prompt because
+  the terminal has no composer-attachment API.
 - **Native mobile with a push device:** `mobile.js` discovers the local service
   from its registration file and creates a server form. The phone shows the
   field title (the note tag), the field description (the note line) and the
@@ -263,7 +324,7 @@ check.
 - **Native mobile without a push device:** no form is created; the host renders
   the synthetic message as a session update card. The plugin cannot restyle
   that view.
-- **Other clients:** they do not load the GUI part; the host renders the
+- **Other clients:** they do not load the GUI or TUI parts; the host renders the
   synthetic message. Server forms may appear where the client supports them.
 
 The mobile bridge never uses the plugin RPC; the native app cannot call it. It

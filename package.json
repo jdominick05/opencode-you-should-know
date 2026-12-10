@@ -23,7 +23,8 @@
   "exports": {
     ".": "./index.ts",
     "./gui-experimental": "./dist/gui-experimental.cjs",
-    "./rpc": "./rpc.ts"
+    "./rpc": "./rpc.ts",
+    "./tui": "./tui.tsx"
   },
   "files": [
     "index.ts",
@@ -33,6 +34,8 @@
     "settings.js",
     "rpc.ts",
     "gui.tsx",
+    "tui.tsx",
+    "tui-model.js",
     "vite.config.ts",
     "dist",
     "docs",
@@ -45,11 +48,16 @@
   "scripts": {
     "build:gui": "vite build",
     "cost": "node scripts/cost-estimate.mjs",
-    "test": "node --test test/lib.test.mjs test/lease.test.mjs test/observer.test.mjs test/mobile.test.mjs test/settings.test.mjs",
+    "test": "node --test test/lib.test.mjs test/lease.test.mjs test/observer.test.mjs test/mobile.test.mjs test/settings.test.mjs test/tui.test.mjs",
     "prepublishOnly": "npm test && npm run build:gui"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.3"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
   },
   "devDependencies": {
     "solid-js": "1.9.17",

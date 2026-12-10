@@ -372,8 +372,20 @@ function parseList(key, action, path) {
 }
 
 /**
- * Parse the text after `/ysk`. Empty text is status; unknown input is an error
- * with a short usage line. The parser never touches storage.
+ * Normalize the text a host passes to the `/ysk` command. Desktop hosts pass
+ * the arguments only; some TUI hosts include the command prefix. Both forms
+ * must reach the same parser.
+ *
+ * @param {string} text
+ */
+export function commandText(text) {
+  return String(text ?? "").replace(/^\s*\/ysk(?:\s+|$)/i, "").trim()
+}
+
+/**
+ * Parse the text after `/ysk`. Empty text is status; `status` is accepted as
+ * an explicit alias. Unknown input is an error with a short usage line. The
+ * parser never touches storage.
  *
  * @param {string} text
  */
@@ -384,6 +396,11 @@ export function parseCommand(text) {
   const { parts, rest } = splitFirst(raw, 1)
   const head = parts[0] ?? ""
   const lower = head.toLowerCase()
+
+  if (lower === "status") {
+    if (rest) return error("status takes no arguments.")
+    return { kind: "status" }
+  }
 
   if (lower === "help") {
     if (rest) return error("help takes no arguments.")
@@ -515,6 +532,7 @@ export function formatHelp() {
     "You should know settings",
     "",
     "/ysk — show effective settings and checks used",
+    "/ysk status — same as /ysk",
     "/ysk help — show this list",
     "/ysk memory — show useful, dismissed, known and seen counts",
     "/ysk enabled on|off",

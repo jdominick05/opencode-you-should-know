@@ -16,6 +16,7 @@ import {
   SETTINGS_WRITE_KEY,
   applyListChange,
   applyOverrides,
+  commandText,
   formatHelp,
   formatMemoryStatus,
   formatModelRef,
@@ -330,9 +331,26 @@ async function settle(milliseconds = 80) {
   await new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
+test("command text accepts both argument-only and full /ysk forms", () => {
+  assert.equal(commandText(""), "")
+  assert.equal(commandText("/ysk"), "")
+  assert.equal(commandText("/ysk status"), "status")
+  assert.equal(commandText("  /ysk afk on  "), "afk on")
+  assert.equal(commandText("memory"), "memory")
+  assert.equal(commandText("/ysksomething"), "/ysksomething")
+  assert.deepEqual(parseCommand(commandText("/ysk status")), { kind: "status" })
+  assert.deepEqual(parseCommand(commandText("/ysk afk on")), {
+    kind: "set",
+    key: "afk",
+    value: true,
+  })
+})
+
 test("command parsing handles status, help, sets, lists and resets", () => {
   assert.deepEqual(parseCommand(""), { kind: "status" })
   assert.deepEqual(parseCommand("   "), { kind: "status" })
+  assert.deepEqual(parseCommand("status"), { kind: "status" })
+  assert.equal(parseCommand("status extra").kind, "error")
   assert.deepEqual(parseCommand("help"), { kind: "help" })
   assert.deepEqual(parseCommand("maxChecks 10"), { kind: "set", key: "maxChecks", value: 10 })
   assert.deepEqual(parseCommand("maxChecks 0"), { kind: "set", key: "maxChecks", value: 0 })

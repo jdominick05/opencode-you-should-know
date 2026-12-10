@@ -8,7 +8,7 @@
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`. The
   pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` is at `3c6bc32` (Release 0.10.2); protected, no direct pushes.
+- `main` is at `22f25ae` (Record 0.10.2 live); protected, no direct pushes.
 - The local plugin is `0.10.2`; server code, package and README are synced. The
   desktop app needs a restart to load the `0.10.2` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
@@ -16,6 +16,20 @@
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
+
+## Current slice: CLI/TUI (issue #67, unreleased)
+
+- Branch `feat/67-cli-tui`; PR not open yet. Do not bump the version in this PR;
+  the feature release is `0.11.0`.
+- Adds the `./tui` export (`tui.tsx`, pure `tui-model.js`), a composer status
+  line, `/ysk-panel` (palette and slash), the five note actions, and a 30-second
+  presence heartbeat. The TUI calls `YskRpc` only; the server still owns checks.
+- `settings.js` now accepts `/ysk status` and normalizes a full `/ysk ...` string
+  from a TUI host.
+- Tests: 189; new deterministic demo: `node scripts/demo-tui.mjs` ->
+  `RESULT tui ok`. CI runs the demo.
+- Next: finish the real TUI readback, open the PR with the observed evidence,
+  request review, and stop. The owner reserves the merge.
 
 ## What landed (0.10.2)
 

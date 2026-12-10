@@ -49,6 +49,7 @@ import {
   SETTING_LIMITS,
   applyListChange,
   applyOverrides,
+  commandText,
   formatChange,
   formatHelp,
   formatMemoryStatus,
@@ -1193,7 +1194,7 @@ export default Plugin.define({
         lease = await acquireCommandLease(sessionID, input?.prompt?.text ?? "")
         if (!lease) return
 
-        const action = parseCommand(input?.prompt?.text ?? "")
+        const action = parseCommand(commandText(input?.prompt?.text ?? ""))
         let body = ""
 
         if (action.kind === "status") {
