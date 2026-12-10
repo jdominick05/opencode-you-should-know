@@ -437,20 +437,19 @@ export function buildTranscript(messages, options = {}) {
     }
 
     if (message.type === "assistant" && Array.isArray(message.content)) {
-      const texts = []
-      const tools = []
+      const parts = []
       for (const part of message.content) {
         if (!part || typeof part !== "object") continue
         if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
-          texts.push(part.text.trim())
+          parts.push(part.text.trim())
         } else if (part.type === "tool" && typeof part.tool === "string") {
           const input = part.state?.input ?? part.input
           const raw = input === undefined ? "" : JSON.stringify(input)
-          tools.push(`[tool ${part.tool}] ${truncateAtWord(raw, 400)}`)
+          parts.push(`[tool ${part.tool}] ${truncateAtWord(raw, 400)}`)
         }
       }
-      if (texts.length || tools.length) {
-        lines.push(`ASSISTANT:\n${[...texts, ...tools].join("\n")}`)
+      if (parts.length) {
+        lines.push(`ASSISTANT:\n${parts.join("\n")}`)
       }
     }
   }

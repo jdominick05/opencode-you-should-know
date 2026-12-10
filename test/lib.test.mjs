@@ -92,6 +92,31 @@ test("transcript includes user, assistant text, and tools", () => {
   assert.doesNotMatch(transcript, /old note/)
 })
 
+test("transcript preserves interleaved text and tool order within an assistant message", () => {
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        { type: "tool", tool: "grep", state: { input: { pattern: "first" } } },
+        { type: "text", text: "A failed, retrying" },
+        { type: "tool", tool: "bash", state: { input: { command: "npm test" } } },
+        { type: "text", text: "B is running" },
+      ],
+    },
+  ])
+
+  assert.equal(
+    transcript,
+    [
+      "ASSISTANT:",
+      '[tool grep] {"pattern":"first"}',
+      "A failed, retrying",
+      '[tool bash] {"command":"npm test"}',
+      "B is running",
+    ].join("\n"),
+  )
+})
+
 test("transcript keeps the start and the end when capped", () => {
   const messages = [
     { type: "user", text: "START" },
