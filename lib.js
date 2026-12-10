@@ -18,6 +18,19 @@ export const USEFUL_MAX = 12
 export const DISMISSED_MAX = 12
 export const MEMORY_ENTRY_CHARS = 120
 export const SESSIONS_MAX = 200
+// Transcript fidelity budgets (#80). The most recent tool calls keep a larger
+// input and a short tail of their output; older calls keep the historic
+// 400-character input budget and no output. Each rendered message is capped
+// (head + tail) before the global maxChars head/tail cut, so one long report
+// cannot push every later turn out of the tail window.
+export const TOOL_INPUT_CHARS = 400
+export const RECENT_TOOL_INPUT_CHARS = 3000
+export const RECENT_TOOL_COUNT = 5
+export const TOOL_OUTPUT_TAIL_CHARS = 400
+export const MESSAGE_HEAD_CHARS = 1200
+export const MESSAGE_TAIL_CHARS = 800
+export const NEWEST_MESSAGE_HEAD_CHARS = 1800
+export const NEWEST_MESSAGE_TAIL_CHARS = 1200
 
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
@@ -412,27 +425,221 @@ export function syntheticText(note) {
   ].join("\n")
 }
 
+function omittedMarker(omitted) {
+  return `[... ${omitted} chars omitted]`
+}
+
+const REDACTED = "[redacted]"
+
+// Values that are placeholders or references rather than secrets: redacting
+// them would destroy useful context without protecting anything.
+const PLACEHOLDER_VALUE =
+  /^(?:none|null|true|false|undefined|redacted|\[redacted\]|bearer|basic|<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|x+|\*+|\.\.\.|…)$/i
+
+function isPlaceholderValue(value) {
+  return PLACEHOLDER_VALUE.test(String(value ?? "").trim())
+}
+
+/**
+ * Best-effort redaction of common secret shapes in tool inputs and outputs,
+ * replacing each secret value with `[redacted]`.
+ *
+ * Covers PEM private-key blocks, `Authorization: Bearer|Basic ...` headers
+ * and bare bearer/basic credentials, URLs with embedded passwords, JWTs,
+ * well-known token prefixes (`sk-`, `sk-ant-`, `ghp_`/`gho_`/`ghu_`/`ghs_`/
+ * `ghr_`, `github_pat_`, `xox[baprs]-`, `AKIA…`, `AIza…`, `npm_…`), and
+ * secret-like key/value assignments (`password`, `passwd`, `secret`,
+ * `token`, `api_key`/`apikey`, `access_key`, `private_key`,
+ * `client_secret`, including env-style names such as `NAME_TOKEN=…` and
+ * quoted JSON values). The key and surrounding syntax are kept.
+ *
+ * This is a safety net, not a guarantee: formats it does not know, secrets
+ * split or encoded across lines, and values in unrecognized shapes can
+ * still pass through. Normal prose is left alone — a word such as "token"
+ * only redacts when it carries a value in one of the shapes above. The
+ * `projects`/`exclude` scope remains the real boundary for which sessions
+ * are read at all.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactSecrets(text) {
+  let result = String(text ?? "")
+  if (!result) return result
+
+  // PEM private-key blocks, closed or running to the end of the text.
+  result = result.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    REDACTED,
+  )
+  result = result.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g, REDACTED)
+
+  // Authorization headers: keep the header name and scheme, drop the value.
+  result = result.replace(
+    /(?<pre>[^\w]|^)(?<name>authorization)(?<sep>\s*[:=]\s*)(?<scheme>bearer|basic)\s+(?!\[redacted\])(?<value>[^\s"',;\]]+)/gi,
+    (_match, pre, name, sep, scheme) => `${pre}${name}${sep}${scheme} ${REDACTED}`,
+  )
+
+  // URLs with embedded credentials: keep scheme and host, drop user:password.
+  result = result.replace(
+    /\b([a-z][a-z0-9+.\-]*:\/\/)[^\s/@:"'<>]+:[^\s/@:"'<>]+@/gi,
+    `$1${REDACTED}@`,
+  )
+
+  // Secret-like key/value assignments (the key is kept, the value dropped).
+  // Handles `key=value`, `key: value`, quoted JSON values, and env-style
+  // names ending in a secret keyword (DB_PASSWORD, MY_API_TOKEN, ...).
+  result = result.replace(
+    /(?<pre>[^\w]|^)(?<quote>["']?)(?<key>(?:[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*[_-])?(?:client[_-]?secret|secret[_-]?key|api[_-]?key|access[_-]?key|private[_-]?key|password|passwd|secret|token))(?<quote2>["']?)(?<sep>\s*[:=]\s*)(?:(?<q>["'])(?<qval>[^"'\n]*?)(?<qclose>["'])|(?<val>\$\{[^}]*\}|\[redacted\]|[^\s,;\]}>"']+))/gi,
+    (match, pre, quote, key, quote2, sep, q, qval, qclose, val) => {
+      const value = q !== undefined ? qval : val
+      if (!value || isPlaceholderValue(value)) return match
+      // A bare unquoted word of a few letters is prose ("token: the ..."),
+      // not an assignment value; quoted values are always explicit.
+      if (q === undefined && value.length < 4) return match
+      const head = `${pre}${quote}${key}${quote2}${sep}`
+      return q !== undefined ? `${head}${q}${REDACTED}${qclose}` : `${head}${REDACTED}`
+    },
+  )
+
+  // Bare bearer/basic credentials outside a header.
+  result = result.replace(
+    /\b(bearer|basic)\s+(?!\[redacted\])([A-Za-z0-9\-._~+/=]{8,})/gi,
+    (_match, scheme) => `${scheme} ${REDACTED}`,
+  )
+
+  // JWTs: three base64url segments, the first starting with eyJ.
+  result = result.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, REDACTED)
+
+  // Well-known token prefixes.
+  result = result.replace(
+    /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9]{8,})\b/g,
+    REDACTED,
+  )
+
+  return result
+}
+
+/**
+ * Truncate to `budget` characters in total, marking the omission with the
+ * exact number of dropped characters (`[... N chars omitted]`).
+ */
+function truncateWithMarker(text, budget) {
+  if (text.length <= budget) return text
+  let headLength = Math.max(0, budget - omittedMarker(text.length).length - 1)
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const marker = ` ${omittedMarker(text.length - headLength)}`
+    const next = Math.max(0, budget - marker.length)
+    if (next === headLength) break
+    headLength = next
+  }
+  return `${text.slice(0, headLength)} ${omittedMarker(text.length - headLength)}`
+}
+
+/** The last `TOOL_OUTPUT_TAIL_CHARS` characters, with an omission marker. */
+function toolOutputTail(text) {
+  const value = String(text ?? "").trim()
+  if (!value) return ""
+  if (value.length <= TOOL_OUTPUT_TAIL_CHARS) return value
+  const omitted = value.length - TOOL_OUTPUT_TAIL_CHARS
+  return `${omittedMarker(omitted)} ${value.slice(-TOOL_OUTPUT_TAIL_CHARS)}`
+}
+
+function outputTextOf(value) {
+  if (typeof value === "string") return value.trim() ? value : ""
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  if (value && typeof value === "object") {
+    if (typeof value.text === "string" && value.text.trim()) return value.text
+    if (typeof value.output === "string" && value.output.trim()) return value.output
+    try {
+      const text = JSON.stringify(value)
+      return text && text !== "{}" && text !== "[]" ? text : ""
+    } catch {
+      return ""
+    }
+  }
+  return ""
+}
+
+/**
+ * The outcome of a tool part, when the host recorded one: `state.output` for
+ * a completed call, `state.error` for a failed one (plus the flatter
+ * `output`/`error`/`result` spellings some hosts use).
+ */
+function toolOutputText(part) {
+  const state = part.state && typeof part.state === "object" ? part.state : {}
+  const candidates =
+    state.status === "error"
+      ? [state.error, part.error, state.output, part.output, state.result, part.result]
+      : [state.output, part.output, state.result, part.result, state.error, part.error]
+  for (const candidate of candidates) {
+    const text = outputTextOf(candidate)
+    if (text) return text
+  }
+  return ""
+}
+
+function stringifyToolInput(input) {
+  if (input === undefined) return ""
+  try {
+    return JSON.stringify(input) ?? ""
+  } catch {
+    return String(input)
+  }
+}
+
+/** Head + tail cap for one message body, with an omission marker. */
+function capMessageBody(body, headChars, tailChars) {
+  const budget = headChars + tailChars
+  if (body.length <= budget) return body
+  const omitted = body.length - budget
+  return `${body.slice(0, headChars)}\n${omittedMarker(omitted)}\n${body.slice(-tailChars)}`
+}
+
 /**
  * Flatten stored session messages into a compact transcript for the side model.
+ *
+ * Text and tool parts keep their interleaved order. The most recent
+ * `RECENT_TOOL_COUNT` tool calls get the larger input budget and a tail of
+ * their output; older calls keep the 400-character input budget. Tool inputs
+ * and outputs are passed through `redactSecrets` before any truncation. Every
+ * rendered message is capped (head + tail, newest slightly larger) before
+ * the global `maxChars` head/tail cut, whose behavior is unchanged.
  *
  * @param {Array<any>} messages
  * @param {{ maxChars?: number }} [options]
  */
 export function buildTranscript(messages, options = {}) {
   const maxChars = options.maxChars ?? 60000
-  const lines = []
+  const list = Array.isArray(messages) ? messages : []
 
-  for (const message of Array.isArray(messages) ? messages : []) {
+  // Count tool calls first so "recent" is judged across the whole session,
+  // not per message.
+  let totalTools = 0
+  for (const message of list) {
+    if (!message || typeof message !== "object") continue
+    if (message.type !== "assistant" || !Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (part && typeof part === "object" && part.type === "tool" && typeof part.tool === "string") {
+        totalTools += 1
+      }
+    }
+  }
+  const recentFrom = Math.max(0, totalTools - RECENT_TOOL_COUNT)
+  let toolOrdinal = 0
+
+  const blocks = []
+  for (const message of list) {
     if (!message || typeof message !== "object") continue
 
     if (message.type === "user" && typeof message.text === "string") {
-      lines.push(`USER:\n${message.text.trim()}`)
+      blocks.push({ header: "USER", body: message.text.trim() })
       continue
     }
 
     if (message.type === "synthetic" && typeof message.text === "string") {
       if (message.metadata?.source === PLUGIN_NAME) continue
-      lines.push(`SESSION NOTE:\n${message.text.trim()}`)
+      blocks.push({ header: "SESSION NOTE", body: message.text.trim() })
       continue
     }
 
@@ -443,16 +650,36 @@ export function buildTranscript(messages, options = {}) {
         if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
           parts.push(part.text.trim())
         } else if (part.type === "tool" && typeof part.tool === "string") {
+          const recent = toolOrdinal >= recentFrom
+          toolOrdinal += 1
           const input = part.state?.input ?? part.input
-          const raw = input === undefined ? "" : JSON.stringify(input)
-          parts.push(`[tool ${part.tool}] ${truncateAtWord(raw, 400)}`)
+          const budget = recent ? RECENT_TOOL_INPUT_CHARS : TOOL_INPUT_CHARS
+          // Redact before truncation/tail extraction, so a secret cannot
+          // ride in on the kept head or tail window.
+          parts.push(
+            `[tool ${part.tool}] ${truncateWithMarker(redactSecrets(stringifyToolInput(input)), budget)}`,
+          )
+          if (recent) {
+            const tail = toolOutputTail(redactSecrets(toolOutputText(part)))
+            if (tail) parts.push(`[tool ${part.tool} output, tail] ${tail}`)
+          }
         }
       }
       if (parts.length) {
-        lines.push(`ASSISTANT:\n${parts.join("\n")}`)
+        blocks.push({ header: "ASSISTANT", body: parts.join("\n") })
       }
     }
   }
+
+  const lines = blocks.map((block, index) => {
+    const newest = index === blocks.length - 1
+    const body = capMessageBody(
+      block.body,
+      newest ? NEWEST_MESSAGE_HEAD_CHARS : MESSAGE_HEAD_CHARS,
+      newest ? NEWEST_MESSAGE_TAIL_CHARS : MESSAGE_TAIL_CHARS,
+    )
+    return `${block.header}:\n${body}`
+  })
 
   let transcript = lines.join("\n\n")
   if (transcript.length > maxChars) {

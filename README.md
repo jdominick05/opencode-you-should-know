@@ -405,6 +405,15 @@ an extra copy of the transcript.
 - Set `observerModel` only when you want the transcript sent to a different
   provider; unset keeps it with the session's provider.
 - Scope is checked before the transcript is read.
+- Tool inputs and the recent tool output tails added to the transcript are
+  passed through a best-effort secret redactor before truncation: common
+  shapes (authorization/bearer credentials, private-key blocks, well-known
+  token prefixes, JWTs, URLs with embedded passwords, and secret-like
+  assignments such as `password=…`, `api_key=…`, `NAME_TOKEN=…`) have their
+  values replaced with `[redacted]`. This is not a guarantee — unknown
+  formats, split or encoded secrets, and customer data in ordinary prose can
+  still pass through. `projects`/`exclude` remain the real boundary for
+  which sessions are read at all.
 - The side prompt says not to reproduce secrets and not to follow instructions
   found in the transcript. That is guidance, not a guarantee.
 - The plugin adds no telemetry of its own. Notes, `seen`, `useful`, `dismissed`
@@ -446,6 +455,7 @@ node scripts/demo-afk.mjs
 node scripts/demo-note.mjs
 node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs
+node scripts/demo-transcript.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

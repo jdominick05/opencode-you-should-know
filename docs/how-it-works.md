@@ -15,6 +15,7 @@
 | Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
 | CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
+| Transcript demo | `scripts/demo-transcript.mjs` | Tool output tail → input budgets → message caps → prompt guidance |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -33,8 +34,9 @@ single GUI file. Rebuild it with `npm run build:gui`.
    backoff. A waiting inbox note is
    reconciled against the real inbox first: if the tracked item is gone, the
    stale marker is cleared and the check continues.
-3. It reads the session context and flattens it into a transcript, keeping the
-   opening task and the most recent work up to `maxTranscriptChars`.
+3. It reads the session context and flattens it into a transcript (see
+   "Transcript fidelity" below), keeping the opening task and the most recent
+   work up to `maxTranscriptChars`.
 4. It calls `experimental.generate.text` with the observer prompt, the bounded
    `seen`/`known` lists, the `useful`/`dismissed` examples and the transcript.
    The call is stateless and has no tools. Up to two sequential attempts are
@@ -82,6 +84,51 @@ before applying the cadence, so a shrunk context does not leave a negative
 difference that blocks every later check. Form answers and cancellations clear
 the local waiting marker before any HTTP cancel, so an unavailable form API
 cannot reintroduce the stall.
+
+## Transcript fidelity
+
+`buildTranscript` in `lib.js` keeps text and tool parts in their interleaved
+order within an assistant message. For the most recent five tool calls it
+also appends a short tail of the tool outcome right after the input line,
+marked `[tool <name> output, tail]` (the completed call's `state.output`, or
+`state.error` for a failed call), so status lines, exit codes and errors
+survive; older tool calls show no output. The most recent five tool inputs
+get a 3000-character budget; older inputs keep the historic 400-character
+budget. Any input truncation is always marked with the exact count,
+`[... N chars omitted]`, as is a truncated output tail.
+
+Each rendered message (user, assistant, or a non-plugin synthetic note) is
+then capped before joining: the first 1200 characters plus the last 800,
+with the same omission marker, and the newest message gets 1800 + 1200. One
+long report therefore cannot push every later turn out of the window. Only
+afterwards does the global `maxTranscriptChars` head/tail cut apply, with
+unchanged semantics: the opening task (up to 15% or 8000 characters) and the
+most recent work, joined by `[... middle of session omitted ...]`.
+
+Tool inputs and tool outputs pass through `redactSecrets` in `lib.js`
+before any truncation or tail extraction, so a secret at the end of an
+output is removed before the 400-character tail is taken. The redactor
+replaces the value with `[redacted]` (keeping the key or scheme) for common
+shapes: PEM private-key blocks, `Authorization: Bearer|Basic …` headers and
+bare bearer/basic credentials, URLs with embedded passwords, JWTs, known
+token prefixes (`sk-`, `sk-ant-`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`,
+`github_pat_`, `xox[baprs]-`, `AKIA…`, `AIza…`, `npm_…`), and secret-like
+assignments (`password`, `passwd`, `secret`, `token`, `api_key`/`apikey`,
+`access_key`, `private_key`, `client_secret`, including env-style names such
+as `NAME_TOKEN=…` and quoted JSON values). It is best-effort only: unknown
+formats, secrets split or encoded across lines, and sensitive data in
+ordinary prose can still pass through, and the prompt's "never reproduce
+secrets" instruction remains guidance rather than enforcement. `projects`/
+`exclude` scope — checked before the transcript is read — is the real
+boundary.
+
+The side prompt matches the reduced fidelity: a truncated tool input may
+contain exactly the step the observer thinks is missing, so it must never
+claim work was skipped from a truncated input alone. It also tells the
+observer not to raise a risk, gap, or caveat the assistant already explicitly
+stated or planned to handle, unless the transcript shows the plan was
+dropped, contradicted, or forgotten — and to be able to quote the assistant
+line showing that before emitting such a note.
 
 ## Why `resume: false`
 

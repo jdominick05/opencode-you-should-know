@@ -2746,6 +2746,41 @@ test("the observer prompt includes bounded useful, dismissed and known sections"
   }
 })
 
+test("the side prompt warns about truncated inputs and handled caveats", async () => {
+  const sessionID = "ses_prompt_guidance"
+  const prompts = []
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async (input) => {
+      prompts.push(input.prompt)
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.tools.you_should_know_check.execute({}, { sessionID })
+    await until(() => prompts.length === 1, "the guidance prompt")
+    const prompt = prompts[0]
+    assert.match(
+      prompt,
+      /A truncated tool input may contain exactly the step you think is missing/,
+    )
+    assert.match(
+      prompt,
+      /never claim work was skipped, not done, or forgotten from a truncated tool input alone/,
+    )
+    assert.match(
+      prompt,
+      /Do not raise a risk, gap, or caveat that the assistant has already explicitly stated, or planned to handle/,
+    )
+    assert.match(prompt, /shows the plan was dropped, contradicted, or forgotten/)
+    assert.match(prompt, /quote the assistant line that shows the plan was dropped/)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
 test("feedback memory survives a reload and merges across two instances", async () => {
   const sessionID = "ses_feedback_merge"
   const storage = memoryStorage()

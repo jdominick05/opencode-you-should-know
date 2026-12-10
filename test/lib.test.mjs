@@ -16,6 +16,7 @@ import {
   noteWasIgnored,
   parseNote,
   pillFor,
+  redactSecrets,
   startBackground,
   syntheticText,
 } from "../lib.js"
@@ -117,6 +118,147 @@ test("transcript preserves interleaved text and tool order within an assistant m
   )
 })
 
+test("transcript appends a tail of recent tool outputs in place", () => {
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        { type: "text", text: "before" },
+        {
+          type: "tool",
+          tool: "bash",
+          state: { input: { command: "npm test" }, output: "early log line\nRESULT PASS exit 0" },
+        },
+        { type: "text", text: "after" },
+      ],
+    },
+  ])
+
+  assert.equal(
+    transcript,
+    [
+      "ASSISTANT:",
+      "before",
+      '[tool bash] {"command":"npm test"}',
+      "[tool bash output, tail] early log line",
+      "RESULT PASS exit 0",
+      "after",
+    ].join("\n"),
+  )
+})
+
+test("transcript keeps only the tail of a long recent tool output, with a marker", () => {
+  const output = `OUTPUT-START ${"x".repeat(600)} RESULT FAIL exit 3`
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [{ type: "tool", tool: "bash", state: { input: { command: "npm test" }, output } }],
+    },
+  ])
+
+  assert.match(transcript, /\[tool bash output, tail\] \[\.\.\. \d+ chars omitted\] /)
+  assert.match(transcript, /RESULT FAIL exit 3/)
+  assert.doesNotMatch(transcript, /OUTPUT-START/)
+  const omitted = Number(/\[\.\.\. (\d+) chars omitted\]/.exec(transcript)?.[1])
+  assert.equal(omitted, output.length - 400)
+})
+
+test("transcript surfaces a recent tool error as the output tail", () => {
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "bash",
+          state: { status: "error", input: { command: "make" }, error: "make failed: exit 2" },
+        },
+      ],
+    },
+  ])
+
+  assert.match(transcript, /\[tool bash output, tail\] make failed: exit 2/)
+})
+
+test("transcript omits outputs of older tool calls", () => {
+  const calls = Array.from({ length: 6 }, (_, index) => ({
+    type: "assistant",
+    content: [
+      {
+        type: "tool",
+        tool: "bash",
+        state: {
+          input: { command: `step ${index}` },
+          output: index === 0 ? "OLD-OUTPUT-END" : `output ${index}`,
+        },
+      },
+    ],
+  }))
+  const transcript = buildTranscript(calls)
+
+  assert.doesNotMatch(transcript, /OLD-OUTPUT-END/)
+  assert.match(transcript, /\[tool bash output, tail\] output 5/)
+})
+
+test("recent tool inputs get a larger budget than older ones, with markers", () => {
+  const brief = (label) => `${label} ${"x".repeat(500)} BRIEF-END ${"y".repeat(500)}`
+  const calls = Array.from({ length: 6 }, (_, index) => ({
+    type: "assistant",
+    content: [{ type: "tool", tool: "task", state: { input: { brief: brief(`BRIEF-${index}`) } } }],
+  }))
+  // A short final message keeps the last call recent without being the newest
+  // block the recent-budget calls are measured against.
+  const transcript = buildTranscript([...calls, { type: "assistant", content: [{ type: "text", text: "done" }] }])
+
+  // The first (oldest of six) call keeps the 400-character budget: its line
+  // is truncated and marked, and the end of its brief is not shown.
+  const oldLine = transcript.split("\n").find((line) => line.includes("BRIEF-0"))
+  assert.ok(oldLine, "the oldest brief line is present")
+  assert.match(oldLine, /BRIEF-0 x+ \[\.\.\. \d+ chars omitted\]/)
+  assert.doesNotMatch(oldLine, /BRIEF-END/)
+  // The last five calls show the whole ~1050-character brief.
+  for (let index = 1; index < 6; index += 1) {
+    assert.match(transcript, new RegExp(`BRIEF-${index} x+ BRIEF-END`))
+  }
+})
+
+test("a recent tool input is truncated at the recent budget, with a marker", () => {
+  const brief = `${"a".repeat(2000)} STEP-4 ${"b".repeat(1200)}`
+  const transcript = buildTranscript([
+    { type: "assistant", content: [{ type: "tool", tool: "task", state: { input: { brief } } }] },
+  ])
+
+  assert.match(transcript, /STEP-4/)
+  assert.match(transcript, /\[\.\.\. \d+ chars omitted\]/)
+  assert.ok(!transcript.includes("b".repeat(1200)), "the recent input does not show in full")
+})
+
+test("transcript caps each message (head + tail) before the global cut", () => {
+  const body = `${"H".repeat(100)} HEAD-TOKEN ${"x".repeat(2400)} MIDDLE-TOKEN ${"y".repeat(1000)} TAIL-TOKEN`
+  const transcript = buildTranscript([
+    { type: "user", text: body },
+    { type: "assistant", content: [{ type: "text", text: "noted" }] },
+  ])
+
+  assert.match(transcript, /HEAD-TOKEN/)
+  assert.match(transcript, /TAIL-TOKEN/)
+  assert.doesNotMatch(transcript, /MIDDLE-TOKEN/)
+  assert.match(transcript, /\[\.\.\. \d+ chars omitted\]/)
+})
+
+test("the newest message gets a larger per-message cap", () => {
+  // Exactly 3500 characters: the head token sits past the regular 1200-char
+  // head but inside the newest 1800-char head; the middle token falls in the
+  // omitted range either way.
+  const body = `${"x".repeat(1680)}NEWEST-HEAD-TOKEN${"y".repeat(380)}NEWEST-MIDDLE-TOKEN${"z".repeat(1404)}`
+  assert.equal(body.length, 3500)
+  const transcript = buildTranscript([{ type: "user", text: body }])
+
+  assert.match(transcript, /NEWEST-HEAD-TOKEN/)
+  assert.doesNotMatch(transcript, /NEWEST-MIDDLE-TOKEN/)
+  assert.match(transcript, /\[\.\.\. 500 chars omitted\]/)
+})
+
 test("transcript keeps the start and the end when capped", () => {
   const messages = [
     { type: "user", text: "START" },
@@ -127,6 +269,163 @@ test("transcript keeps the start and the end when capped", () => {
   assert.match(transcript, /START/)
   assert.match(transcript, /END/)
   assert.match(transcript, /middle of session omitted/)
+})
+
+test("redactSecrets covers common secret shapes and keeps the key", () => {
+  // Secret-looking fixtures are built at runtime so this source file does
+  // not itself contain a credential shape the privacy scan would report.
+  const dq = String.fromCharCode(34)
+  const sq = String.fromCharCode(39)
+  const pemBlock = [
+    `-----BEGIN RSA PRIVATE${" KEY-----"}`,
+    "abc123",
+    "def456",
+    `-----END RSA PRIVATE${" KEY-----"}`,
+    "after",
+  ].join("\n")
+  const secretCases = [
+    "Authorization: Bearer abcdefghij1234567890 rest",
+    "authorization=Basic dXNlcjpwYXNzd29yZA== next",
+    "curl -H 'Authorization: Bearer sk-live-1234567890abcd'",
+    "the token is Bearer abcdefghij1234567890 here",
+    "Basic dXNlcjpwYXNzd29yZA==",
+    pemBlock,
+    "openai sk-1234567890abcdefghij done",
+    "anthropic sk-ant-api03-1234567890abcd done",
+    `gh ghp_${"1".repeat(20)} done`,
+    `gh gho_${"1".repeat(20)} ghu_${"2".repeat(20)}`,
+    `gh ghs_${"1".repeat(20)} ghr_${"2".repeat(20)}`,
+    `pat github_pat_${"1".repeat(20)}_klm done`,
+    `slack xoxb-${"1".repeat(10)}-abcdefghij done`,
+    `aws ${"AKIA"}${"IOSFODNN7EXAMPLE"} done`,
+    "gcp AIzaSyA1234567890abcdefg done",
+    `npm npm_${"1".repeat(20)} done`,
+    "jwt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3AAAA end",
+    "url https://user:hunter2pass@db.example.com:5432/app end",
+    "password=hunter2pass end",
+    "password: hunter2pass end",
+    `passwd=${sq}hunter2pass${sq} end`,
+    `json {"password": ${dq}hunter2pass${dq}, "user": "sam"}`,
+    "secret=abc123secretvalue",
+    "token: abc123tokenvalue rest",
+    "api_key=abc123apikeyvalue",
+    "apikey: abc123apikeyvalue",
+    "access_key=abc123accessvalue",
+    "private_key=abc123privatevalue",
+    "client_secret=abc123clientvalue",
+    "MY_API_TOKEN=abc123tokenvalue",
+    "DB_PASSWORD=hunter2pass",
+    `password=${dq}hunter2pass${dq}`,
+    "AWS_SECRET_ACCESS_KEY=abc123accessvalue",
+  ]
+  for (const input of secretCases) {
+    const output = redactSecrets(input)
+    assert.match(output, /\[redacted\]/, `expected a redaction in: ${input}`)
+    // The key/scheme context survives; only the value is replaced.
+    if (/^[A-Za-z_"]*?(password|passwd|token|api_key|apikey|access_key|private_key|client_secret|[A-Z_]*TOKEN|[A-Z_]*PASSWORD)/i.test(input)) {
+      assert.match(output, /(password|passwd|token|api_key|apikey|access_key|private_key|client_SECRET|TOKEN|PASSWORD)/i)
+    }
+  }
+
+  // Specific values are gone, not merely surrounded by a marker.
+  assert.equal(redactSecrets("password=hunter2pass end"), "password=[redacted] end")
+  assert.equal(
+    redactSecrets(`{"api_key": ${dq}abc123apikeyvalue${dq}}`),
+    `{"api_key": ${dq}[redacted]${dq}}`,
+  )
+  assert.equal(
+    redactSecrets("https://user:hunter2pass@db.example.com/app"),
+    "https://[redacted]@db.example.com/app",
+  )
+  assert.equal(
+    redactSecrets("Authorization: Bearer abcdefghij1234567890"),
+    "Authorization: Bearer [redacted]",
+  )
+  assert.equal(redactSecrets(""), "")
+})
+
+test("redactSecrets preserves normal prose and placeholders", () => {
+  const preserved = [
+    "The token bucket limits requests and passwords must rotate regularly.",
+    "token_count=42 password_policy=strict",
+    "the password policy requires a token: the docs say so",
+    "skippers gonna skip - this is not a key",
+    "Bearer bonds are not credentials in this sentence about finance.",
+    "token=${OTHER_TOKEN}",
+    "token=[redacted]",
+  ]
+  for (const input of preserved) {
+    assert.equal(redactSecrets(input), input)
+  }
+})
+
+test("transcript redacts secrets in recent tool inputs and output tails", () => {
+  const inputSecret = "sk-inputsecret-1234567890"
+  const outputSecret = "outputsecretvalue123"
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "bash",
+          state: {
+            input: { command: `curl -H "Authorization: Bearer ${inputSecret}" https://example.invalid` },
+            output: `${"x".repeat(500)} RESULT token=${outputSecret}`,
+          },
+        },
+      ],
+    },
+  ])
+
+  assert.doesNotMatch(transcript, new RegExp(inputSecret))
+  assert.doesNotMatch(transcript, new RegExp(outputSecret))
+  assert.match(transcript, /\[tool bash output, tail\]/)
+  assert.match(transcript, /\[redacted\]/)
+  // Redaction happens before the tail/truncation markers are computed.
+  assert.match(transcript, /\[\.\.\. \d+ chars omitted\]/)
+})
+
+test("transcript redaction still truncates long recent inputs, with markers", () => {
+  const hiddenValue = "longinputsecret123456"
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "task",
+          state: { input: { brief: `api_key=${hiddenValue} ${"x".repeat(4000)}` } },
+        },
+      ],
+    },
+  ])
+
+  assert.doesNotMatch(transcript, new RegExp(hiddenValue))
+  assert.match(transcript, /api_key=\[redacted\]/)
+  assert.match(transcript, /\[\.\.\. \d+ chars omitted\]/)
+})
+
+test("transcript never shows older tool outputs, redacted or not", () => {
+  const hiddenValue = "oldoutputsecret123456"
+  const calls = Array.from({ length: 6 }, (_, index) => ({
+    type: "assistant",
+    content: [
+      {
+        type: "tool",
+        tool: "bash",
+        state: {
+          input: { command: `step ${index}` },
+          output: index === 0 ? `OLD-TOKEN=${hiddenValue}` : `output ${index}`,
+        },
+      },
+    ],
+  }))
+  const transcript = buildTranscript(calls)
+
+  assert.doesNotMatch(transcript, new RegExp(hiddenValue))
+  assert.doesNotMatch(transcript, /OLD-TOKEN/)
+  assert.match(transcript, /\[tool bash output, tail\] output 5/)
 })
 
 test("a note with no user message after it was ignored", () => {
