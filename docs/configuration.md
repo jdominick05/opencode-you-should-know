@@ -40,6 +40,8 @@ A clone or a local build uses a path instead:
 | `mobileForms` | boolean | `true` | Send a server question form to a registered mobile push device. |
 | `afk` | boolean | `false` | Hand each new note to the main agent to triage with its own model, context and tools. |
 | `observerModel` | string or object | unset | Model for the side call: `"provider/model"` or `{ "providerID": "...", "id": "...", "variant": "..." }`. Unset uses the session model. |
+| `observerFallbackModel` | string or object | unset | Model for the single fallback attempt after the primary fails or times out, same shapes as `observerModel`. Unset retries the primary model. |
+| `sideCallTimeoutMs` | integer | `90000` | Per-attempt side-call timeout in milliseconds, bounded to `10..119000`. The fallback gets the same budget after the lease is reacquired. |
 | `projects` | string[] | `[]` | Absolute directory prefixes where checks may run. Empty means every project. |
 | `exclude` | string[] | `[]` | Absolute prefixes to skip even when allowed. |
 | `every` | integer | `6` | New assistant messages between checks. Minimum 2. |
@@ -66,6 +68,7 @@ config remains the default.
 | `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
 | `/ysk afk on\|off` | Hand new notes to the main agent instead of waiting for a card. |
 | `/ysk observerModel <provider/model>` | Use this model for the side call. Add `#variant` for a precise variant. |
+| `/ysk observerFallbackModel <provider/model>` | Use this model for the fallback attempt. Unset retries the primary model. |
 | `/ysk every <2-100>` | New assistant messages between checks. |
 | `/ysk minMessages <2-100>` | Assistant messages before the first check. |
 | `/ysk maxChecks <0-200>` | Optional safety cap per session; `0` means unlimited. Lowering a positive cap below the current count stops new checks. |
@@ -291,14 +294,31 @@ falls back to the session model. An invalid `/ysk observerModel` value is
 refused and changes nothing.
 
 When a configured model is present, the observer passes it straight to
-`generate.text` and does not look up the session or default model. If that call
-fails, the error is logged and the check posts no note; it never silently falls
-back to the session model, which would hide a cost surprise. Use
+`generate.text` and does not look up the session or default model. It never
+silently falls back to the session model, which would hide a cost surprise. Use
 `/ysk observerModel <provider/model>` to set the override and
 `/ysk reset observerModel` to return to the config.
 
+A check makes up to two sequential side-call attempts. The primary gets the full
+`sideCallTimeoutMs` (default `90000`, bounded to `10..119000`). If it fails or
+times out, the check releases the check lease and acquires a fresh one before
+the fallback, so the fallback gets its own full budget. If the fresh lease cannot
+be acquired, the check records a failure and stops; it never runs the fallback on
+the stale lease. `observerFallbackModel` selects a different fallback model;
+when it is unset, the fallback retries the primary model. A primary success skips
+the fallback, and only two failed attempts record `check failed`/`lastError`.
+The session record is persisted before the side call, so another instance sees
+the advanced cadence during the lease-reacquisition gap and does not duplicate
+the check.
+
+**Do not set `sideCallTimeoutMs: 180000`.** The check lease is 120 seconds, so a
+single 180s attempt can outlive its lease. Each single side call must be at most
+119s; two attempts are possible only because the lease is released and
+reacquired between them.
+
 `/ysk` shows `observer model: provider/model` or `observer model: same as
-session`, with `(override)` when the value came from the command.
+session`, and `observer fallback model: provider/model` or `same as primary`,
+with `(override)` when the value came from the command.
 
 ## Disable
 

@@ -8,12 +8,29 @@
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`. The pre-scrub
   `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` is at `f47cf22` (Release 0.10.1); protected, no direct pushes.
+- `main` is at `5cd4ac3` (Record 0.10.1 live); protected, no direct pushes.
 - The local plugin is `0.10.1`; server code, package and README are synced. The
   desktop app needs a restart to load the `0.10.1` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `projects`/`exclude` as configured.
 - `1.0.0` is the next milestone.
+
+## In flight (issue #61)
+
+- Branch `fix/61-observer-retry`: one check can make a primary and a fallback
+  side-call attempt, each with the full `sideCallTimeoutMs` (max 119s). The
+  fallback is not given a leftover ~30s/1s slice: after primary failure the
+  check lease is released and reacquired, so the fallback gets a fresh lease and
+  its own full budget. If reacquisition fails, the check records a failure and
+  does not run the fallback on the stale lease. `observerFallbackModel` selects
+  a different fallback model; unset retries the primary. The persisted session
+  record advances before the side call, so another instance skips the reacquire
+  gap.
+- **Rejected:** splitting 119s into ~55s + ~55s (below the known 90s failure
+  point) and running the fallback on the leftover 30s/1s lease. A single 180s
+  side call remains invalid under the 120s lease; never set
+  `sideCallTimeoutMs: 180000`.
+- 177 tests; GUI bundle rebuilt. Awaiting review; no package version bump.
 
 ## What landed (0.10.1)
 

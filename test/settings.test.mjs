@@ -365,6 +365,11 @@ test("command parsing handles status, help, sets, lists and resets", () => {
     key: "observerModel",
     value: { providerID: "openrouter", id: "anthropic/claude-sonnet-4" },
   })
+  assert.deepEqual(parseCommand("observerFallbackModel demo/backup#fast"), {
+    kind: "set",
+    key: "observerFallbackModel",
+    value: { providerID: "demo", id: "backup", variant: "fast" },
+  })
   assert.deepEqual(parseCommand("enabled on"), { kind: "set", key: "enabled", value: true })
   assert.deepEqual(parseCommand("projects add /work/app"), {
     kind: "list",
@@ -407,6 +412,11 @@ test("command parsing handles status, help, sets, lists and resets", () => {
     all: false,
     key: "observerModel",
   })
+  assert.deepEqual(parseCommand("reset observerFallbackModel"), {
+    kind: "reset",
+    all: false,
+    key: "observerFallbackModel",
+  })
   assert.deepEqual(parseCommand("reset afk"), {
     kind: "reset",
     all: false,
@@ -435,6 +445,9 @@ test("invalid values are refused with the accepted range and no action", () => {
     ["observerModel demo/", "provider/model"],
     ["observerModel demo/observer model", "provider/model"],
     ["observerModel demo/observer#", "provider/model"],
+    ["observerFallbackModel", "provider/model"],
+    ["observerFallbackModel demo", "provider/model"],
+    ["observerFallbackModel demo/backup#", "provider/model"],
     ["projects add relative/path", "absolute"],
     ["exclude set ..", "absolute"],
     ["projects add", "absolute"],
@@ -460,6 +473,7 @@ test("status and help never print a path and mark overrides", () => {
     mobileForms: true,
     afk: true,
     observerModel: { providerID: "demo", id: "observer", variant: "fast" },
+    observerFallbackModel: { providerID: "demo", id: "backup" },
     every: 6,
     minMessages: 8,
     maxChecks: 10,
@@ -472,6 +486,7 @@ test("status and help never print a path and mark overrides", () => {
     mobileForms: true,
     afk: true,
     observerModel: { providerID: "demo", id: "observer", variant: "fast" },
+    observerFallbackModel: { providerID: "demo", id: "backup" },
     projects: ["/work/other"],
   }
   const status = formatStatus({ options, overrides, checks: 3 })
@@ -490,17 +505,22 @@ test("status and help never print a path and mark overrides", () => {
   assert.match(status, /mobile forms: on \(override\)/)
   assert.match(status, /afk: on \(override\)/)
   assert.match(status, /observer model: demo\/observer#fast \(override\)/)
+  assert.match(status, /observer fallback model: demo\/backup \(override\)/)
   assert.match(status, /projects allowlist: 1 entry \(override\)/)
   assert.match(status, /exclude: 1 entry/)
-  assert.match(status, /overrides: mobile forms, afk, observer model, maxChecks, projects allowlist/)
+  assert.match(
+    status,
+    /overrides: mobile forms, afk, observer model, observer fallback model, maxChecks, projects allowlist/,
+  )
   assert.equal(status.includes("/work/"), false, "status must not print machine paths")
 
   const same = formatStatus({
-    options: { ...options, observerModel: undefined },
+    options: { ...options, observerModel: undefined, observerFallbackModel: undefined },
     overrides: {},
     checks: 0,
   })
   assert.match(same, /observer model: same as session/)
+  assert.match(same, /observer fallback model: same as primary/)
 
   const help = formatHelp()
   for (const form of [
@@ -508,6 +528,7 @@ test("status and help never print a path and mark overrides", () => {
     "/ysk mobileForms on|off",
     "/ysk afk on|off",
     "/ysk observerModel <provider/model>",
+    "/ysk observerFallbackModel <provider/model>",
     "/ysk every <2-100>",
     "/ysk minMessages <2-100>",
     "/ysk maxChecks <0-200> (0 = unlimited)",
@@ -598,6 +619,7 @@ test("stored settings are versioned, bounded and merged over the latest write", 
       every: 0,
       mobileForms: "yes",
       observerModel: { providerID: "demo", id: "observer", variant: "fast" },
+      observerFallbackModel: { providerID: "demo", id: "backup" },
       projects: ["relative"],
       exclude: ["/work/private", "/work/private"],
       unknown: true,
@@ -607,6 +629,7 @@ test("stored settings are versioned, bounded and merged over the latest write", 
   assert.deepEqual(parsed.overrides, {
     maxChecks: 10,
     observerModel: { providerID: "demo", id: "observer", variant: "fast" },
+    observerFallbackModel: { providerID: "demo", id: "backup" },
     exclude: ["/work/private"],
   })
 
@@ -622,16 +645,22 @@ test("stored settings are versioned, bounded and merged over the latest write", 
 
   const applied = applyOverrides(
     { enabled: true, maxChecks: 20, projects: ["/work/app"] },
-    { maxChecks: 4, projects: ["/work/other"], observerModel: "demo/observer" },
+    {
+      maxChecks: 4,
+      projects: ["/work/other"],
+      observerModel: "demo/observer",
+      observerFallbackModel: "demo/backup",
+    },
   )
   assert.equal(applied.maxChecks, 4)
   assert.deepEqual(applied.projects, ["/work/other"])
   assert.deepEqual(applied.observerModel, { providerID: "demo", id: "observer" })
+  assert.deepEqual(applied.observerFallbackModel, { providerID: "demo", id: "backup" })
 
   const badModel = readSettings({
     version: SETTINGS_VERSION,
     updatedAt: 1,
-    overrides: { observerModel: "not-a-model" },
+    overrides: { observerModel: "not-a-model", observerFallbackModel: "also-bad" },
   })
   assert.deepEqual(badModel.overrides, {}, "an invalid stored model is ignored")
 })
@@ -951,6 +980,70 @@ test("the observer model sets, shows, resets and refuses invalid values", async 
     assert.match(cleared.text, /observer model: config\/default/)
     assert.doesNotMatch(cleared.text, /observer model: config\/default \(override\)/)
     assert.deepEqual(storageOverrides(context.storage), {})
+  } finally {
+    await teardown()
+  }
+})
+
+test("the observer fallback model sets, shows and resets", async () => {
+  const context = makeContext({
+    options: { every: 2, minMessages: 2, observerFallbackModel: "config/backup" },
+  })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    const initial = await runCommand(context, "")
+    assert.match(initial.text, /observer fallback model: config\/backup/)
+    assert.doesNotMatch(initial.text, /observer fallback model: config\/backup \(override\)/)
+
+    for (const text of [
+      "observerFallbackModel",
+      "observerFallbackModel demo",
+      "observerFallbackModel demo/backup#",
+    ]) {
+      const card = await runCommand(context, text)
+      assert.match(card.text, /Refused:/, text)
+    }
+    assert.equal(settingsWrites(context.storage), 0)
+    assert.equal(context.storage.values.has(SETTINGS_KEY), false)
+
+    const set = await runCommand(context, "observerFallbackModel demo/backup#fast")
+    assert.equal(
+      set.text,
+      "observer fallback model set to demo/backup#fast (override).",
+    )
+    assert.deepEqual(storageOverrides(context.storage).observerFallbackModel, {
+      providerID: "demo",
+      id: "backup",
+      variant: "fast",
+    })
+
+    const status = await runCommand(context, "")
+    assert.match(status.text, /observer fallback model: demo\/backup#fast \(override\)/)
+    assert.match(status.text, /overrides: observer fallback model/)
+
+    const reset = await runCommand(context, "reset observerFallbackModel")
+    assert.equal(
+      reset.text,
+      "observer fallback model reset to config: config/backup.",
+    )
+    const cleared = await runCommand(context, "")
+    assert.match(cleared.text, /observer fallback model: config\/backup/)
+    assert.doesNotMatch(cleared.text, /observer fallback model: config\/backup \(override\)/)
+    assert.deepEqual(storageOverrides(context.storage), {})
+
+    // Reset all must clear the fallback override too, not just observerModel.
+    await runCommand(context, "observerFallbackModel demo/backup2")
+    assert.deepEqual(storageOverrides(context.storage).observerFallbackModel, {
+      providerID: "demo",
+      id: "backup2",
+    })
+    const all = await runCommand(context, "reset all")
+    assert.equal(all.text, "All overrides cleared; settings come from opencode.json.")
+    assert.deepEqual(storageOverrides(context.storage), {})
+    const afterAll = await runCommand(context, "")
+    assert.match(afterAll.text, /observer fallback model: config\/backup/)
+    assert.doesNotMatch(afterAll.text, /observer fallback model: config\/backup \(override\)/)
+    assert.doesNotMatch(afterAll.text, /overrides:.*observer fallback model/)
   } finally {
     await teardown()
   }

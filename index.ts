@@ -34,7 +34,7 @@ import {
   safeError,
 } from "./mobile.js"
 import {
-  LEASE_TTL_MS,
+  MAX_SIDE_CALL_TIMEOUT_MS,
   SIDE_CALL_TIMEOUT_MS,
   SideCallTimeout,
   acquireCheckLease,
@@ -155,6 +155,7 @@ type Options = {
   mobileForms: boolean
   afk: boolean
   observerModel?: { providerID: string; id: string; variant?: string }
+  observerFallbackModel?: { providerID: string; id: string; variant?: string }
   every: number
   minMessages: number
   maxChecks: number
@@ -250,11 +251,16 @@ function readOptions(raw: any): Options {
   if (observerModel === undefined && !modelIsUnset(raw?.observerModel)) {
     log("ignoring invalid observerModel in config; using the session model")
   }
+  const observerFallbackModel = normalizeModelRef(raw?.observerFallbackModel)
+  if (observerFallbackModel === undefined && !modelIsUnset(raw?.observerFallbackModel)) {
+    log("ignoring invalid observerFallbackModel in config; retrying the primary model")
+  }
   return {
     enabled: raw?.enabled !== false,
     mobileForms: raw?.mobileForms !== false,
     afk: raw?.afk === true,
     ...(observerModel ? { observerModel } : {}),
+    ...(observerFallbackModel ? { observerFallbackModel } : {}),
     every: boundedInt(raw?.every, DEFAULT_OPTIONS.every, SETTING_LIMITS.every.min, SETTING_LIMITS.every.max),
     minMessages: boundedInt(
       raw?.minMessages,
@@ -278,7 +284,7 @@ function readOptions(raw: any): Options {
       raw?.sideCallTimeoutMs,
       DEFAULT_OPTIONS.sideCallTimeoutMs,
       10,
-      LEASE_TTL_MS - 1_000,
+      MAX_SIDE_CALL_TIMEOUT_MS,
     ),
     projects: stringList(raw?.projects),
     exclude: stringList(raw?.exclude),
@@ -1233,6 +1239,7 @@ export default Plugin.define({
                   mobileForms: null,
                   afk: null,
                   observerModel: null,
+                  observerFallbackModel: null,
                   every: null,
                   minMessages: null,
                   maxChecks: null,
@@ -1803,7 +1810,10 @@ export default Plugin.define({
       reason?: SkipReason
     }
 
-    async function callSideModel(sessionID: string): Promise<SideModelResult> {
+    async function callSideModel(
+      sessionID: string,
+      rotateLease: () => Promise<boolean>,
+    ): Promise<SideModelResult> {
       let model: { providerID: string; id: string; variant?: string } | undefined
       if (options.observerModel) {
         // A configured observer model never consults the session or the
@@ -1827,7 +1837,12 @@ export default Plugin.define({
         }
         model = modelRef(session, fallback)
       }
-      if (!model) {
+      // The fallback retries the same model when no separate fallback is
+      // configured. A configured fallback is only used after the primary
+      // fails, never instead of it.
+      const primaryModel = model ?? options.observerFallbackModel
+      const fallbackModel = options.observerFallbackModel ?? primaryModel
+      if (!primaryModel) {
         log("no model available for the side call")
         return { attempted: false, note: null, reason: "no-model" }
       }
@@ -1842,29 +1857,53 @@ export default Plugin.define({
         transcript,
       ].join("\n")
 
-      let result: any
-      const start = (signal: AbortSignal) => {
-        const input = { model, prompt, signal }
-        if (ctx.experimental?.generate?.text) return ctx.experimental.generate.text(input)
-        if (ctx.generate?.text) return ctx.generate.text(input)
-        throw new Error("no text generation API is available")
-      }
-      try {
-        result = await callWithTimeout(start, options.sideCallTimeoutMs)
-      } catch (error) {
-        if (error instanceof SideCallTimeout) {
-          log(`side call timed out in ${sessionID} after ${options.sideCallTimeoutMs}ms`)
-        } else if (options.observerModel) {
-          // Do not fall back to the session model: that would spend on the
-          // model the person explicitly moved the observer away from.
-          log(`observer model call failed in ${sessionID}: ${String(error)}`)
+      const attempt = async (
+        target: { providerID: string; id: string; variant?: string },
+        label: string,
+      ): Promise<Note | null> => {
+        let result: any
+        const start = (signal: AbortSignal) => {
+          const input = { model: target, prompt, signal }
+          if (ctx.experimental?.generate?.text) return ctx.experimental.generate.text(input)
+          if (ctx.generate?.text) return ctx.generate.text(input)
+          throw new Error("no text generation API is available")
         }
-        // The caller records the failed attempt so the status pill can show it.
-        throw error
+        try {
+          result = await callWithTimeout(start, options.sideCallTimeoutMs)
+        } catch (error) {
+          if (error instanceof SideCallTimeout) {
+            log(
+              `${label} side call timed out in ${sessionID} after ${options.sideCallTimeoutMs}ms`,
+            )
+          } else {
+            log(`${label} side call failed in ${sessionID}: ${safeError(error)}`)
+          }
+          throw error
+        }
+        const text = typeof result === "string" ? result : result?.text
+        return parseNote(typeof text === "string" ? text : "")
       }
 
-      const text = typeof result === "string" ? result : result?.text
-      return { attempted: true, note: parseNote(typeof text === "string" ? text : "") }
+      try {
+        return { attempted: true, note: await attempt(primaryModel, "primary") }
+      } catch (primaryError) {
+        // The primary timed out or failed. A fresh lease is required before a
+        // fallback attempt, so it gets its own full timeout budget and cannot
+        // outlive the old lease. Never run the fallback on the stale lease.
+        if (!(await rotateLease())) {
+          throw new Error(
+            `fallback lease unavailable after primary failure: ${safeError(primaryError) || "unknown error"}`,
+          )
+        }
+        try {
+          return { attempted: true, note: await attempt(fallbackModel, "fallback") }
+        } catch (fallbackError) {
+          log(
+            `both side calls failed in ${sessionID}: primary=${safeError(primaryError)}, fallback=${safeError(fallbackError)}`,
+          )
+          throw fallbackError
+        }
+      }
     }
 
     async function maybeCheck(sessionID: string, force = false): Promise<Note | null> {
@@ -1959,7 +1998,26 @@ export default Plugin.define({
         await refreshGlobal()
         let result: SideModelResult
         try {
-          result = await callSideModel(sessionID)
+          result = await callSideModel(sessionID, async () => {
+            // The primary attempt owned this lease. Release it before the
+            // fallback so the fallback gets a fresh lease and its own full
+            // timeout; a failed reacquisition must not reuse the stale lease.
+            if (!lease) return true
+            try {
+              await releaseCheckLease(lease)
+            } catch (error) {
+              log(`lease release before fallback failed in ${sessionID}: ${safeError(error)}`)
+            } finally {
+              lease = null
+            }
+            const fresh = await acquireCheckLease(sessionID)
+            if (!fresh) {
+              log(`fallback lease unavailable in ${sessionID}`)
+              return false
+            }
+            lease = fresh
+            return true
+          })
         } catch (error) {
           // The attempt counters above still describe this attempt. Keep the
           // previous success timestamp and record the consecutive failure.

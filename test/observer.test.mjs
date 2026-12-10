@@ -8,7 +8,12 @@ import path from "node:path"
 import { test } from "node:test"
 import plugin from "../index.ts"
 import { noteKey, pillFor } from "../lib.js"
-import { acquireCheckLease, leaseDirectory, releaseCheckLease } from "../lease.js"
+import {
+  SideCallTimeout,
+  acquireCheckLease,
+  leaseDirectory,
+  releaseCheckLease,
+} from "../lease.js"
 import { SETTINGS_KEY, SETTINGS_VERSION } from "../settings.js"
 
 // Keep the inbox pre-check away from a real local OpenCode service while the
@@ -823,12 +828,14 @@ test("an invalid observer model in config falls back to the session model", asyn
   }
 })
 
-test("a configured observer model failure posts no note and does not fall back", async () => {
+test("a configured observer model failure retries the same model, not the session model", async () => {
   let calls = 0
+  const models = []
   const { ctx, state } = makeContext({
     options: { every: 2, minMessages: 2, observerModel: "demo/observer" },
-    generate: async () => {
+    generate: async (input) => {
       calls += 1
+      models.push(clone(input.model))
       throw new Error("configured model failed")
     },
   })
@@ -836,11 +843,277 @@ test("a configured observer model failure posts no note and does not fall back",
   try {
     const result = await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
     assert.equal(result.content, "Nothing cleared the bar right now.")
-    assert.equal(calls, 1)
+    assert.equal(calls, 2)
+    assert.deepEqual(models[0], { providerID: "demo", id: "observer" })
+    assert.deepEqual(models[1], { providerID: "demo", id: "observer" })
     assert.equal(state.modelDefaultCalls, 0, "a failure must not fall back to the session model")
     assert.equal(state.syntheticCalls, 0, "a failed configured call must post no note")
   } finally {
     await teardown()
+  }
+})
+
+test("a primary timeout releases the lease and the fallback gets a fresh one", async () => {
+  const sessionID = "ses_retry_fresh_lease"
+  const models = []
+  const leaseNames = []
+  const startedAt = []
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, sideCallTimeoutMs: 40 },
+    generate: (input) => {
+      calls += 1
+      models.push(clone(input.model))
+      leaseNames.push(leaseFiles(sessionID).join(","))
+      startedAt.push(Date.now())
+      if (calls === 1) return new Promise(() => {})
+      return NOTE_RAW
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.checking === false && calls === 2
+    }, "the fallback check")
+
+    assert.equal(calls, 2)
+    assert.deepEqual(models[0], models[1], "the fallback retries the same model")
+    assert.notEqual(leaseNames[0], "", "the primary must hold a lease")
+    assert.notEqual(leaseNames[1], "", "the fallback must hold a fresh lease")
+    assert.notEqual(leaseNames[0], leaseNames[1], "the fallback lease must be reacquired")
+    assert.ok(
+      startedAt[1] - startedAt[0] >= 30,
+      "the primary must use its full timeout before the fallback",
+    )
+    const status = await state.rpc.status({ sessionID })
+    assert.equal(status.failures, 0)
+    assert.equal(typeof status.lastSuccessAt, "number")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("both side-call attempts can time out and record one failure", async () => {
+  const sessionID = "ses_retry_both_timeout"
+  let calls = 0
+  const startedAt = []
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, sideCallTimeoutMs: 30 },
+    generate: () => {
+      calls += 1
+      startedAt.push(Date.now())
+      return new Promise(() => {})
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(
+      async () => {
+        const status = await state.rpc.status({ sessionID })
+        return status.checking === false && status.failures === 1
+      },
+      "both timed-out attempts",
+    )
+    assert.equal(calls, 2)
+    assert.ok(startedAt[1] - startedAt[0] >= 20, "the fallback got its own timeout budget")
+    const status = await state.rpc.status({ sessionID })
+    assert.equal(status.lastSuccessAt, undefined)
+    assert.equal(typeof status.lastErrorAt, "number")
+    assert.match(status.lastError, /side call timed out/)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a failed fallback lease reacquisition records a failure without another call", async () => {
+  const sessionID = "ses_retry_no_lease"
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, sideCallTimeoutMs: 40 },
+    generate: async () => {
+      calls += 1
+      if (calls === 1) {
+        // Keep a live contender behind the primary's release so the fresh
+        // fallback lease cannot be acquired.
+        await writeLease(sessionID, Date.now() + 60_000, "blocker")
+      }
+      return new Promise(() => {})
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(
+      async () => {
+        const status = await state.rpc.status({ sessionID })
+        return status.checking === false && status.failures === 1
+      },
+      "the failed lease reacquisition",
+    )
+    assert.equal(calls, 1, "the fallback must not run on the stale lease")
+    const status = await state.rpc.status({ sessionID })
+    assert.match(status.lastError, /fallback lease unavailable/)
+    assert.equal(hasLiveLease(sessionID), true, "the blocker lease is still live")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a second instance does not duplicate a check during the lease gap", async () => {
+  const sessionID = "ses_retry_gap"
+  const storage = memoryStorage()
+  const primary = deferred()
+  let firstCalls = 0
+  let secondCalls = 0
+  const first = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, sideCallTimeoutMs: 5_000 },
+    generate: () => {
+      firstCalls += 1
+      return primary.promise
+    },
+  })
+  const second = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, sideCallTimeoutMs: 5_000 },
+    generate: async () => {
+      secondCalls += 1
+      return "learn: none"
+    },
+  })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    await first.state.hook({ sessionID })
+    await until(() => firstCalls === 1, "the primary side call")
+
+    // Simulate the release half of the release/reacquire gap. The attempt has
+    // already persisted lastAssistant and lastCheckAt before the side call.
+    await removeLease(sessionID)
+    await second.state.hook({ sessionID })
+    await until(
+      async () => (await second.state.rpc.status({ sessionID })).checking === false,
+      "the second check",
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(secondCalls, 0, "the second instance must not duplicate the side call")
+    assert.equal(sessionRecord(storage, sessionID)?.checks, 1)
+
+    primary.resolve("learn: none")
+    await until(
+      async () => (await first.state.rpc.status({ sessionID })).checking === false,
+      "the first check",
+    )
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
+test("a primary success skips the fallback", async () => {
+  const sessionID = "ses_retry_primary_ok"
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, sideCallTimeoutMs: 40 },
+    generate: () => {
+      calls += 1
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the primary success",
+    )
+    assert.equal(calls, 1)
+    const status = await state.rpc.status({ sessionID })
+    assert.equal(status.failures, 0)
+    assert.equal(typeof status.lastSuccessAt, "number")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a configured fallback model is used only after a primary timeout", async () => {
+  const sessionID = "ses_retry_fallback_model"
+  const models = []
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: {
+      every: 2,
+      minMessages: 2,
+      sideCallTimeoutMs: 40,
+      observerModel: "primary/model",
+      observerFallbackModel: { providerID: "backup", id: "model", variant: "fast" },
+    },
+    generate: (input) => {
+      calls += 1
+      models.push(clone(input.model))
+      if (calls === 1) return new Promise(() => {})
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.checking === false && calls === 2
+    }, "the configured fallback")
+    assert.deepEqual(models[0], { providerID: "primary", id: "model" })
+    assert.deepEqual(models[1], { providerID: "backup", id: "model", variant: "fast" })
+    const status = await state.rpc.status({ sessionID })
+    assert.equal(status.failures, 0)
+    assert.equal(typeof status.lastSuccessAt, "number")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the maximum 119s per-attempt budget is accepted and reused for the fallback", async () => {
+  const sessionID = "ses_retry_max_budget"
+  const models = []
+  let calls = 0
+  const { ctx, state } = makeContext({
+    options: {
+      every: 2,
+      minMessages: 2,
+      sideCallTimeoutMs: 119_000,
+      observerModel: "primary/model",
+    },
+    generate: (input) => {
+      calls += 1
+      models.push(clone(input.model))
+      if (calls === 1) throw new SideCallTimeout()
+      return "learn: none"
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.checking === false && calls === 2
+    }, "the 119s-budget fallback")
+    assert.deepEqual(models[0], { providerID: "primary", id: "model" })
+    assert.deepEqual(models[1], { providerID: "primary", id: "model" })
+    const status = await state.rpc.status({ sessionID })
+    assert.equal(status.failures, 0)
+    assert.equal(typeof status.lastSuccessAt, "number")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
   }
 })
 
@@ -1358,7 +1631,7 @@ test("the lease is released when the side model fails", async () => {
       async () => (await state.rpc.status({ sessionID })).checking === false,
       "the failed check",
     )
-    assert.equal(calls, 1)
+    assert.equal(calls, 2)
     assert.equal(hasLiveLease(sessionID), false, "a failure must release the lease")
     const again = await acquireCheckLease(sessionID)
     assert.ok(again, "the next check must be able to take the lease")

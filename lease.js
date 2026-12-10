@@ -15,6 +15,10 @@ import os from "node:os"
 import path from "node:path"
 
 export const LEASE_TTL_MS = 120_000
+// One side-call attempt must stay under the lease. A timeout releases the
+// lease and the fallback reacquires a fresh one, so each attempt can use the
+// full per-attempt budget without outliving its own lease.
+export const MAX_SIDE_CALL_TIMEOUT_MS = 119_000
 export const SIDE_CALL_TIMEOUT_MS = 90_000
 export const LEASE_SETTLE_MS = 50
 export const LEASE_CONFIRM_MS = 25
