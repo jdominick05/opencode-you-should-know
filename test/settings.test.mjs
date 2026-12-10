@@ -1030,6 +1030,20 @@ test("the observer fallback model sets, shows and resets", async () => {
     assert.match(cleared.text, /observer fallback model: config\/backup/)
     assert.doesNotMatch(cleared.text, /observer fallback model: config\/backup \(override\)/)
     assert.deepEqual(storageOverrides(context.storage), {})
+
+    // Reset all must clear the fallback override too, not just observerModel.
+    await runCommand(context, "observerFallbackModel demo/backup2")
+    assert.deepEqual(storageOverrides(context.storage).observerFallbackModel, {
+      providerID: "demo",
+      id: "backup2",
+    })
+    const all = await runCommand(context, "reset all")
+    assert.equal(all.text, "All overrides cleared; settings come from opencode.json.")
+    assert.deepEqual(storageOverrides(context.storage), {})
+    const afterAll = await runCommand(context, "")
+    assert.match(afterAll.text, /observer fallback model: config\/backup/)
+    assert.doesNotMatch(afterAll.text, /observer fallback model: config\/backup \(override\)/)
+    assert.doesNotMatch(afterAll.text, /overrides:.*observer fallback model/)
   } finally {
     await teardown()
   }

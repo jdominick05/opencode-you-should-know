@@ -1239,6 +1239,7 @@ export default Plugin.define({
                   mobileForms: null,
                   afk: null,
                   observerModel: null,
+                  observerFallbackModel: null,
                   every: null,
                   minMessages: null,
                   maxChecks: null,
