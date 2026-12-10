@@ -18,6 +18,19 @@ export const USEFUL_MAX = 12
 export const DISMISSED_MAX = 12
 export const MEMORY_ENTRY_CHARS = 120
 export const SESSIONS_MAX = 200
+// Transcript fidelity budgets (#80). The most recent tool calls keep a larger
+// input and a short tail of their output; older calls keep the historic
+// 400-character input budget and no output. Each rendered message is capped
+// (head + tail) before the global maxChars head/tail cut, so one long report
+// cannot push every later turn out of the tail window.
+export const TOOL_INPUT_CHARS = 400
+export const RECENT_TOOL_INPUT_CHARS = 3000
+export const RECENT_TOOL_COUNT = 5
+export const TOOL_OUTPUT_TAIL_CHARS = 400
+export const MESSAGE_HEAD_CHARS = 1200
+export const MESSAGE_TAIL_CHARS = 800
+export const NEWEST_MESSAGE_HEAD_CHARS = 1800
+export const NEWEST_MESSAGE_TAIL_CHARS = 1200
 
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g
@@ -412,27 +425,129 @@ export function syntheticText(note) {
   ].join("\n")
 }
 
+function omittedMarker(omitted) {
+  return `[... ${omitted} chars omitted]`
+}
+
+/**
+ * Truncate to `budget` characters in total, marking the omission with the
+ * exact number of dropped characters (`[... N chars omitted]`).
+ */
+function truncateWithMarker(text, budget) {
+  if (text.length <= budget) return text
+  let headLength = Math.max(0, budget - omittedMarker(text.length).length - 1)
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const marker = ` ${omittedMarker(text.length - headLength)}`
+    const next = Math.max(0, budget - marker.length)
+    if (next === headLength) break
+    headLength = next
+  }
+  return `${text.slice(0, headLength)} ${omittedMarker(text.length - headLength)}`
+}
+
+/** The last `TOOL_OUTPUT_TAIL_CHARS` characters, with an omission marker. */
+function toolOutputTail(text) {
+  const value = String(text ?? "").trim()
+  if (!value) return ""
+  if (value.length <= TOOL_OUTPUT_TAIL_CHARS) return value
+  const omitted = value.length - TOOL_OUTPUT_TAIL_CHARS
+  return `${omittedMarker(omitted)} ${value.slice(-TOOL_OUTPUT_TAIL_CHARS)}`
+}
+
+function outputTextOf(value) {
+  if (typeof value === "string") return value.trim() ? value : ""
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  if (value && typeof value === "object") {
+    if (typeof value.text === "string" && value.text.trim()) return value.text
+    if (typeof value.output === "string" && value.output.trim()) return value.output
+    try {
+      const text = JSON.stringify(value)
+      return text && text !== "{}" && text !== "[]" ? text : ""
+    } catch {
+      return ""
+    }
+  }
+  return ""
+}
+
+/**
+ * The outcome of a tool part, when the host recorded one: `state.output` for
+ * a completed call, `state.error` for a failed one (plus the flatter
+ * `output`/`error`/`result` spellings some hosts use).
+ */
+function toolOutputText(part) {
+  const state = part.state && typeof part.state === "object" ? part.state : {}
+  const candidates =
+    state.status === "error"
+      ? [state.error, part.error, state.output, part.output, state.result, part.result]
+      : [state.output, part.output, state.result, part.result, state.error, part.error]
+  for (const candidate of candidates) {
+    const text = outputTextOf(candidate)
+    if (text) return text
+  }
+  return ""
+}
+
+function stringifyToolInput(input) {
+  if (input === undefined) return ""
+  try {
+    return JSON.stringify(input) ?? ""
+  } catch {
+    return String(input)
+  }
+}
+
+/** Head + tail cap for one message body, with an omission marker. */
+function capMessageBody(body, headChars, tailChars) {
+  const budget = headChars + tailChars
+  if (body.length <= budget) return body
+  const omitted = body.length - budget
+  return `${body.slice(0, headChars)}\n${omittedMarker(omitted)}\n${body.slice(-tailChars)}`
+}
+
 /**
  * Flatten stored session messages into a compact transcript for the side model.
+ *
+ * Text and tool parts keep their interleaved order. The most recent
+ * `RECENT_TOOL_COUNT` tool calls get the larger input budget and a tail of
+ * their output; older calls keep the 400-character input budget. Every
+ * rendered message is capped (head + tail, newest slightly larger) before
+ * the global `maxChars` head/tail cut, whose behavior is unchanged.
  *
  * @param {Array<any>} messages
  * @param {{ maxChars?: number }} [options]
  */
 export function buildTranscript(messages, options = {}) {
   const maxChars = options.maxChars ?? 60000
-  const lines = []
+  const list = Array.isArray(messages) ? messages : []
 
-  for (const message of Array.isArray(messages) ? messages : []) {
+  // Count tool calls first so "recent" is judged across the whole session,
+  // not per message.
+  let totalTools = 0
+  for (const message of list) {
+    if (!message || typeof message !== "object") continue
+    if (message.type !== "assistant" || !Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (part && typeof part === "object" && part.type === "tool" && typeof part.tool === "string") {
+        totalTools += 1
+      }
+    }
+  }
+  const recentFrom = Math.max(0, totalTools - RECENT_TOOL_COUNT)
+  let toolOrdinal = 0
+
+  const blocks = []
+  for (const message of list) {
     if (!message || typeof message !== "object") continue
 
     if (message.type === "user" && typeof message.text === "string") {
-      lines.push(`USER:\n${message.text.trim()}`)
+      blocks.push({ header: "USER", body: message.text.trim() })
       continue
     }
 
     if (message.type === "synthetic" && typeof message.text === "string") {
       if (message.metadata?.source === PLUGIN_NAME) continue
-      lines.push(`SESSION NOTE:\n${message.text.trim()}`)
+      blocks.push({ header: "SESSION NOTE", body: message.text.trim() })
       continue
     }
 
@@ -443,16 +558,32 @@ export function buildTranscript(messages, options = {}) {
         if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
           parts.push(part.text.trim())
         } else if (part.type === "tool" && typeof part.tool === "string") {
+          const recent = toolOrdinal >= recentFrom
+          toolOrdinal += 1
           const input = part.state?.input ?? part.input
-          const raw = input === undefined ? "" : JSON.stringify(input)
-          parts.push(`[tool ${part.tool}] ${truncateAtWord(raw, 400)}`)
+          const budget = recent ? RECENT_TOOL_INPUT_CHARS : TOOL_INPUT_CHARS
+          parts.push(`[tool ${part.tool}] ${truncateWithMarker(stringifyToolInput(input), budget)}`)
+          if (recent) {
+            const tail = toolOutputTail(toolOutputText(part))
+            if (tail) parts.push(`[tool ${part.tool} output, tail] ${tail}`)
+          }
         }
       }
       if (parts.length) {
-        lines.push(`ASSISTANT:\n${parts.join("\n")}`)
+        blocks.push({ header: "ASSISTANT", body: parts.join("\n") })
       }
     }
   }
+
+  const lines = blocks.map((block, index) => {
+    const newest = index === blocks.length - 1
+    const body = capMessageBody(
+      block.body,
+      newest ? NEWEST_MESSAGE_HEAD_CHARS : MESSAGE_HEAD_CHARS,
+      newest ? NEWEST_MESSAGE_TAIL_CHARS : MESSAGE_TAIL_CHARS,
+    )
+    return `${block.header}:\n${body}`
+  })
 
   let transcript = lines.join("\n\n")
   if (transcript.length > maxChars) {

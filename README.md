@@ -446,6 +446,7 @@ node scripts/demo-afk.mjs
 node scripts/demo-note.mjs
 node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs
+node scripts/demo-transcript.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs
