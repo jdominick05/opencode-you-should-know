@@ -9,14 +9,28 @@ occasionally surfaces **one thing you might have missed**: a quiet tradeoff, a
 result that looks right but isn't, or a consequence that is easy to lose in a
 long run.
 
-It shows up as a native composer pill. Click it to read the note and choose
-what to do next.
+On OpenCode Desktop it shows up as a native composer pill. In the CLI/TUI it
+shows a `You should know · …` status line above the composer and a
+`/ysk-panel` panel with the note and its actions.
 
 > **Illustration** — the desktop pill and its popover card:
 >
 > ![The You should know pill and card](docs/assets/card.svg)
 
 Add `"plugins": ["opencode-you-should-know"]` to your `opencode.json(c)`; OpenCode fetches it from [npm](https://www.npmjs.com/package/opencode-you-should-know). There is no separate npm install step.
+
+For the CLI/TUI panel, add the same package to the CLI config as well:
+
+```jsonc
+// ~/.config/opencode/cli.json (or $XDG_CONFIG_HOME/opencode/cli.json)
+{
+  "plugins": ["opencode-you-should-know"]
+}
+```
+
+The server part still loads from `opencode.json(c)`; `cli.json` is the CLI-only
+surface that lets the terminal load the package's `./tui` export. A local
+checkout needs its absolute path in both files.
 
 ## Early access (pre-1.0)
 
@@ -33,6 +47,15 @@ deliberately deferred.
 Add the plugin to your global `opencode.json(c)`:
 
 ```jsonc
+{
+  "plugins": ["opencode-you-should-know"]
+}
+```
+
+Add the same entry to the CLI config for the terminal panel:
+
+```jsonc
+// ~/.config/opencode/cli.json
 {
   "plugins": ["opencode-you-should-know"]
 }
@@ -71,17 +94,19 @@ it to keep a premium coding session while the observer runs on a cheaper model.
 
 ## What you get
 
-- A pill above the composer: `You should know · …` or `Heads up · …`.
-- A persistent `You should know · watching` pill when the observer is enabled
-  and no note is pending, with a small pulsing heartbeat dot. A check shows
-  `You should know · checking…`; a pending note replaces both. Disabling the
-  observer shows `You should know · paused` instead of claiming to watch, and a
-  session whose server has not answered a status poll shows
+- On desktop, a pill above the composer: `You should know · …` or
+  `Heads up · …`. In the CLI/TUI, the same status appears as a line above the
+  composer and in the `/ysk-panel` panel.
+- A persistent `You should know · watching` status when the observer is enabled
+  and no note is pending, with a small pulsing heartbeat dot on desktop. A check
+  shows `You should know · checking…`; a pending note replaces both. Disabling
+  the observer shows `You should know · paused` instead of claiming to watch,
+  and a session whose server has not answered a status poll shows
   `You should know · connecting…` with a static gray dot instead of a false
   heartbeat. A session outside `projects`, or inside `exclude`, shows
   `You should know · out of scope` with a static gray dot and is not checked;
   add the project to `projects` or remove it from `exclude` to enable watching.
-  If the last completed check failed, the pill shows
+  If the last completed check failed, the status shows
   `You should know · check failed` with a static amber dot and the menu shows
   the last successful check time and the error. A check that stops before the
   side model runs does not count as a success: no usable model shows
@@ -90,7 +115,8 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   only shown when the latest recorded outcome is not a skip or failure; it means
   the server is connected and the session is eligible, not that checks succeed.
   The skipped and not-configured states are distinct from watching. The
-  heartbeat pill is desktop-only; the native app has no plugin pill slot.
+  heartbeat pill is desktop-only; the CLI/TUI uses its own panel, and the native
+  app has no plugin pill slot.
 - A failed or timed-out side call is retried once. Each attempt gets the full
   `sideCallTimeoutMs` (up to 119s, never 180s); after a primary timeout the
   check lease is released and reacquired so the fallback has its own safe
@@ -146,6 +172,35 @@ server form itself and shows "Needs your input" in the timeline; that layout
 belongs to the host client. When no push device is registered, or the session is
 mounted in the desktop GUI, mobile keeps the host’s synthetic session-update
 card instead of a new form.
+
+## CLI/TUI
+
+The package exports a TUI part as `./tui`. It loads in the terminal when the
+package is listed in `cli.json`; the server part still supplies the observer,
+tools and RPC from `opencode.json(c)`.
+
+- The session composer shows `You should know · …` with the same states as the
+  desktop pill: watching, checking, check failed, observer unavailable, waiting
+  for context, paused, out of scope and connecting.
+- `/ysk-panel` opens the session panel; it is also in the command palette as
+  **You should know: open note panel**, with `/ysk-note` as an alias. The panel
+  shows the note tag, line, title and full explanation.
+- Actions: `u` **Useful**, `a` **Ask agent**, `k` **Knew this**, `n`
+  **Not useful**, `d` **Dismiss**.
+- **Useful** and **Ask agent** both deliver the note to the agent. **Useful**
+  records a positive example; **Ask** is neutral. **Knew this** records the
+  topic; **Not useful** records a negative example; **Dismiss** clears the note
+  without a verdict.
+- The TUI sends a presence heartbeat every 30 seconds while a session is open,
+  so new mobile forms for that session are suppressed and a queued inbox note is
+  adopted into the panel. It never runs a check or a model call; the server owns
+  both.
+
+The terminal has no composer-attachment API, so TUI **Useful** and **Ask agent**
+send the note as a prompt immediately. Desktop **Useful** and **Ask agent**
+attach it to the composer and wait for you to send. The desktop pill is
+desktop-only; the TUI has its own panel, and the native mobile app still uses
+server forms.
 
 ## Not available until 1.0.0
 
@@ -235,6 +290,7 @@ through the RPC. Otherwise it is posted with
 /ysk                              status: enabled, checks used (with the cap
                                   when set), cadence, transcript cap, mobile
                                   forms, allowlist/exclude counts, overrides
+/ysk status                       same as /ysk
 /ysk help                         the accepted forms
 /ysk memory                       useful, dismissed, known and seen counts
 /ysk enabled on|off
@@ -250,6 +306,9 @@ through the RPC. Otherwise it is posted with
 /ysk reset [key|all]
 /ysk reset memory
 ```
+
+In the CLI/TUI, `/ysk-panel` opens the note panel. The `/ysk` commands above are
+server commands and their output is posted as a synthetic card.
 
 Overrides live in plugin storage, not the config file: they apply over the
 `opencode.json` options at startup and to later checks in every loaded plugin
@@ -358,16 +417,20 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 
 | Symptom | Likely cause |
 |---|---|
-| No pill | Fewer than 8 assistant messages, a note already waiting in the session inbox or pending as a desktop note, out of scope, disabled, or the session reached a positive `maxChecks` cap. |
+| No pill or TUI status line | Fewer than 8 assistant messages, a note already waiting in the session inbox or pending as a desktop note, out of scope, disabled, or the session reached a positive `maxChecks` cap. |
+| No `/ysk-panel` in the CLI/TUI | The package is missing from `cli.json`, or no session is open. Add it to both `cli.json` and `opencode.json(c)`, open a session, then run `/ysk-panel`. |
+| CLI/TUI says `connecting…` | The server part or its RPC is not loaded for this location. Check `opencode.json(c)`, the OpenCode server log and `opencode service status`. |
+| The desktop pill is missing in the CLI/TUI | Expected. The pill is desktop-only; the terminal uses the status line and `/ysk-panel` instead. |
+| `/ysk status` is refused | The installed build is older than the `status` alias. Update the plugin; bare `/ysk` still shows status. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
-| Plugin not loading | Check the `plugins` entry shape and the OpenCode log; the server part must load before the GUI appears. |
+| Plugin not loading | Check the `plugins` entry shape, the `cli.json` entry for the TUI, and the OpenCode log; the server part must load before the panel appears. |
 | The pill stays after I close the card | Closing the card is not dismissing the note. Use **Useful**, **Ask agent**, **Knew this**, **Not useful** or **Dismiss**; the note is plugin-local and stays pending until one of those actions. |
 | Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
 | Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. The bounded feedback entries add only a small prompt cost. |
 | Feedback memory is not what I want | Run `/ysk memory` to see the counts, or `/ysk reset memory` to clear the useful/dismissed examples. `Dismiss` and `Ask agent` are neutral and record nothing; only **Useful**, **Not useful** and AFK feedback record a verdict. |
 | A verdict could not be recorded | Plugin storage read or write failed. The pending verdict is kept for retry, the desktop note stays actionable and the feedback tool reports failure instead of success. |
-| `Ask agent` did nothing | It attaches the note; it does not send. Type your question and send. On desktop the pending note is cleared at that point, but the composer copy remains. |
+| `Ask agent` did nothing | On desktop it attaches the note and does not send; type your question and send. In the CLI/TUI it sends the note immediately, so check the session timeline. The pending note clears when the delivery succeeds. |
 
 More in [troubleshooting](docs/troubleshooting.md).
 
@@ -381,6 +444,8 @@ node scripts/demo-mobile.mjs
 node scripts/demo-settings.mjs
 node scripts/demo-afk.mjs
 node scripts/demo-note.mjs
+node scripts/demo-memory.mjs
+node scripts/demo-tui.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

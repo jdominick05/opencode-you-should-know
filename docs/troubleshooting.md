@@ -6,13 +6,43 @@
   or options use an object with `package` and optional `options`.
 - The desktop GUI loads from the global `opencode.json(c)`. A project-only
   config may run the server part without the GUI part.
+- The CLI/TUI part loads from the global `cli.json` (`$XDG_CONFIG_HOME/opencode/cli.json`).
+  The server part still loads from `opencode.json(c)`; a package with both parts
+  needs both entries.
 - Check the OpenCode log. The server log is usually under
   `~/.local/share/opencode/log/opencode.log`; the desktop app also has a
-  renderer log under its application data.
+  renderer log under its application data. The CLI logs `stage=read` and
+  `stage=setup` for the `tui.tsx` entry when the TUI part activates.
 - Confirm the package is installed and the OpenCode version is 2.4.x or
   compatible.
 
-## No pill appears
+## The CLI/TUI panel or `/ysk-panel` is missing
+
+The package is probably only in `opencode.json(c)`. Add the same package to
+`~/.config/opencode/cli.json` (or `$XDG_CONFIG_HOME/opencode/cli.json`), reload
+with `/reload` or restart the CLI, open a session and run `/ysk-panel`. The
+command palette entry is **You should know: open note panel**; `/ysk-note` is an
+alias. If the palette entry is missing, the TUI part did not activate; check the
+CLI log for the `tui.tsx` read/setup entries.
+
+## The CLI/TUI says `connecting…`
+
+The panel is open but no status response has arrived. Confirm the server part is
+loaded for this location (`opencode.json(c)`), the plugin version is current and
+`opencode service status` is healthy. The TUI calls the RPC with the session's
+directory; a session in a different project needs that project's server plugin
+loaded. A failed poll keeps the last note visible but stops claiming a live
+heartbeat.
+
+## The CLI/TUI note has no actions
+
+Open `/ysk-panel` in the same session. The action keys are only active while the
+panel is open and a note is pending: `u` Useful, `a` Ask agent, `k` Knew this,
+`n` Not useful, `d` Dismiss. If the note is already gone, the panel falls back to
+the status line and the action keys do nothing. Use `/ysk-panel` again after the
+next note.
+
+## No pill or TUI status line appears
 
 In order:
 
@@ -29,7 +59,15 @@ In order:
 7. The session is a subagent/child session.
 
 The `you_should_know_check` tool can force a check in an in-scope session; it
-returns the note or says nothing cleared the bar.
+returns the note or says nothing cleared the bar. In the CLI/TUI the same state
+is visible in the composer status line and in `/ysk-panel`; there is no desktop
+pill in the terminal.
+
+## `/ysk status` is refused
+
+Older builds treated `status` as an unknown setting. Update the plugin; the
+current build accepts `/ysk status` as an alias for bare `/ysk`. Both show the
+same status card.
 
 ## The pill stays after I close the card
 
@@ -94,16 +132,18 @@ uses a server form instead, but only when all of these are true:
 
 1. `mobileForms` is not `false` (the default is `true`).
 2. The phone has registered as a push device with this OpenCode service.
-3. The session has not had desktop presence in the last 90 seconds.
+3. The session has not had desktop-GUI or CLI/TUI presence in the last 90
+   seconds.
 
 Check **Settings → Notifications** (or the app’s push-device screen) and make
 sure notifications are enabled for the phone. The plugin checks the local
 `/api/experimental/push` endpoint before every note and caches the answer for
 about a minute. If there is no device, it intentionally sends no form and the
-host keeps the synthetic session-update card. The desktop GUI sends a presence
-heartbeat about every 30 seconds; presence in the last 90 seconds suppresses a
-new form, so close the desktop session (or let the heartbeat lapse) before
-expecting a phone form for the same session.
+host keeps the synthetic session-update card. The desktop GUI and the CLI/TUI
+send a presence heartbeat about every 30 seconds; presence in the last 90
+seconds suppresses a new form, so close the desktop session or the terminal
+session (or let the heartbeat lapse) before expecting a phone form for the same
+session.
 
 ## The mobile form did not go away
 
@@ -137,6 +177,10 @@ On desktop the note is not a queued session message at all. It is plugin-local
 and visible in the pill/card until you ask, mark it known or dismiss it. It still
 does not interrupt the agent; **Ask agent** is the only action that puts it in
 the composer, and the agent sees it when you send.
+
+In the CLI/TUI, a note produced while the session is open is also plugin-local
+and visible in `/ysk-panel`. Useful and Ask send it as a prompt immediately
+because the terminal has no composer attachment; that starts a main-agent turn.
 
 With `afk` on, the note is a real prompt and does start a main-agent turn. That
 is the delivery mechanism, not an interruption bug.
@@ -172,7 +216,8 @@ question and press send. The attached note and your question go together.
 
 On desktop, **Ask agent** also clears the pending plugin note, so the pill goes
 away immediately. The composer copy is the only delivery, and the agent sees it
-when you send.
+when you send. In the CLI/TUI, **Ask agent** asks for an optional question and
+sends the note immediately; look at the session timeline, not the composer.
 
 ## Cost is higher than expected
 
