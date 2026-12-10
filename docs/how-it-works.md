@@ -105,6 +105,23 @@ afterwards does the global `maxTranscriptChars` head/tail cut apply, with
 unchanged semantics: the opening task (up to 15% or 8000 characters) and the
 most recent work, joined by `[... middle of session omitted ...]`.
 
+Tool inputs and tool outputs pass through `redactSecrets` in `lib.js`
+before any truncation or tail extraction, so a secret at the end of an
+output is removed before the 400-character tail is taken. The redactor
+replaces the value with `[redacted]` (keeping the key or scheme) for common
+shapes: PEM private-key blocks, `Authorization: Bearer|Basic …` headers and
+bare bearer/basic credentials, URLs with embedded passwords, JWTs, known
+token prefixes (`sk-`, `sk-ant-`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`,
+`github_pat_`, `xox[baprs]-`, `AKIA…`, `AIza…`, `npm_…`), and secret-like
+assignments (`password`, `passwd`, `secret`, `token`, `api_key`/`apikey`,
+`access_key`, `private_key`, `client_secret`, including env-style names such
+as `NAME_TOKEN=…` and quoted JSON values). It is best-effort only: unknown
+formats, secrets split or encoded across lines, and sensitive data in
+ordinary prose can still pass through, and the prompt's "never reproduce
+secrets" instruction remains guidance rather than enforcement. `projects`/
+`exclude` scope — checked before the transcript is read — is the real
+boundary.
+
 The side prompt matches the reduced fidelity: a truncated tool input may
 contain exactly the step the observer thinks is missing, so it must never
 claim work was skipped from a truncated input alone. It also tells the

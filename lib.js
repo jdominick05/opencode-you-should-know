@@ -429,6 +429,97 @@ function omittedMarker(omitted) {
   return `[... ${omitted} chars omitted]`
 }
 
+const REDACTED = "[redacted]"
+
+// Values that are placeholders or references rather than secrets: redacting
+// them would destroy useful context without protecting anything.
+const PLACEHOLDER_VALUE =
+  /^(?:none|null|true|false|undefined|redacted|\[redacted\]|bearer|basic|<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|x+|\*+|\.\.\.|…)$/i
+
+function isPlaceholderValue(value) {
+  return PLACEHOLDER_VALUE.test(String(value ?? "").trim())
+}
+
+/**
+ * Best-effort redaction of common secret shapes in tool inputs and outputs,
+ * replacing each secret value with `[redacted]`.
+ *
+ * Covers PEM private-key blocks, `Authorization: Bearer|Basic ...` headers
+ * and bare bearer/basic credentials, URLs with embedded passwords, JWTs,
+ * well-known token prefixes (`sk-`, `sk-ant-`, `ghp_`/`gho_`/`ghu_`/`ghs_`/
+ * `ghr_`, `github_pat_`, `xox[baprs]-`, `AKIA…`, `AIza…`, `npm_…`), and
+ * secret-like key/value assignments (`password`, `passwd`, `secret`,
+ * `token`, `api_key`/`apikey`, `access_key`, `private_key`,
+ * `client_secret`, including env-style names such as `NAME_TOKEN=…` and
+ * quoted JSON values). The key and surrounding syntax are kept.
+ *
+ * This is a safety net, not a guarantee: formats it does not know, secrets
+ * split or encoded across lines, and values in unrecognized shapes can
+ * still pass through. Normal prose is left alone — a word such as "token"
+ * only redacts when it carries a value in one of the shapes above. The
+ * `projects`/`exclude` scope remains the real boundary for which sessions
+ * are read at all.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function redactSecrets(text) {
+  let result = String(text ?? "")
+  if (!result) return result
+
+  // PEM private-key blocks, closed or running to the end of the text.
+  result = result.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    REDACTED,
+  )
+  result = result.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g, REDACTED)
+
+  // Authorization headers: keep the header name and scheme, drop the value.
+  result = result.replace(
+    /(?<pre>[^\w]|^)(?<name>authorization)(?<sep>\s*[:=]\s*)(?<scheme>bearer|basic)\s+(?!\[redacted\])(?<value>[^\s"',;\]]+)/gi,
+    (_match, pre, name, sep, scheme) => `${pre}${name}${sep}${scheme} ${REDACTED}`,
+  )
+
+  // URLs with embedded credentials: keep scheme and host, drop user:password.
+  result = result.replace(
+    /\b([a-z][a-z0-9+.\-]*:\/\/)[^\s/@:"'<>]+:[^\s/@:"'<>]+@/gi,
+    `$1${REDACTED}@`,
+  )
+
+  // Secret-like key/value assignments (the key is kept, the value dropped).
+  // Handles `key=value`, `key: value`, quoted JSON values, and env-style
+  // names ending in a secret keyword (DB_PASSWORD, MY_API_TOKEN, ...).
+  result = result.replace(
+    /(?<pre>[^\w]|^)(?<quote>["']?)(?<key>(?:[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*[_-])?(?:client[_-]?secret|secret[_-]?key|api[_-]?key|access[_-]?key|private[_-]?key|password|passwd|secret|token))(?<quote2>["']?)(?<sep>\s*[:=]\s*)(?:(?<q>["'])(?<qval>[^"'\n]*?)(?<qclose>["'])|(?<val>\$\{[^}]*\}|\[redacted\]|[^\s,;\]}>"']+))/gi,
+    (match, pre, quote, key, quote2, sep, q, qval, qclose, val) => {
+      const value = q !== undefined ? qval : val
+      if (!value || isPlaceholderValue(value)) return match
+      // A bare unquoted word of a few letters is prose ("token: the ..."),
+      // not an assignment value; quoted values are always explicit.
+      if (q === undefined && value.length < 4) return match
+      const head = `${pre}${quote}${key}${quote2}${sep}`
+      return q !== undefined ? `${head}${q}${REDACTED}${qclose}` : `${head}${REDACTED}`
+    },
+  )
+
+  // Bare bearer/basic credentials outside a header.
+  result = result.replace(
+    /\b(bearer|basic)\s+(?!\[redacted\])([A-Za-z0-9\-._~+/=]{8,})/gi,
+    (_match, scheme) => `${scheme} ${REDACTED}`,
+  )
+
+  // JWTs: three base64url segments, the first starting with eyJ.
+  result = result.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, REDACTED)
+
+  // Well-known token prefixes.
+  result = result.replace(
+    /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{8,}|npm_[A-Za-z0-9]{8,})\b/g,
+    REDACTED,
+  )
+
+  return result
+}
+
 /**
  * Truncate to `budget` characters in total, marking the omission with the
  * exact number of dropped characters (`[... N chars omitted]`).
@@ -510,7 +601,8 @@ function capMessageBody(body, headChars, tailChars) {
  *
  * Text and tool parts keep their interleaved order. The most recent
  * `RECENT_TOOL_COUNT` tool calls get the larger input budget and a tail of
- * their output; older calls keep the 400-character input budget. Every
+ * their output; older calls keep the 400-character input budget. Tool inputs
+ * and outputs are passed through `redactSecrets` before any truncation. Every
  * rendered message is capped (head + tail, newest slightly larger) before
  * the global `maxChars` head/tail cut, whose behavior is unchanged.
  *
@@ -562,9 +654,13 @@ export function buildTranscript(messages, options = {}) {
           toolOrdinal += 1
           const input = part.state?.input ?? part.input
           const budget = recent ? RECENT_TOOL_INPUT_CHARS : TOOL_INPUT_CHARS
-          parts.push(`[tool ${part.tool}] ${truncateWithMarker(stringifyToolInput(input), budget)}`)
+          // Redact before truncation/tail extraction, so a secret cannot
+          // ride in on the kept head or tail window.
+          parts.push(
+            `[tool ${part.tool}] ${truncateWithMarker(redactSecrets(stringifyToolInput(input)), budget)}`,
+          )
           if (recent) {
-            const tail = toolOutputTail(toolOutputText(part))
+            const tail = toolOutputTail(redactSecrets(toolOutputText(part)))
             if (tail) parts.push(`[tool ${part.tool} output, tail] ${tail}`)
           }
         }

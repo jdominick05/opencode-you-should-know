@@ -16,6 +16,7 @@ import {
   noteWasIgnored,
   parseNote,
   pillFor,
+  redactSecrets,
   startBackground,
   syntheticText,
 } from "../lib.js"
@@ -268,6 +269,163 @@ test("transcript keeps the start and the end when capped", () => {
   assert.match(transcript, /START/)
   assert.match(transcript, /END/)
   assert.match(transcript, /middle of session omitted/)
+})
+
+test("redactSecrets covers common secret shapes and keeps the key", () => {
+  // Secret-looking fixtures are built at runtime so this source file does
+  // not itself contain a credential shape the privacy scan would report.
+  const dq = String.fromCharCode(34)
+  const sq = String.fromCharCode(39)
+  const pemBlock = [
+    `-----BEGIN RSA PRIVATE${" KEY-----"}`,
+    "abc123",
+    "def456",
+    `-----END RSA PRIVATE${" KEY-----"}`,
+    "after",
+  ].join("\n")
+  const secretCases = [
+    "Authorization: Bearer abcdefghij1234567890 rest",
+    "authorization=Basic dXNlcjpwYXNzd29yZA== next",
+    "curl -H 'Authorization: Bearer sk-live-1234567890abcd'",
+    "the token is Bearer abcdefghij1234567890 here",
+    "Basic dXNlcjpwYXNzd29yZA==",
+    pemBlock,
+    "openai sk-1234567890abcdefghij done",
+    "anthropic sk-ant-api03-1234567890abcd done",
+    `gh ghp_${"1".repeat(20)} done`,
+    `gh gho_${"1".repeat(20)} ghu_${"2".repeat(20)}`,
+    `gh ghs_${"1".repeat(20)} ghr_${"2".repeat(20)}`,
+    `pat github_pat_${"1".repeat(20)}_klm done`,
+    `slack xoxb-${"1".repeat(10)}-abcdefghij done`,
+    `aws ${"AKIA"}${"IOSFODNN7EXAMPLE"} done`,
+    "gcp AIzaSyA1234567890abcdefg done",
+    `npm npm_${"1".repeat(20)} done`,
+    "jwt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3AAAA end",
+    "url https://user:hunter2pass@db.example.com:5432/app end",
+    "password=hunter2pass end",
+    "password: hunter2pass end",
+    `passwd=${sq}hunter2pass${sq} end`,
+    `json {"password": ${dq}hunter2pass${dq}, "user": "sam"}`,
+    "secret=abc123secretvalue",
+    "token: abc123tokenvalue rest",
+    "api_key=abc123apikeyvalue",
+    "apikey: abc123apikeyvalue",
+    "access_key=abc123accessvalue",
+    "private_key=abc123privatevalue",
+    "client_secret=abc123clientvalue",
+    "MY_API_TOKEN=abc123tokenvalue",
+    "DB_PASSWORD=hunter2pass",
+    `password=${dq}hunter2pass${dq}`,
+    "AWS_SECRET_ACCESS_KEY=abc123accessvalue",
+  ]
+  for (const input of secretCases) {
+    const output = redactSecrets(input)
+    assert.match(output, /\[redacted\]/, `expected a redaction in: ${input}`)
+    // The key/scheme context survives; only the value is replaced.
+    if (/^[A-Za-z_"]*?(password|passwd|token|api_key|apikey|access_key|private_key|client_secret|[A-Z_]*TOKEN|[A-Z_]*PASSWORD)/i.test(input)) {
+      assert.match(output, /(password|passwd|token|api_key|apikey|access_key|private_key|client_SECRET|TOKEN|PASSWORD)/i)
+    }
+  }
+
+  // Specific values are gone, not merely surrounded by a marker.
+  assert.equal(redactSecrets("password=hunter2pass end"), "password=[redacted] end")
+  assert.equal(
+    redactSecrets(`{"api_key": ${dq}abc123apikeyvalue${dq}}`),
+    `{"api_key": ${dq}[redacted]${dq}}`,
+  )
+  assert.equal(
+    redactSecrets("https://user:hunter2pass@db.example.com/app"),
+    "https://[redacted]@db.example.com/app",
+  )
+  assert.equal(
+    redactSecrets("Authorization: Bearer abcdefghij1234567890"),
+    "Authorization: Bearer [redacted]",
+  )
+  assert.equal(redactSecrets(""), "")
+})
+
+test("redactSecrets preserves normal prose and placeholders", () => {
+  const preserved = [
+    "The token bucket limits requests and passwords must rotate regularly.",
+    "token_count=42 password_policy=strict",
+    "the password policy requires a token: the docs say so",
+    "skippers gonna skip - this is not a key",
+    "Bearer bonds are not credentials in this sentence about finance.",
+    "token=${OTHER_TOKEN}",
+    "token=[redacted]",
+  ]
+  for (const input of preserved) {
+    assert.equal(redactSecrets(input), input)
+  }
+})
+
+test("transcript redacts secrets in recent tool inputs and output tails", () => {
+  const inputSecret = "sk-inputsecret-1234567890"
+  const outputSecret = "outputsecretvalue123"
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "bash",
+          state: {
+            input: { command: `curl -H "Authorization: Bearer ${inputSecret}" https://example.invalid` },
+            output: `${"x".repeat(500)} RESULT token=${outputSecret}`,
+          },
+        },
+      ],
+    },
+  ])
+
+  assert.doesNotMatch(transcript, new RegExp(inputSecret))
+  assert.doesNotMatch(transcript, new RegExp(outputSecret))
+  assert.match(transcript, /\[tool bash output, tail\]/)
+  assert.match(transcript, /\[redacted\]/)
+  // Redaction happens before the tail/truncation markers are computed.
+  assert.match(transcript, /\[\.\.\. \d+ chars omitted\]/)
+})
+
+test("transcript redaction still truncates long recent inputs, with markers", () => {
+  const hiddenValue = "longinputsecret123456"
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "task",
+          state: { input: { brief: `api_key=${hiddenValue} ${"x".repeat(4000)}` } },
+        },
+      ],
+    },
+  ])
+
+  assert.doesNotMatch(transcript, new RegExp(hiddenValue))
+  assert.match(transcript, /api_key=\[redacted\]/)
+  assert.match(transcript, /\[\.\.\. \d+ chars omitted\]/)
+})
+
+test("transcript never shows older tool outputs, redacted or not", () => {
+  const hiddenValue = "oldoutputsecret123456"
+  const calls = Array.from({ length: 6 }, (_, index) => ({
+    type: "assistant",
+    content: [
+      {
+        type: "tool",
+        tool: "bash",
+        state: {
+          input: { command: `step ${index}` },
+          output: index === 0 ? `OLD-TOKEN=${hiddenValue}` : `output ${index}`,
+        },
+      },
+    ],
+  }))
+  const transcript = buildTranscript(calls)
+
+  assert.doesNotMatch(transcript, new RegExp(hiddenValue))
+  assert.doesNotMatch(transcript, /OLD-TOKEN/)
+  assert.match(transcript, /\[tool bash output, tail\] output 5/)
 })
 
 test("a note with no user message after it was ignored", () => {

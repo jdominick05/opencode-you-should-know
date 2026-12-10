@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-// Deterministic transcript-fidelity demo (#80). It proves the four pieces of
+// Deterministic transcript-fidelity demo (#80). It proves the pieces of
 // the grouped slice without a live observer session: a tail of recent tool
 // outputs, the recent-vs-old tool input budgets with omission markers, the
-// per-message cap, and the side prompt's truncated-input / handled-caveat
-// guidance.
+// per-message cap, secret redaction in tool inputs/outputs, and the side
+// prompt's truncated-input / handled-caveat guidance.
 
 import assert from "node:assert/strict"
 import { SIDE_OBSERVER_PROMPT } from "../index.ts"
@@ -75,7 +75,34 @@ assert.match(newest, /NEWEST-HEAD-TOKEN/)
 assert.doesNotMatch(newest, /NEWEST-MIDDLE-TOKEN/)
 console.log("newest message cap: NEWEST-HEAD-TOKEN kept past the regular 1200-char head")
 
-// 5. Side prompt guidance.
+// 5. Secret-looking values in a recent tool input and output are redacted
+// before truncation/tail extraction, so the secret never reaches the tail.
+const secret = `sk-${"a".repeat(24)}`
+const redactedTranscript = buildTranscript([
+  {
+    type: "assistant",
+    content: [
+      {
+        type: "tool",
+        tool: "bash",
+        state: {
+          input: { command: `deploy --token ${secret}` },
+          output: `${"log ".repeat(140)}API_KEY=${secret} RESULT ok`,
+        },
+      },
+    ],
+  },
+])
+assert.equal(redactedTranscript.includes(secret), false, "the secret must not appear")
+assert.match(redactedTranscript, /\[redacted\]/)
+assert.match(redactedTranscript, /\[\.\.\. \d+ chars omitted\]/)
+for (const line of redactedTranscript.split("\n")) {
+  const at = line.indexOf("[redacted]")
+  if (at >= 0) console.log(`redacted transcript line: ...${line.slice(Math.max(0, at - 60), at + 40)}`)
+}
+console.log("secret redaction: tool input and output tail show [redacted], secret absent")
+
+// 6. Side prompt guidance.
 assert.match(
   SIDE_OBSERVER_PROMPT,
   /A truncated tool input may contain exactly the step you think is missing/,
