@@ -2,37 +2,40 @@
 
 ## State
 
-- Package version: `0.10.2`.
-- `0.10.2` is live on npm and `latest`; the published artifact's SLSA provenance
-  is verified (2026-12-10). The OIDC trusted publisher is active.
+- Package version: `0.11.0`.
+- `0.11.0` is live on npm and `latest`, verified via
+  `npm view opencode-you-should-know version` -> `0.11.0`. The OIDC trusted
+  publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
-  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`. The
-  pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` is at `22f25ae` (Record 0.10.2 live); protected, no direct pushes.
-- The local plugin is `0.10.2`; server code, package and README are synced. The
-  desktop app needs a restart to load the `0.10.2` GUI bundle.
+  `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, and
+  `0.11.0` (live). The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` is at `1df139b` (the `0.11.0` release commit); protected, no direct
+  pushes.
+- The local plugin has the `0.11.0` server and GUI code; package metadata and
+  the README are at `0.11.0`. The desktop app needs a restart to load the
+  `0.11.0` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
 
-## Current slice: CLI/TUI (issue #67, unreleased)
+## What landed (0.11.0)
 
-- Branch `feat/67-cli-tui`; PR #77 is open for review. Do not bump the version
-  in this PR; the feature release is `0.11.0`.
-- Manual CLI/TUI readback is recorded in the PR: `/ysk-panel` rendered the
-  status, tag, title, full explanation and five actions; Useful/Ask delivered,
-  Knew recorded known, Not useful recorded negative, Dismiss cleared neutrally.
-- Adds the `./tui` export (`tui.tsx`, pure `tui-model.js`), a composer status
-  line, `/ysk-panel` (palette and slash), the five note actions, and a 30-second
-  presence heartbeat. The TUI calls `YskRpc` only; the server still owns checks.
-- `settings.js` now accepts `/ysk status` and normalizes a full `/ysk ...` string
+- First-class CLI/TUI panel (issue #67, released in `0.11.0`): the `./tui`
+  export (`tui.tsx`, pure `tui-model.js`), a composer status line showing the
+  same states as the desktop pill, `/ysk-panel` (command palette and slash,
+  with `/ysk-note` as an alias), the five note actions, and a 30-second
+  presence heartbeat. The TUI calls `YskRpc` only; the server still owns
+  checks and never runs a check from the TUI heartbeat.
+- TUI **Useful** and **Ask agent** deliver the note as a prompt immediately
+  (the terminal has no composer-attachment API); **Useful** records a positive
+  example, **Ask** is neutral, **Knew this** records the topic, **Not useful**
+  records a negative example, and **Dismiss** clears without a verdict.
+- `settings.js` accepts `/ysk status` and normalizes a full `/ysk ...` string
   from a TUI host.
-- Tests: 189; new deterministic demo: `node scripts/demo-tui.mjs` ->
-  `RESULT tui ok`. CI runs the demo.
-- Next: finish the real TUI readback, open the PR with the observed evidence,
-  request review, and stop. The owner reserves the merge.
+- Tests: 189; deterministic demo: `node scripts/demo-tui.mjs` ->
+  `RESULT tui ok`. Manual CLI/TUI readback is recorded in PR #77.
 
 ## What landed (0.10.2)
 
@@ -91,11 +94,12 @@
 
 ## Next step
 
-1. Restart the desktop app once to load the `0.10.2` GUI bundle.
-2. 1.0.0: set the release criteria, flip the docs-check early-access marker to
+1. Merge #68 and ship `0.11.1`; then implement #80 and ship `0.12.0`.
+2. Restart the desktop app once to load the `0.11.0` GUI bundle.
+3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
-3. Keep the release docs pass; the handoff is tracked; no direct pushes.
+4. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
@@ -120,8 +124,8 @@
   suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
   bounded by `maxTranscriptChars` and the cadence.
-- Versioning: feature -> minor (`0.10.2` -> `0.11.0`), fix/docs -> patch
-  (`0.10.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- Versioning: feature -> minor (`0.11.0` -> `0.12.0`), fix/docs -> patch
+  (`0.11.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
 - npm trusted publishing via OIDC; no tokens stored; old tokens revoked.
@@ -140,6 +144,7 @@ node scripts/demo-settings.mjs
 node scripts/demo-afk.mjs
 node scripts/demo-note.mjs
 node scripts/demo-memory.mjs
+node scripts/demo-tui.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui
@@ -151,7 +156,7 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.10.2` GUI bundle; the server
+- The desktop app needs a restart to load the `0.11.0` GUI bundle; the server
   plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
