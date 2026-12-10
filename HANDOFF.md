@@ -19,8 +19,11 @@
 
 ## Current slice: CLI/TUI (issue #67, unreleased)
 
-- Branch `feat/67-cli-tui`; PR not open yet. Do not bump the version in this PR;
-  the feature release is `0.11.0`.
+- Branch `feat/67-cli-tui`; PR #77 is open for review. Do not bump the version
+  in this PR; the feature release is `0.11.0`.
+- Manual CLI/TUI readback is recorded in the PR: `/ysk-panel` rendered the
+  status, tag, title, full explanation and five actions; Useful/Ask delivered,
+  Knew recorded known, Not useful recorded negative, Dismiss cleared neutrally.
 - Adds the `./tui` export (`tui.tsx`, pure `tui-model.js`), a composer status
   line, `/ysk-panel` (palette and slash), the five note actions, and a 30-second
   presence heartbeat. The TUI calls `YskRpc` only; the server still owns checks.
