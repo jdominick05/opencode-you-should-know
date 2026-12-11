@@ -2,20 +2,21 @@
 
 ## State
 
-- Package version: `0.17.2` (release in issue #137; publish after merge).
-- `0.17.1` is live on npm and `latest` before this publish, verified via
-  `npm view opencode-you-should-know version` -> `0.17.1` (release in
-  issue #131, PR #132). The OIDC trusted publisher is active.
+- Package version: `0.17.2`.
+- `0.17.2` is live on npm and `latest`, verified via
+  `npm view opencode-you-should-know version` -> `0.17.2` (release in
+  issue #137, PR #138). The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
-  `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, `0.16.0`, `0.17.0`, and
-  `0.17.1` (live); `0.17.2` is the pending release. The pre-scrub
-  `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` points at `1de008e`, which includes the hash-only AFK id map fix
-  (#135, PR #136); protected, no direct pushes.
+  `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, `0.16.0`, `0.17.0`,
+  `0.17.1`, and `0.17.2` (live). The pre-scrub `0.0.0-stage`, `0.1.0` and
+  `0.1.1` are gone.
+- `main` points at `1f7f388`, the `0.17.2` release commit (issue #137,
+  PR #138), which includes the hash-only AFK id map fix (#135, PR #136);
+  protected, no direct pushes.
 - The local plugin has the `0.16.0` server code; package metadata and
-  README are at `0.17.2` pending publish. The desktop app needs a restart
-  to load the `0.17.2` GUI bundle after publish.
+  README are at `0.17.2`. The desktop app needs a restart to load the
+  `0.17.2` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
@@ -284,13 +285,11 @@
 
 ## Next step
 
-1. `1.0.0` is next. `0.17.2` is the current version (publish after this
-   release PR merges); `0.17.1` is live on npm and `latest` before publish
-   (verified by `npm view opencode-you-should-know version` -> `0.17.1`);
-   `0.16.0` completed the Opus issue list (#68–#76), with #76 AFK note ids
-   as the final slice.
-2. Restart the desktop app once to load the `0.17.2` GUI bundle after
-   publish.
+1. `1.0.0` is next. `0.17.2` is live on npm and `latest` (verified by
+   `npm view opencode-you-should-know version` -> `0.17.2`); `0.16.0`
+   completed the Opus issue list (#68–#76), with #76 AFK note ids as the
+   final slice.
+2. Restart the desktop app once to load the `0.17.2` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -386,8 +385,8 @@ npm pack --dry-run
   from doing so. Mixed `0.17.1`/`0.17.2` instances do not guarantee legacy
   note text is gone; restart or upgrade every OpenCode service/plugin
   instance to `0.17.2` before relying on the migration.
-- The desktop app needs a restart to load the `0.17.2` GUI bundle after
-  publish; the server plugin is already reloaded.
+- The desktop app needs a restart to load the `0.17.2` GUI bundle;
+  the server plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
 - The feedback memory is global, not per project, and capped at 12 useful /
