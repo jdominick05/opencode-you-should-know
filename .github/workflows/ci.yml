@@ -32,6 +32,7 @@ jobs:
       - run: node scripts/demo-mobile.mjs
       - run: node scripts/demo-settings.mjs
       - run: node scripts/demo-afk.mjs
+      - run: node scripts/demo-afk-id.mjs
       - run: node scripts/demo-note.mjs
       - run: node scripts/demo-memory.mjs
       - run: node scripts/demo-tui.mjs

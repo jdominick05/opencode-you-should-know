@@ -8,12 +8,13 @@ an RPC (`rpc.ts`), a desktop GUI part (`gui.tsx`), and a prebuilt GUI bundle
 and are tested with plain Node.
 
 - Runtime: Node 24+ for tools; OpenCode 2.4.3 provides `@opencode/plugin`.
-- Tests: `npm test` (241 tests).
+- Tests: `npm test` (257 tests).
 - Demos: `node scripts/demo.mjs` -> `RESULT demo ok`;
   `node scripts/demo-background.mjs` -> `RESULT background ok`;
   `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`;
   `node scripts/demo-settings.mjs` -> `RESULT settings ok`;
   `node scripts/demo-afk.mjs` -> `RESULT afk ok`;
+  `node scripts/demo-afk-id.mjs` -> `RESULT afk-id ok`;
   `node scripts/demo-note.mjs` -> `RESULT note ok`;
   `node scripts/demo-memory.mjs` -> `RESULT memory ok`;
   `node scripts/demo-tui.mjs` -> `RESULT tui ok`;
@@ -41,7 +42,8 @@ A worker owns exactly one issue:
 2. Implement, add the test or demo that proves it, and run the local checks:
    `npm test`, `node scripts/demo.mjs`, `node scripts/demo-background.mjs`,
    `node scripts/demo-mobile.mjs`, `node scripts/demo-settings.mjs`,
-   `node scripts/demo-afk.mjs`, `node scripts/demo-note.mjs`,
+   `node scripts/demo-afk.mjs`, `node scripts/demo-afk-id.mjs`,
+   `node scripts/demo-note.mjs`,
    `node scripts/demo-memory.mjs`, `node scripts/demo-tui.mjs`,
    `node scripts/demo-transcript.mjs`, `node scripts/demo-stale.mjs`,
    `node scripts/demo-based-on.mjs`, `node scripts/demo-good-catch.mjs`,

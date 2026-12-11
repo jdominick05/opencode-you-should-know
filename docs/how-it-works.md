@@ -12,6 +12,7 @@
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
 | AFK demo | `scripts/demo-afk.mjs` | `/ysk afk on` → prompt → mark known → reset |
+| AFK id demo | `scripts/demo-afk-id.mjs` | Note id in prompt → mark-known/feedback by id → line fallback → unknown id refused → present/away wording |
 | Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
 | CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
@@ -89,7 +90,22 @@ single GUI file. Rebuild it with `npm run build:gui`.
    and returns. The main agent uses its own model, context and tools; no
    synthetic item, mobile form, waiting marker or desktop note is created. If
    that prompt fails, the check falls through to the synthetic-note path so the
-   note is not lost.
+   note is not lost. The prompt carries a short generation-tagged note id
+   (`note id: n17-g1` from the bounded in-memory registry in `lib.js`, never
+   persisted) and tells the agent it may pass that id as `{ id }` to
+   `you_should_know_mark_known` / `you_should_know_feedback`, or a distinctive
+   part of the line as `line` — typographic punctuation does not need to be
+   exact. An unknown id (a restart, or another instance delivered the note)
+   is refused with a clear message and records nothing; the line fallback
+   covers it. The generation tag plus a registry-wide monotonic sequence
+   mean an id from a previous plugin lifetime — or from before a session was
+   evicted from the bounded registry — can never alias the new note that
+   happens to reuse its sequence number. The wording is presence-aware: with recent desktop/TUI
+   presence (the 90-second `presence:` key) or a user message in the last few
+   minutes (`hasRecentUserMessage`), the "do not wait for me" away wording is
+   omitted, the prompt says the person is present, and destructive or
+   irreversible actions must be confirmed first; with no recent presence the
+   away wording is kept.
 9. Otherwise, if the session has had client presence in the last 90 seconds
    (desktop GUI or CLI/TUI), the line is recorded in `seen` and the note is
    stored under the session's shared `desktop-note:` key. The check returns
@@ -416,6 +432,11 @@ The plugin uses OpenCode's plugin-scoped storage:
   without it.
 - `presence:<sessionID>`: the last desktop-GUI or CLI/TUI heartbeat, live for
   90 seconds.
+- AFK note ids: a bounded in-memory-only map (per session, at most 50 ids)
+  from a short generation-tagged id (`n17-g1`) to `{ line, tag }`, assigned when a note is
+  delivered in AFK mode (`createNoteIdRegistry` in `lib.js`). It is never
+  written to storage; after a restart the id is unknown and the agent falls
+  back to the line (or a distinctive part of it). No storage schema changes.
 - `form:<formID>`: the stored mobile form used to reconcile replies and cancels.
 
 There is no separate database. Removing the plugin entry stops new checks; the

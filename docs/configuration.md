@@ -103,8 +103,9 @@ keeps the mutation pending for retry and the tool reports failure.
 - **Useful** on desktop or mobile sends the note like **Ask agent** and records
   `useful`.
 - **Not useful** on desktop or mobile records `dismissed`.
-- AFK adds `you_should_know_feedback` with `{ line, verdict }`; the main agent
-  calls it with `useful` after acting or `not_useful` for noise.
+- AFK adds `you_should_know_feedback` with `{ id, verdict }` (the AFK prompt's
+  note id) or `{ line, verdict }`; the main agent calls it with `useful` after
+  acting or `not_useful` for noise.
 - **Knew this** / `you_should_know_mark_known` records `known` and removes the
   line from both feedback views.
 - **Known, good catch** / `you_should_know_feedback` with `known_useful`
@@ -184,13 +185,24 @@ desktop pill or the note itself.
 While it is on, a newly produced note is not posted as a synthetic inbox item
 or a desktop note. Instead the plugin sends one prompt to the note's session:
 
-- the note tag, line and explanation;
-- if you already knew it, call `you_should_know_mark_known` with the exact note
-  line and briefly say so;
+- the note id (`note id: n17-g1`, generation-tagged), tag, line and explanation;
+- if you already knew it, call `you_should_know_mark_known` with the id (or a
+  distinctive part of the line; exact typographic punctuation is not needed)
+  and briefly say so;
 - otherwise, if it is valid and actionable, act on it now without asking, then
   call `you_should_know_feedback` with `useful`;
 - if it is noise or not actionable, call `you_should_know_feedback` with
   `not_useful` and do nothing else.
+
+The prompt adapts to presence. With recent desktop/TUI presence (the 90-second
+presence key) or a user message in the last few minutes, it says the person is
+present and tells the agent to confirm before any destructive or irreversible
+action; with no recent presence it keeps the away wording ("do not wait for
+me"). The id mapping is in-memory only and bounded per session; ids are
+generation-tagged, so an id from a previous plugin lifetime (or from before a
+session was evicted from the bounded registry) can never alias a new note. An
+unknown id (the plugin restarted, or another instance delivered the note)
+records nothing and the agent falls back to a distinctive part of the line.
 
 The main agent answers with its own model, session context and tools. The
 `observerModel` setting still applies only to the observer's separate side call;

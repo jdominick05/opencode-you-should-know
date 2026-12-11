@@ -366,30 +366,65 @@ export function askPrompt(note, extra) {
 
 /**
  * The prompt used by AFK mode. The note is handed to the main agent, which
- * triages it with its own model, session context and tools while the person is
- * away. The exact tool names, line and tag are included so the agent can mark a
- * known topic or record a useful/not-useful verdict.
+ * triages it with its own model, session context and tools. When the AFK
+ * delivery assigned a short generation-tagged note id (`options.id`, for
+ * example `n17-g1`), the prompt carries `note id: n17-g1` and the agent may
+ * pass that id to `you_should_know_mark_known` / `you_should_know_feedback`
+ * instead of
+ * reproducing the exact line; a distinctive part of the line works too and
+ * typographic punctuation does not need to be exact. When the person appears
+ * present (`options.present`: recent desktop/TUI presence or a recent user
+ * message), the prompt drops the away wording and asks the agent to confirm
+ * before any destructive or irreversible action. Without an id or presence
+ * signal the away wording and the exact line/tag JSON are kept.
  *
  * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
+ * @param {string | { id?: unknown, noteId?: unknown, present?: unknown, userPresent?: unknown }} [options]
  */
-export function afkPrompt(note) {
+export function afkPrompt(note, options = {}) {
+  const opts =
+    typeof options === "string"
+      ? { id: options }
+      : options && typeof options === "object"
+        ? options
+        : {}
   const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
   const line = String(note?.line ?? "").trim()
   const explanation = String(note?.explanation ?? "").trim()
   const basis = formatNoteBasis(note)
+  const rawId = opts.id ?? opts.noteId ?? opts.noteID ?? note?.id ?? note?.noteId
+  const id =
+    typeof rawId === "string" || typeof rawId === "number" ? String(rawId).trim() : ""
+  const present = Boolean(opts.present ?? opts.userPresent ?? opts.isPresent)
   const feedback = (verdict) =>
-    `{"line": ${JSON.stringify(line)}, "tag": ${JSON.stringify(tag)}, "verdict": ${JSON.stringify(verdict)}}`
+    id
+      ? `{"id": ${JSON.stringify(id)}, "verdict": ${JSON.stringify(verdict)}}`
+      : `{"line": ${JSON.stringify(line)}, "tag": ${JSON.stringify(tag)}, "verdict": ${JSON.stringify(verdict)}}`
+  const markKnown = id
+    ? `{"id": ${JSON.stringify(id)}}`
+    : JSON.stringify(line)
   return [
-    "The side observer left this note while I am away. Triage it now:",
+    present
+      ? "The side observer left this note. The person appears to be present in this session, so triage it with them:"
+      : "The side observer left this note while I am away. Triage it now:",
     "",
     `**${tag}** \u00b7 ${line}`,
     ...(explanation ? ["", explanation] : []),
     ...(basis ? ["", basis] : []),
+    ...(id ? ["", `note id: ${id}`] : []),
     "",
-    "Decide and act on your own; do not wait for me.",
+    present
+      ? "The person is present in this session. For destructive or irreversible actions, confirm with the person first before proceeding."
+      : "Decide and act on your own; do not wait for me.",
     "",
-    `- If you already knew this, call the you_should_know_mark_known tool with this exact note line: ${JSON.stringify(line)}. Then briefly say it was already known.`,
-    `- Otherwise, if it is valid and actionable, act on it now. After acting, call you_should_know_feedback with ${feedback("useful")}. Do not ask the user; they are away.`,
+    id
+      ? "Pass the note id above to you_should_know_mark_known or you_should_know_feedback, or pass a distinctive part of the line as \"line\" instead; you do not need to reproduce typographic punctuation exactly."
+      : "You may pass a distinctive part of the line to you_should_know_mark_known or you_should_know_feedback; you do not need to reproduce typographic punctuation exactly.",
+    "",
+    `- If you already knew this, call the you_should_know_mark_known tool with ${markKnown}. Then briefly say it was already known.`,
+    present
+      ? `- Otherwise, if it is valid and actionable, act on it now, confirming with the person first before any destructive or irreversible action. After acting, call you_should_know_feedback with ${feedback("useful")}.`
+      : `- Otherwise, if it is valid and actionable, act on it now. After acting, call you_should_know_feedback with ${feedback("useful")}. Do not ask the user; they are away.`,
     `- If it is noise or not actionable, call you_should_know_feedback with ${feedback("not_useful")}, say so, and do nothing else.`,
   ].join("\n")
 }
