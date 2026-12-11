@@ -115,6 +115,18 @@
 - Earlier 0.7.0: mobile forms, desktop presence, custom answers, `/ysk`,
   observer model, AFK, cross-instance lease, per-session/form storage.
 
+## In flight
+
+- Issue #73 (freshness re-check before delivering a note) is on branch
+  `feat/73-note-freshness`, PR #93. A deterministic heuristic re-reads only messages
+  newer than the transcript snapshot before any delivery path; the rule is
+  caveat-safe by default, not keyword-based — only an explicit status note
+  may drop on a merge/check-pass, every other note needs an explicit
+  fix/ack. Drops are persisted (`staleDropped` count plus the last 10
+  notes) and shown by `/ysk memory`; `/ysk reset memory` clears them while
+  `known`/`seen` stay. Demo: `node scripts/demo-stale.mjs` ->
+  `RESULT stale ok`. No version bump; `0.13.0` is a separate release slice.
+
 ## Next step
 
 1. Implement #73–#76, one slice and one release per slice under the
@@ -144,6 +156,10 @@
 - Feedback memory is bounded, local, resettable in-context learning - not
   training, embeddings or a vector store. Strict persistence; a reset cannot be
   resurrected by a stale instance.
+- Freshness drops are a deterministic heuristic, not a model call, and are
+  never silent: `/ysk memory` shows the stale-dropped count and notes. The
+  rule is caveat-safe by default, not keyword-based: a merge or green check
+  alone cannot suppress a note unless it explicitly claimed that status.
 - Sticky desktop notes are plugin-local; one note per session; presence
   suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
@@ -170,6 +186,7 @@ node scripts/demo-note.mjs
 node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs
 node scripts/demo-transcript.mjs
+node scripts/demo-stale.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui

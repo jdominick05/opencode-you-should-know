@@ -240,12 +240,26 @@ sends the note immediately; look at the session timeline, not the composer.
 ## Feedback memory is not what I want
 
 The observer keeps up to 12 useful and 12 dismissed examples, each `tag: line`
-capped at 120 characters. `/ysk memory` shows counts only. `/ysk reset memory`
-clears the feedback entries; `known` and `seen` stay, and `/ysk reset all`
+capped at 120 characters. `/ysk memory` shows counts for those lists, plus the
+stale-dropped count and notes. `/ysk reset memory`
+clears the feedback entries and the stale drops; `known` and `seen` stay, and `/ysk reset all`
 remains settings-only. **Ask agent**, custom mobile text and **Dismiss** are
 neutral and record nothing, so asking for an explanation or clearing a note does
 not teach the observer. Only **Useful**, **Not useful** and AFK `useful`/
 `not_useful` record a verdict.
+
+## A note never appeared
+
+It may have been dropped as stale: the session resolved it after the
+transcript snapshot and before delivery. Drops are visible — run
+`/ysk memory` to see the stale-dropped count and the last dropped notes with
+their `tag: line`. The check is a deterministic heuristic (no extra model
+call): a note drops only when a later block shares its anchor with an
+accepted signal and no unresolved wording. The rule is caveat-safe by
+default, not keyword-based: only a note that explicitly claimed a missing
+status (not merged, never started, is missing, and similar) may drop on a
+merge or check-pass signal; every other note — including a caveat worded
+with no caveat keywords — needs an explicit fix or acknowledgement.
 
 ## A verdict could not be recorded
 

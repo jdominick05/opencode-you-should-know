@@ -16,6 +16,7 @@
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
 | CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
 | Transcript demo | `scripts/demo-transcript.mjs` | Tool output tail → input budgets → message caps → prompt guidance |
+| Stale demo | `scripts/demo-stale.mjs` | Fresh delivered → stale dropped → still-open delivered → caveat merge/fix → memory/reset |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -49,13 +50,39 @@ single GUI file. Rebuild it with `npm run build:gui`.
    - `learn: …` / `tag: …` / `explain: …` → one note.
 6. It dedupes the note against `seen` and `known` (case, whitespace and trailing
    punctuation are ignored).
-7. With `afk` on, this step is replaced: the plugin sends one prompt to the
+7. Freshness re-check, a deterministic heuristic and not a second model call:
+   the side call captures the messages it built the transcript from, and the
+   check now re-reads the session context and compares only the newer
+   messages. `noteLooksResolved` in `lib.js` drops a note only when it has a
+   concrete anchor (a PR/issue reference such as `#77`, a file path such as
+   `lib.js` or `tui.tsx`, or a backticked command) and one later block holds
+   that anchor with a resolution signal and no clear unresolved negation
+   (`still`, `not fixed`, `failed`, `blocked`, `pending`, `never`). The rule
+   is caveat-safe by default, not keyword-based: only a narrow status
+   allowlist may drop on a merge/check-pass signal (`merged`, `ran`,
+   `started`, `completed`, `pushed`, `closed`, `shipped`, `RESULT PASS`,
+   `exit 0`, `green`) — a note that explicitly says something is not
+   merged/started/run/missing/opened/pushed/closed/shipped/pending, such as
+   "PR #77 is not merged" or "the verification never started". Every other
+   note, including a limitation worded with no caveat keyword at all, needs
+   an explicit fix/acknowledgement (`fixed`, `addressed`, `resolved`,
+   `handled`, `mitigated`, `removed`, `no longer`, `acknowledged`,
+   `documented as resolved`) in the later block, because a merge or green
+   check does not prove a limitation is gone: best-effort redaction stays
+   best-effort after its PR merges. A stale note is delivered
+   on no path (no AFK prompt, desktop note, synthetic or mobile note), is not
+   added to `seen`, and is recorded instead: a persisted `staleDropped` count
+   plus the last 10 `{ line, tag, reason, at }` entries, logged as
+   `stale note dropped in <session>` and shown by `/ysk memory`, so a drop is
+   visible rather than silent. Notes with no anchor, no later messages, or
+   only unrelated later text always deliver.
+8. With `afk` on, this step is replaced: the plugin sends one prompt to the
    session with the note and triage instructions, records the line in `seen`,
    and returns. The main agent uses its own model, context and tools; no
    synthetic item, mobile form, waiting marker or desktop note is created. If
    that prompt fails, the check falls through to the synthetic-note path so the
    note is not lost.
-8. Otherwise, if the session has had client presence in the last 90 seconds
+9. Otherwise, if the session has had client presence in the last 90 seconds
    (desktop GUI or CLI/TUI), the line is recorded in `seen` and the note is
    stored under the session's shared `desktop-note:` key. The check returns
    without creating a synthetic item, a waiting marker or a mobile form. The
@@ -65,12 +92,12 @@ single GUI file. Rebuild it with `npm run build:gui`.
    clears its waiting marker and cancels its paired mobile form. If the inbox
    cancel fails, the sticky copy is withdrawn and the next heartbeat retries, so
    the note is not both sticky and queued.
-9. Without desktop presence, it posts the note as a synthetic message with
+10. Without desktop presence, it posts the note as a synthetic message with
    `resume: false` and stores its structured metadata on the item. If
    `mobileForms` is on, it discovers the local service, checks for a registered
    push device (cached for about 60 seconds), and creates one `question` form in
    the same session. No device means no form.
-10. A form reply is mapped without trusting the text: `useful` records a
+11. A form reply is mapped without trusting the text: `useful` records a
     positive example, `ask`/custom text prompt the agent without a verdict,
     `know` records the line in `known` (and removes it from both feedback
     views), `not_useful` records a negative example, and `dismiss` or an empty
@@ -291,9 +318,11 @@ Each check adds the views to the prompt under "Notes this person found useful
 bounded in-context learning: no fine-tuning, embeddings, vector store or
 external memory service. The examples live in local plugin storage and are sent
 to the observer provider with the rest of the prompt. `/ysk memory` shows counts
-only, and `/ysk reset memory` clears the feedback entries without touching
-`known`, `seen` or settings. There is a small per-check token cost, documented
-in [cost](cost.md).
+for the feedback lists, and additionally the stale-dropped count with a short
+`tag: line` for each retained dropped note, so a freshness drop is visible,
+never silent. `/ysk reset memory` clears the feedback entries and the stale
+count and notes without touching `known`, `seen` or settings. There is a small
+per-check token cost, documented in [cost](cost.md).
 
 ## The note contract
 
@@ -327,6 +356,13 @@ The plugin uses OpenCode's plugin-scoped storage:
   views show up to 12 useful and 12 not-useful examples, each `text` capped at
   120 chars. The full-line `key` drives dedupe, moves and known removal; `at`
   keeps the newest verdict and ordering.
+- `staleDropped` (count) and `staleDroppedNotes`: notes dropped by the
+  freshness re-check. The count is the total dropped; the notes keep the last
+  10 `{ line, tag, reason, at }` entries shown by `/ysk memory`. Both are
+  additive fields normalized to `0`/empty when missing from older records,
+  merged across instances (a copy loaded before a memory reset cannot
+  resurrect the pre-reset count or notes), and cleared by
+  `/ysk reset memory` while `known`/`seen` stay.
 - `sessions`: per-session counters (`lastAssistant`, `checks`, `ignored`,
   `skip`, `lastCheckAt`) and check outcome (`lastSuccessAt`, optional
   `lastErrorAt`/`lastError`, `failures`, optional `lastSkipAt`/`skipReason`,
@@ -395,3 +431,10 @@ password from every log and error.
   spend grows with session length. A positive `maxChecks` is an optional hard
   stop. The per-check transcript cap and cadence remain the token controls.
 - The note is capped by the parser, not by a separate severity model.
+- The freshness re-check is a conservative deterministic heuristic, not a
+  model call, and drops are visible in `/ysk memory` (count plus the last 10
+  dropped notes). The rule is caveat-safe by default, not keyword-based: a
+  merge or green check alone can never suppress a note unless the note
+  explicitly claimed that status (not merged, never started, and similar);
+  every other note needs an explicit fix/acknowledgement for its anchor.
+  When in doubt it delivers the note.

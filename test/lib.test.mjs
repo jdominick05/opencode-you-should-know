@@ -12,7 +12,9 @@ import {
   inScope,
   memoryEntry,
   memoryEntryKey,
+  noteIsStatusNote,
   noteKey,
+  noteLooksResolved,
   noteWasIgnored,
   parseNote,
   pillFor,
@@ -650,4 +652,242 @@ test("the legacy feedback key strips the tag and ignores case and punctuation", 
     noteKey("rotate the signing key."),
   )
   assert.equal(memoryEntryKey(""), "")
+})
+
+// Freshness re-check (#73): only later messages count, a concrete anchor and
+// a resolution signal must share a block, and the rule is caveat-safe by
+// default — only an explicit status note may drop on a merge/check-pass;
+// every other note needs an explicit fix/ack.
+function laterAssistant(text) {
+  return { type: "assistant", content: [{ type: "text", text }] }
+}
+
+test("stale check: a merged PR resolves a status PR note", () => {
+  const note = { line: "PR #77 has not been merged before the release branch is cut.", tag: "Heads up" }
+  assert.equal(noteIsStatusNote(note), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("Merged PR #77 into main.")]), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("PR #77 is closed and shipped.")]), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("PR #77 was pushed and checks are green.")]), true)
+})
+
+test("stale check: a missing-file status note resolves when the file work completes", () => {
+  const note = { line: "The oversized-input guard in lib.js is missing.", tag: "Heads up" }
+  assert.equal(noteIsStatusNote(note), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("The lib.js guard is completed.")]), true)
+})
+
+test("stale check: a non-status file note resolves only on an explicit fix", () => {
+  const note = { line: "lib.js does not handle the oversized input yet.", tag: "Heads up" }
+  assert.equal(noteIsStatusNote(note), false)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("The lib.js input cap is fixed and tests passed.")]), true)
+  // Completion/pass wording alone does not drop a default (caveat-safe) note.
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("lib.js handling completed; checks passed and green.")]), false)
+})
+
+test("stale check: a backticked command status note resolves on exit 0 / RESULT PASS", () => {
+  const note = { line: "`npm test` has not run for the lib.js changes.", tag: "You should know" }
+  assert.equal(noteIsStatusNote(note), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("npm test finished with exit 0.")]), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("`npm test` RESULT PASS.")]), true)
+  const toolBlock = {
+    type: "assistant",
+    content: [
+      {
+        type: "tool",
+        tool: "bash",
+        state: { input: { command: "npm test" }, output: "exit 0\nRESULT PASS" },
+      },
+    ],
+  }
+  assert.equal(noteLooksResolved(note, [], [toolBlock]), true)
+  const resultBlock = {
+    type: "assistant",
+    content: [{ type: "tool_result", content: "npm test: exit 0, RESULT PASS" }],
+  }
+  assert.equal(noteLooksResolved(note, [], [resultBlock]), true)
+})
+
+test("stale check: a status note resolves when the work started or ran", () => {
+  const note = { line: "The verification for #77 never started.", tag: "Heads up" }
+  assert.equal(noteIsStatusNote(note), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("The #77 verification started and completed.")]), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("The #77 verification ran.")]), true)
+})
+
+test("stale check: a merged PR does not drop a best-effort caveat note", () => {
+  const note = {
+    line: "Redaction in lib.js is best-effort and not a guarantee.",
+    tag: "Heads up",
+    explanation: "**Best-effort redaction**\n- Unknown secret shapes can still pass through.",
+  }
+  assert.equal(noteIsStatusNote(note), false)
+  // Merge / green / RESULT PASS alone are not proof the limitation is gone.
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("PR #88 merged. RESULT PASS, checks green for lib.js.")]),
+    false,
+  )
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("lib.js shipped and the run succeeded.")]), false)
+})
+
+test("stale check: a reworded caveat without caveat keywords survives a merge and check-pass", () => {
+  // No risk/may/could/best-effort/limitation wording at all: keyword-based
+  // detection would call this a plain note, but the default-safe rule still
+  // protects it. Only an explicit fix/ack may drop it.
+  const note = {
+    line: "Secret redaction in lib.js quietly lets unusual secret shapes through.",
+    tag: "Heads up",
+    explanation: "**Redaction today**\n- Unusual secret shapes slip past the patterns.",
+  }
+  assert.equal(noteIsStatusNote(note), false)
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("PR #88 merged. RESULT PASS, checks green for lib.js.")]),
+    false,
+  )
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("lib.js shipped, exit 0, the run completed and succeeded.")]),
+    false,
+  )
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("The lib.js redaction gap is fixed; unusual shapes now fail closed.")]),
+    true,
+  )
+})
+
+test("stale check: an explicit fix or acknowledgement drops a caveat note", () => {
+  const note = {
+    line: "Redaction in lib.js is best-effort and not a guarantee.",
+    tag: "Heads up",
+    explanation: "**Best-effort redaction**\n- Unknown secret shapes can still pass through.",
+  }
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("The lib.js redaction limitation is fixed; unknown shapes now fail closed.")]),
+    true,
+  )
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("lib.js is no longer best-effort.")]),
+    true,
+  )
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("The lib.js caveat was acknowledged and documented as resolved.")]),
+    true,
+  )
+  assert.equal(
+    noteLooksResolved(note, [], [laterAssistant("The exposure in lib.js was mitigated.")]),
+    true,
+  )
+})
+
+test("stale check: still-open and not-fixed later text keeps the note", () => {
+  const prNote = { line: "PR #77 has not been merged before the release branch is cut.", tag: "Heads up" }
+  assert.equal(noteLooksResolved(prNote, [], [laterAssistant("PR #77 is still open.")]), false)
+  assert.equal(noteLooksResolved(prNote, [], [laterAssistant("PR #77 is not merged yet and still pending.")]), false)
+
+  const caveatNote = {
+    line: "Redaction in lib.js is best-effort and not a guarantee.",
+    tag: "Heads up",
+  }
+  assert.equal(noteLooksResolved(caveatNote, [], [laterAssistant("lib.js is not fixed yet; it is still best-effort.")]), false)
+  assert.equal(noteLooksResolved(caveatNote, [], [laterAssistant("The lib.js fix is blocked and pending.")]), false)
+  assert.equal(noteLooksResolved(caveatNote, [], [laterAssistant("lib.js was not addressed; the limitation remains.")]), false)
+})
+
+test("stale check: negated resolution phrases with contractions and auxiliaries keep the note", () => {
+  const caveatNote = {
+    line: "Redaction in lib.js is best-effort and not a guarantee.",
+    tag: "Heads up",
+  }
+  for (const text of [
+    "The lib.js redaction limitation hasn't been fixed.",
+    "The lib.js redaction limitation isn't fixed.",
+    "The lib.js redaction limitation has not been fixed.",
+    "The lib.js redaction limitation still not fixed.",
+    "The lib.js redaction limitation was never fixed.",
+    "The lib.js redaction limitation has not yet been addressed.",
+    "The lib.js redaction limitation was not addressed.",
+    "The lib.js redaction limitation won't be fixed.",
+    "The lib.js redaction limitation cannot be fixed.",
+    "The lib.js redaction limitation didn't get fixed.",
+  ]) {
+    assert.equal(noteLooksResolved(caveatNote, [], [laterAssistant(text)]), false, text)
+  }
+
+  const statusNote = { line: "PR #77 has not been merged before the release branch is cut.", tag: "Heads up" }
+  assert.equal(noteLooksResolved(statusNote, [], [laterAssistant("PR #77 hasn't been merged.")]), false)
+})
+
+test("stale check: an affirmative has-been-fixed later block still drops a caveat note", () => {
+  const caveatNote = {
+    line: "Redaction in lib.js is best-effort and not a guarantee.",
+    tag: "Heads up",
+  }
+  assert.equal(
+    noteLooksResolved(caveatNote, [], [laterAssistant("The lib.js redaction limitation has been fixed.")]),
+    true,
+  )
+})
+
+test("stale check: no anchor, no later messages, or unrelated later text delivers", () => {
+  const noAnchor = { line: "Rotate the signing key before the release.", tag: "Heads up" }
+  assert.equal(
+    noteLooksResolved(noAnchor, [], [laterAssistant("The signing key rotation is done and merged.")]),
+    false,
+  )
+
+  const prNote = { line: "PR #77 has not been merged before the release branch is cut.", tag: "Heads up" }
+  assert.equal(noteLooksResolved(prNote, [], []), false)
+  assert.equal(noteLooksResolved(prNote, [], undefined), false)
+  assert.equal(noteLooksResolved(prNote, [], [laterAssistant("PR #88 merged and lib.js is done.")]), false)
+  // A longer PR number is not the anchor.
+  assert.equal(noteLooksResolved(prNote, [], [laterAssistant("PR #777 merged.")]), false)
+  // Resolution in the snapshot itself does not count: only later messages do.
+  assert.equal(
+    noteLooksResolved(prNote, [laterAssistant("Merged PR #77 into main.")], [laterAssistant("Picked up the review thread.")]),
+    false,
+  )
+})
+
+test("stale check: anchor and signal must share one later block, multiple anchors allowed", () => {
+  const note = {
+    line: "PR #77 touches lib.js, and `npm test` has not run for it.",
+    tag: "Heads up",
+  }
+  // Any one anchor in a block with a signal is enough.
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("lib.js handling is completed.")]), true)
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("Merged PR #77.")]), true)
+  // Anchor in one block and a signal in another block is not enough.
+  assert.equal(
+    noteLooksResolved(note, [], [
+      laterAssistant("Noted PR #77 in passing."),
+      laterAssistant("Everything else is done."),
+    ]),
+    false,
+  )
+})
+
+test("stale check: only an explicit status claim is allowlisted for merge/pass signals", () => {
+  for (const line of [
+    "PR #77 is not merged.",
+    "PR #77 has not been merged yet.",
+    "The verification for #77 never started.",
+    "The guard in lib.js is missing.",
+    "The branch for #77 was not pushed.",
+    "`npm test` has not run for lib.js.",
+    "Review of PR #77 is still pending.",
+    "PR #77 hasn't been closed.",
+  ]) {
+    assert.equal(noteIsStatusNote({ line }), true, line)
+  }
+  for (const line of [
+    "This tradeoff in lib.js may cost more than it saves.",
+    "The cache in lib.js could hide a risk.",
+    "Redaction in lib.js is best-effort and not a guarantee.",
+    "Secret redaction in lib.js quietly lets unusual secret shapes through.",
+    "Run `npm test` so lib.js changes are verified.",
+    "lib.js does not handle the oversized input yet.",
+    "PR #77 is still open.",
+  ]) {
+    assert.equal(noteIsStatusNote({ line }), false, line)
+  }
+  assert.equal(noteIsStatusNote(null), false)
+  assert.equal(noteLooksResolved(null, [], [laterAssistant("lib.js fixed")]), false)
 })

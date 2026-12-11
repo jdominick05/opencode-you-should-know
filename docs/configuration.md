@@ -76,7 +76,7 @@ config remains the default.
 | `/ysk projects add\|remove\|set <absolute path>` | Change the allowlist. `add` and `remove` keep the other entries; `set` replaces the list with one path. |
 | `/ysk exclude add\|remove\|set <absolute path>` | Change the exclusion list the same way. |
 | `/ysk reset [key\|all]` | Remove one settings override, or all of them, and fall back to the config. This does not clear feedback memory. |
-| `/ysk reset memory` | Clear the useful and dismissed feedback examples; known and seen stay. |
+| `/ysk reset memory` | Clear the useful and dismissed feedback examples and the stale-dropped count and notes; known and seen stay. |
 
 Overrides are versioned under one storage key with an `updatedAt`. Every loaded
 plugin instance re-reads them before a check, so a change applies without a
@@ -118,7 +118,10 @@ in-context examples in the observer prompt, at a small per-check token cost.
 They are local and resettable with `/ysk reset memory`. The reset reads the
 shared state first and reports failure without writing if that read fails, so it
 cannot erase another instance's known/seen entries with a default snapshot.
-`/ysk memory` shows counts only.
+`/ysk memory` shows counts for those lists, plus the stale-dropped count and
+notes: notes dropped by the freshness re-check are listed there as short
+`tag: line` entries (the last 10), never silently swallowed, and the reset
+clears them with the feedback.
 
 ## Mobile forms
 

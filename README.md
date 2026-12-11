@@ -165,7 +165,9 @@ examples in the side prompt with "prefer similar" and "avoid similar" sections,
 so the observer can learn your taste without training, embeddings or another
 service. This is in-context learning only: the examples live in local plugin
 storage, are sent to the same observer provider as the transcript, and can be
-cleared with `/ysk reset memory`.
+cleared with `/ysk reset memory`. The same memory also records notes dropped
+as stale by the freshness re-check — a count plus the last 10 dropped notes,
+shown by `/ysk memory` — and `/ysk reset memory` clears those too.
 
 The pretty pill and card are a desktop GUI part. The mobile app renders the
 server form itself and shows "Needs your input" in the timeline; that layout
@@ -261,7 +263,19 @@ check finishes.
 The side call is stateless and has no tools. It reads a flattened transcript
 capped by `maxTranscriptChars`, plus the bounded `seen`, `useful`, `dismissed`
 and `known` lists, asks for `learn: none` or one note, parses the result, dedupes
-it against `seen`/`known`, and delivers it. When the desktop GUI has the session
+it against `seen`/`known`, and delivers it. Before any delivery (AFK prompt,
+desktop note, or synthetic/mobile note), a deterministic freshness heuristic —
+not a second model call — re-reads the session and compares only the messages
+newer than the transcript snapshot. A note is dropped as stale only when a
+later block shares its anchor (a PR/issue number, a file path, or a backticked
+command) with a resolution signal and no unresolved negation. The rule is
+caveat-safe by default, not keyword-based: only an explicit status note —
+one that says something is not merged/started/run/missing/opened/pushed/
+closed/shipped/pending — may drop on a merge or check-pass signal; every
+other note, however it is worded, needs an explicit fix or acknowledgement,
+so a merge or green check alone never suppresses it. Dropped notes are never
+silent: `/ysk memory` shows the
+stale-dropped count and the last dropped notes. When the desktop GUI has the session
 mounted, the note is stored as plugin-local state and read by the pill/card
 through the RPC. Otherwise it is posted with
 `session.synthetic({ resume: false })` and may create a mobile form.
@@ -292,7 +306,8 @@ through the RPC. Otherwise it is posted with
                                   forms, allowlist/exclude counts, overrides
 /ysk status                       same as /ysk
 /ysk help                         the accepted forms
-/ysk memory                       useful, dismissed, known and seen counts
+/ysk memory                       useful, dismissed, known and seen counts,
+                                  plus the stale dropped count and notes
 /ysk enabled on|off
 /ysk mobileForms on|off
 /ysk afk on|off
@@ -317,9 +332,12 @@ clears every settings override. Invalid values are refused with the accepted
 range and change nothing. Status and confirmations show counts and keys only,
 never a machine path.
 
-`/ysk memory` shows counts only, not the examples or a project path.
-`/ysk reset memory` clears the useful and dismissed examples; `known` and `seen`
-stay, and `reset all` keeps its settings-only meaning instead of silently
+`/ysk memory` shows counts for the feedback lists, not their examples or a
+project path, plus the stale-dropped count and a short `tag: line` for each
+retained dropped note, so a freshness drop is visible.
+`/ysk reset memory` clears the useful and dismissed examples and the stale
+count and notes; `known` and `seen` stay, and `reset all` keeps its
+settings-only meaning instead of silently
 clearing what the observer learned. A reset reads the shared record first and
 reports failure without writing if that read fails, so another instance's known
 or seen entries are not erased.
@@ -437,7 +455,8 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
 | Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. The bounded feedback entries add only a small prompt cost. |
-| Feedback memory is not what I want | Run `/ysk memory` to see the counts, or `/ysk reset memory` to clear the useful/dismissed examples. `Dismiss` and `Ask agent` are neutral and record nothing; only **Useful**, **Not useful** and AFK feedback record a verdict. |
+| Feedback memory is not what I want | Run `/ysk memory` to see the counts and any stale-dropped notes, or `/ysk reset memory` to clear the useful/dismissed examples and stale drops. `Dismiss` and `Ask agent` are neutral and record nothing; only **Useful**, **Not useful** and AFK feedback record a verdict. |
+| A note never appeared | It may have been dropped as stale: the session resolved it after the snapshot. Run `/ysk memory` — dropped notes are listed there with their `tag: line`, never silently swallowed. A merge or green check alone never drops a note unless it explicitly claimed that status (for example, not merged). |
 | A verdict could not be recorded | Plugin storage read or write failed. The pending verdict is kept for retry, the desktop note stays actionable and the feedback tool reports failure instead of success. |
 | `Ask agent` did nothing | On desktop it attaches the note and does not send; type your question and send. In the CLI/TUI it sends the note immediately, so check the session timeline. The pending note clears when the delivery succeeds. |
 
@@ -456,6 +475,7 @@ node scripts/demo-note.mjs
 node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs
 node scripts/demo-transcript.mjs
+node scripts/demo-stale.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

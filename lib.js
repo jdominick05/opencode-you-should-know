@@ -715,6 +715,209 @@ export function noteWasIgnored(messages) {
   return !messages.slice(lastNote + 1).some((message) => message?.type === "user")
 }
 
+const STALE_FILE_EXTENSIONS = new Set([
+  "js",
+  "ts",
+  "tsx",
+  "jsx",
+  "mjs",
+  "cjs",
+  "json",
+  "md",
+  "yml",
+  "yaml",
+  "toml",
+  "css",
+  "html",
+  "py",
+  "go",
+  "rs",
+  "sh",
+  "txt",
+])
+
+// Caveat-safe by default (#73 revision): only a narrow status allowlist may
+// drop on a merge/check-pass signal. A status note explicitly says something
+// is not merged/started/run/missing/opened/pushed/closed/shipped/pending
+// (see `noteIsStatusNote`); only those notes may use these signals, and only
+// with the note anchor in the same later block.
+const STALE_STATUS_SIGNAL =
+  /\b(?:merged|ran|started|completed|pushed|closed|shipped|green)\b|\bexit(?:\s+code)?\s+0\b|\bresult\s+pass(?:ed)?\b/i
+
+// Every other note — including a limitation worded without any caveat
+// keyword — needs an explicit fix/acknowledgement signal. A merged PR or a
+// green check is not proof that a caveat is gone: best-effort redaction
+// stays best-effort after its PR merges, and a reworded caveat must not lose
+// that protection just because it avoids the word "risk".
+const STALE_EXPLICIT_FIX_SIGNAL =
+  /\b(?:fixed|addressed|resolved|handled|mitigated|removed|acknowledged)\b|\bno\s+longer\b|\bdocumented\s+as\s+resolved\b/i
+
+// The narrow status allowlist, matched over the note line plus explanation:
+// a negated participle ("not merged", "never started", "has not run",
+// "hasn't been pushed", "not yet closed"), or a plain pending/missing
+// predicate ("is missing", "is still pending").
+const STALE_STATUS_NOTE =
+  /\b(?:not|never)\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:merged|started|run|opened|pushed|closed|shipped)\b|n['\u2019]t\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:merged|started|run|opened|pushed|closed|shipped)\b|\b(?:is|are|was|were|remains?|still)\s+(?:still\s+)?missing\b|\b(?:is|are|was|were|remains?|still)\s+(?:still\s+)?pending\b/i
+
+// Unresolved wording in the same later block blocks a drop. Beyond the
+// standalone words, this catches negated resolution phrases with contractions
+// and intervening auxiliaries: "hasn't been fixed", "isn't fixed",
+// "has not been fixed", "was not addressed", "won't be merged",
+// "cannot be fixed", "did not get handled", "not yet resolved", "still not
+// fixed" (via `still`), and "never fixed" (via `never`). A negation followed
+// by up to a few words and then a resolution participle counts; that can
+// only make the check deliver more often, never drop more.
+const STALE_RESOLUTION_PARTICIPLES =
+  "fixed|addressed|resolved|handled|mitigated|removed|acknowledged|merged|started|run|pushed|closed|shipped|completed|passed|pass|done|succeeded|green"
+const STALE_UNRESOLVED_SIGNAL = new RegExp(
+  `\\b(?:still|failed|blocked|pending|never)\\b|\\b(?:not|never|cannot)\\s+(?:\\w+\\s+){0,3}?(?:${STALE_RESOLUTION_PARTICIPLES})\\b|n['\u2019]t\\s+(?:\\w+\\s+){0,3}?(?:${STALE_RESOLUTION_PARTICIPLES})\\b`,
+  "i",
+)
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function noteTextOf(note) {
+  if (typeof note === "string") return note
+  if (!note || typeof note !== "object") return ""
+  return [note.line, note.explanation].filter((part) => typeof part === "string").join("\n")
+}
+
+/**
+ * Concrete anchors in a note: PR/issue references (`#77`), file paths
+ * (`lib.js`, `tui.tsx`, `docs/how-it-works.md`) and backticked commands.
+ * Matching is case-insensitive; commands have their whitespace collapsed.
+ */
+function noteAnchors(note) {
+  const text = noteTextOf(note)
+  const anchors = new Set()
+  if (!text) return []
+  for (const match of text.matchAll(/#\d+/g)) anchors.add(match[0].toLowerCase())
+  for (const match of text.matchAll(/\b(?:[A-Za-z0-9_.\-]+\/)*[A-Za-z0-9_\-]+\.([A-Za-z0-9]{2,5})\b/g)) {
+    if (STALE_FILE_EXTENSIONS.has(match[1].toLowerCase())) anchors.add(match[0].toLowerCase())
+  }
+  for (const match of text.matchAll(/`([^`\n]+)`/g)) {
+    const command = collapse(match[1])
+    if (command.length >= 2) anchors.add(command.toLowerCase())
+  }
+  return [...anchors]
+}
+
+function anchorInBlock(anchor, block) {
+  const collapsedBlock = collapse(block)
+  // A file anchor may be preceded by a path separator (`src/lib.js`), and a
+  // PR anchor must not match a longer number (`#777` for `#77`).
+  const trailing =
+    anchor.startsWith("#") ? "(?!\\d)" : anchor.includes(" ") ? "(?![A-Za-z0-9_-])" : "(?![A-Za-z0-9])"
+  const pattern = new RegExp(escapeRegExp(anchor) + trailing, "i")
+  return pattern.test(block) || pattern.test(collapsedBlock)
+}
+
+function freshnessPartBlock(part) {
+  if (typeof part === "string") return part.trim() ? part : ""
+  if (!part || typeof part !== "object") return ""
+  if (part.type === "tool" && typeof part.tool === "string") {
+    const input = part.state?.input ?? part.input
+    return [part.tool, stringifyToolInput(input), toolOutputText(part)]
+      .filter((piece) => typeof piece === "string" && piece.trim())
+      .join("\n")
+  }
+  if (typeof part.text === "string" && part.text.trim()) return part.text
+  if (typeof part.content === "string" && part.content.trim()) return part.content
+  if (Array.isArray(part.content)) {
+    const nested = part.content.map((item) => freshnessPartBlock(item)).filter(Boolean)
+    if (nested.length) return nested.join("\n")
+  }
+  const pieces = []
+  if (typeof part.tool === "string") pieces.push(part.tool)
+  for (const candidate of [part.input, part.state?.input, part.output, part.state?.output, part.error, part.state?.error, part.result, part.state?.result]) {
+    const text = outputTextOf(candidate)
+    if (text) pieces.push(typeof candidate === "string" || typeof candidate === "number" ? text : stringifyToolInput(candidate))
+  }
+  return pieces.filter((piece) => piece && String(piece).trim()).join("\n")
+}
+
+function freshnessBlocks(message) {
+  if (typeof message === "string") return message.trim() ? [message] : []
+  if (!message || typeof message !== "object") return []
+  const blocks = []
+  if (typeof message.text === "string" && message.text.trim()) blocks.push(message.text)
+  if (typeof message.content === "string" && message.content.trim()) blocks.push(message.content)
+  for (const parts of [message.content, message.parts]) {
+    if (!Array.isArray(parts)) continue
+    for (const part of parts) {
+      const block = freshnessPartBlock(part)
+      if (block.trim()) blocks.push(block)
+    }
+  }
+  // Tool-shaped messages that carry their fields directly, not under content.
+  if (!blocks.length && (message.type === "tool" || message.tool)) {
+    const block = freshnessPartBlock({ ...message, type: "tool", tool: typeof message.tool === "string" ? message.tool : "tool" })
+    if (block.trim()) blocks.push(block)
+  }
+  return blocks
+}
+
+/**
+ * Whether a note explicitly claims a missing status: something is not
+ * merged/started/run/missing/opened/pushed/closed/shipped/pending, matched
+ * over the line plus the explanation ("PR #77 is not merged", "the
+ * verification never started", "the file is missing", "not pushed").
+ * This is the only allowlist that may drop on a merge/check-pass signal.
+ * Every other note is caveat-safe by default, however it is worded: a
+ * limitation written without any caveat keyword is still protected.
+ *
+ * @param {{ line?: string, explanation?: string } | string | null | undefined} note
+ * @returns {boolean}
+ */
+export function noteIsStatusNote(note) {
+  return STALE_STATUS_NOTE.test(noteTextOf(note))
+}
+
+/**
+ * Whether a note looks already resolved by the messages that arrived after
+ * the transcript snapshot was taken. This is a deterministic heuristic, not
+ * a model call, and it is caveat-safe by default rather than keyword-based:
+ * a note is stale only when it has a concrete anchor (a PR/issue reference,
+ * a file path or a backticked command) and a single later block contains
+ * that anchor together with an accepted signal, with no clear unresolved
+ * signal in the same block. Notes with no anchor, no later messages, or
+ * only unrelated later text are never stale, so a false negative
+ * (delivering a resolved note) is preferred over a false positive
+ * (dropping a useful one).
+ *
+ * Accepted signals depend on the note kind. A status note (`noteIsStatusNote`)
+ * may drop on a merge/check-pass signal (`merged`, `ran`, `started`,
+ * `completed`, `pushed`, `closed`, `shipped`, `RESULT PASS`, `exit 0`,
+ * `green`) or an explicit fix. Every other note needs an explicit
+ * fix/acknowledgement (`fixed`, `addressed`, `resolved`, `handled`,
+ * `mitigated`, `removed`, `no longer`, `acknowledged`, `documented as
+ * resolved`): a merge or a green check does not prove a limitation is gone,
+ * because best-effort redaction is still best-effort after its PR merges.
+ *
+ * @param {{ line?: string, explanation?: string } | string | null | undefined} note
+ * @param {Array<any>} [snapshotMessages] the messages used for the snapshot
+ * @param {Array<any>} [laterMessages] only the messages newer than the snapshot
+ * @returns {boolean}
+ */
+export function noteLooksResolved(note, snapshotMessages, laterMessages) {
+  void snapshotMessages
+  const anchors = noteAnchors(note)
+  if (!anchors.length) return false
+  if (!Array.isArray(laterMessages) || !laterMessages.length) return false
+  const status = noteIsStatusNote(note)
+  for (const message of laterMessages) {
+    for (const block of freshnessBlocks(message)) {
+      const signalApplies = STALE_EXPLICIT_FIX_SIGNAL.test(block) || (status && STALE_STATUS_SIGNAL.test(block))
+      if (!signalApplies) continue
+      if (STALE_UNRESOLVED_SIGNAL.test(block)) continue
+      if (anchors.some((anchor) => anchorInBlock(anchor, block))) return true
+    }
+  }
+  return false
+}
+
 /**
  * Normalize a Windows or POSIX path for prefix comparison.
  *

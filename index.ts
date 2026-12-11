@@ -18,7 +18,9 @@ import {
   inScope,
   memoryEntry,
   memoryEntryKey,
+  noteIsStatusNote,
   noteKey,
+  noteLooksResolved,
   noteWasIgnored,
   parseNote,
   startBackground,
@@ -117,6 +119,15 @@ type FeedbackEntry = {
   at: number
 }
 
+// One note dropped as already resolved by later messages (#73). Drops are
+// never silent: the bounded list stays visible in `/ysk memory`.
+type StaleDroppedEntry = {
+  line: string
+  tag: string
+  reason: string
+  at: number
+}
+
 type GlobalState = {
   enabled: boolean
   known: string[]
@@ -125,6 +136,15 @@ type GlobalState = {
   // The reset marker lets a stale instance discard feedback it loaded before
   // `/ysk reset memory` instead of merging it back.
   memoryResetAt: number
+  // Notes dropped as already resolved by later messages (#73). Additive and
+  // normalized to 0 when missing, so older stored records keep loading. The
+  // count is the total dropped; `staleDroppedNotes` keeps the last few.
+  staleDropped: number
+  staleDroppedNotes: StaleDroppedEntry[]
+  // Local-only pending stale drops not yet applied to the stored count.
+  // Applied to the stored count under the write lease at persist time, then
+  // cleared; never read from storage and never merged as an absolute counter.
+  staleDroppedDelta: number
 }
 
 type State = GlobalState & {
@@ -135,6 +155,7 @@ type State = GlobalState & {
 type Settings = ReturnType<typeof readSettings>
 
 const FORMS_MAX = 20
+const STALE_DROPPED_MAX = 10
 const DESKTOP_PRESENCE_TTL_MS = 90_000
 const DESKTOP_PRESENCE_PRUNE_MS = 60_000
 const STATE_KEY = "state"
@@ -307,6 +328,9 @@ function defaultState(): State {
     seen: [],
     feedback: [],
     memoryResetAt: 0,
+    staleDropped: 0,
+    staleDroppedNotes: [],
+    staleDroppedDelta: 0,
     sessions: {},
     forms: [],
   }
@@ -529,6 +553,39 @@ function nextFeedbackAt(state: GlobalState): number {
   return Math.max(Date.now(), newest + 1, state.memoryResetAt + 1)
 }
 
+function readStaleDroppedEntry(value: any): StaleDroppedEntry | null {
+  if (typeof value === "string") {
+    const line = value.trim()
+    if (!line) return null
+    return { line, tag: TAG_YOU_SHOULD_KNOW, reason: "already resolved in later messages", at: 0 }
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const line = typeof value.line === "string" ? value.line.trim() : ""
+  if (!line) return null
+  const tag = value.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+  const reason =
+    typeof value.reason === "string" && value.reason.trim()
+      ? value.reason.trim().replace(/\s+/g, " ").slice(0, 160)
+      : "already resolved in later messages"
+  return { line, tag, reason, at: nonNegativeInt(value.at) }
+}
+
+function normalizeStaleDroppedNotes(value: unknown): StaleDroppedEntry[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const entries: StaleDroppedEntry[] = []
+  for (const item of value) {
+    const entry = readStaleDroppedEntry(item)
+    if (!entry) continue
+    const key = `${entry.at}\u0000${entry.tag}\u0000${noteKey(entry.line)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    entries.push(entry)
+  }
+  entries.sort((a, b) => a.at - b.at)
+  return entries.slice(-STALE_DROPPED_MAX)
+}
+
 function readGlobal(value: any): GlobalState {
   const state: GlobalState = {
     enabled: true,
@@ -536,12 +593,31 @@ function readGlobal(value: any): GlobalState {
     seen: [],
     feedback: [],
     memoryResetAt: 0,
+    staleDropped: 0,
+    staleDroppedNotes: [],
+    staleDroppedDelta: 0,
   }
   if (!value || typeof value !== "object") return state
   if (typeof value.enabled === "boolean") state.enabled = value.enabled
   state.known = stringArray(value.known).slice(-KNOWN_MAX)
   state.seen = stringArray(value.seen).slice(-SEEN_MAX)
   state.memoryResetAt = nonNegativeInt(value.memoryResetAt)
+  // Older records have neither field (count 0, no notes). A list-only record
+  // counts its entries; the numeric count wins when both are present.
+  const notesSource = Array.isArray(value.staleDroppedNotes)
+    ? value.staleDroppedNotes
+    : Array.isArray(value.staleDropped)
+      ? value.staleDropped
+      : []
+  state.staleDroppedNotes = normalizeStaleDroppedNotes(notesSource)
+  state.staleDropped =
+    typeof value.staleDropped === "number" && Number.isFinite(value.staleDropped)
+      ? nonNegativeInt(value.staleDropped)
+      : Array.isArray(value.staleDropped)
+        ? value.staleDropped.length
+        : state.staleDroppedNotes.length
+  // `staleDroppedDelta` is deliberately not read: pending increments are
+  // local to the instance that dropped the notes and start at 0 on load.
   state.feedback = normalizeFeedback(readFeedback(value), state.memoryResetAt)
   return state
 }
@@ -566,6 +642,7 @@ function mergeGlobal(
   stored: GlobalState,
   local: GlobalState,
   pending: FeedbackEntry[] = [],
+  applyStaleDelta = false,
 ): GlobalState {
   const known = mergeLines(stored.known, local.known).slice(-KNOWN_MAX)
   const knownKeys = new Set(known.map((line) => noteKey(line)))
@@ -581,8 +658,36 @@ function mergeGlobal(
   const feedback = normalizeFeedback([...stored.feedback, ...pending], memoryResetAt).filter(
     (entry) => !knownKeys.has(entry.key) && !knownKeys.has(memoryEntryKey(entry.text)),
   )
+  // The stale count is never merged as an absolute counter with Math.max:
+  // two instances can each refresh 0, drop a different note, and both must
+  // count. Local pending increments (`staleDroppedDelta`) are applied to the
+  // stored count instead. A stale instance loaded before a memory reset
+  // must not resurrect the pre-reset count, notes, or pending increments.
+  // `applyStaleDelta` is true only on a persist path that writes the merged
+  // record under the lease; there the returned delta is cleared. On a
+  // refresh the merged count already includes the pending delta, and the
+  // returned delta keeps it pending until a persist applies it.
+  const resetByStored = stored.memoryResetAt > local.memoryResetAt
+  const localDelta = resetByStored ? 0 : nonNegativeInt(local.staleDroppedDelta)
+  const staleDropped = nonNegativeInt(stored.staleDropped) + localDelta
+  const staleDroppedDelta = resetByStored || applyStaleDelta ? 0 : localDelta
+  const staleDroppedNotes = resetByStored
+    ? normalizeStaleDroppedNotes(stored.staleDroppedNotes)
+    : normalizeStaleDroppedNotes([
+        ...normalizeStaleDroppedNotes(stored.staleDroppedNotes),
+        ...normalizeStaleDroppedNotes(local.staleDroppedNotes),
+      ])
 
-  return { enabled: local.enabled, known, seen, feedback, memoryResetAt }
+  return {
+    enabled: local.enabled,
+    known,
+    seen,
+    feedback,
+    memoryResetAt,
+    staleDropped,
+    staleDroppedNotes,
+    staleDroppedDelta,
+  }
 }
 
 function readStoredForm(value: any): StoredForm | null {
@@ -719,11 +824,14 @@ async function migrateLegacyState(ctx: any, state: State, stored: any): Promise<
   // Merge known/seen with the latest copy so a concurrent instance's note is
   // not dropped by the migration write.
   const latest = readGlobal(await ctx.storage.get(STATE_KEY))
-  const merged = mergeGlobal(latest, state)
+  const merged = mergeGlobal(latest, state, [], true)
   state.known = merged.known
   state.seen = merged.seen
   state.feedback = merged.feedback
   state.memoryResetAt = merged.memoryResetAt
+  state.staleDropped = merged.staleDropped
+  state.staleDroppedNotes = merged.staleDroppedNotes
+  state.staleDroppedDelta = merged.staleDroppedDelta
   await ctx.storage.set(STATE_KEY, {
     version: STATE_VERSION,
     enabled: state.enabled,
@@ -731,6 +839,8 @@ async function migrateLegacyState(ctx: any, state: State, stored: any): Promise<
     seen: merged.seen,
     feedback: merged.feedback,
     memoryResetAt: merged.memoryResetAt,
+    staleDropped: merged.staleDropped,
+    staleDroppedNotes: merged.staleDroppedNotes,
   })
 }
 
@@ -749,6 +859,9 @@ async function loadState(ctx: any): Promise<State> {
     state.seen = global.seen
     state.feedback = global.feedback
     state.memoryResetAt = global.memoryResetAt
+    state.staleDropped = global.staleDropped
+    state.staleDroppedNotes = global.staleDroppedNotes
+    state.staleDroppedDelta = global.staleDroppedDelta
   }
   try {
     if (stored && typeof stored === "object" && (stored.sessions || stored.forms)) {
@@ -797,6 +910,9 @@ function prune(state: State): void {
   state.known = state.known.slice(-KNOWN_MAX)
   state.seen = state.seen.slice(-SEEN_MAX)
   state.feedback = normalizeFeedback(state.feedback, state.memoryResetAt)
+  state.staleDropped = nonNegativeInt(state.staleDropped)
+  state.staleDroppedNotes = normalizeStaleDroppedNotes(state.staleDroppedNotes)
+  state.staleDroppedDelta = nonNegativeInt(state.staleDroppedDelta)
   state.forms = state.forms.slice(-FORMS_MAX)
   const ids = Object.keys(state.sessions)
   if (ids.length <= SESSIONS_MAX) return
@@ -946,11 +1062,14 @@ export default Plugin.define({
             return
           }
           const pending = [...pendingFeedback.values()]
-          const merged = mergeGlobal(stored, state, pending)
+          const appliedDelta = nonNegativeInt(state.staleDroppedDelta)
+          const merged = mergeGlobal(stored, state, pending, true)
           state.known = merged.known
           state.seen = merged.seen
           state.feedback = merged.feedback
           state.memoryResetAt = merged.memoryResetAt
+          state.staleDropped = merged.staleDropped
+          state.staleDroppedNotes = merged.staleDroppedNotes
           await ctx.storage.set(STATE_KEY, {
             version: STATE_VERSION,
             enabled: state.enabled,
@@ -958,7 +1077,13 @@ export default Plugin.define({
             seen: merged.seen,
             feedback: merged.feedback,
             memoryResetAt: merged.memoryResetAt,
+            staleDropped: merged.staleDropped,
+            staleDroppedNotes: merged.staleDroppedNotes,
           })
+          // The pending increments are applied only now that the write has
+          // succeeded; increments that arrived during the write stay pending.
+          state.staleDroppedDelta = Math.max(0, nonNegativeInt(state.staleDroppedDelta) - appliedDelta)
+          state.staleDropped = merged.staleDropped + state.staleDroppedDelta
           for (const entry of pending) {
             if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
           }
@@ -983,7 +1108,8 @@ export default Plugin.define({
           lease = await acquireMemoryWriteLease()
           const stored = readGlobal(await ctx.storage.get(STATE_KEY))
           const pending = [...pendingFeedback.values()]
-          const merged = mergeGlobal(stored, state, pending)
+          const appliedDelta = nonNegativeInt(state.staleDroppedDelta)
+          const merged = mergeGlobal(stored, state, pending, true)
           await ctx.storage.set(STATE_KEY, {
             version: STATE_VERSION,
             enabled: state.enabled,
@@ -991,11 +1117,16 @@ export default Plugin.define({
             seen: merged.seen,
             feedback: merged.feedback,
             memoryResetAt: merged.memoryResetAt,
+            staleDropped: merged.staleDropped,
+            staleDroppedNotes: merged.staleDroppedNotes,
           })
+          state.staleDroppedDelta = Math.max(0, nonNegativeInt(state.staleDroppedDelta) - appliedDelta)
           state.known = merged.known
           state.seen = merged.seen
           state.feedback = merged.feedback
           state.memoryResetAt = merged.memoryResetAt
+          state.staleDropped = merged.staleDropped + state.staleDroppedDelta
+          state.staleDroppedNotes = merged.staleDroppedNotes
           for (const entry of pending) {
             if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
           }
@@ -1019,6 +1150,9 @@ export default Plugin.define({
         state.seen = merged.seen
         state.feedback = merged.feedback
         state.memoryResetAt = merged.memoryResetAt
+        state.staleDropped = merged.staleDropped
+        state.staleDroppedNotes = merged.staleDroppedNotes
+        state.staleDroppedDelta = merged.staleDroppedDelta
       } catch (error) {
         log(`state refresh failed: ${String(error)}`)
       }
@@ -1029,8 +1163,14 @@ export default Plugin.define({
     function resetFeedbackMemory(): Promise<void> {
       const previousFeedback = state.feedback
       const previousResetAt = state.memoryResetAt
+      const previousStaleDropped = state.staleDropped
+      const previousStaleDroppedNotes = state.staleDroppedNotes
+      const previousStaleDroppedDelta = state.staleDroppedDelta
       const previousPending = new Map(pendingFeedback)
       state.feedback = []
+      state.staleDropped = 0
+      state.staleDroppedNotes = []
+      state.staleDroppedDelta = 0
       pendingFeedback.clear()
       return enqueueStrict(async () => {
         let lease: any = null
@@ -1057,13 +1197,21 @@ export default Plugin.define({
             seen,
             feedback: [],
             memoryResetAt,
+            staleDropped: 0,
+            staleDroppedNotes: [],
           })
           state.known = known
           state.seen = seen
           state.memoryResetAt = memoryResetAt
+          state.staleDropped = 0
+          state.staleDroppedNotes = []
+          state.staleDroppedDelta = 0
         } catch (error) {
           state.feedback = previousFeedback
           state.memoryResetAt = previousResetAt
+          state.staleDropped = previousStaleDropped
+          state.staleDroppedNotes = previousStaleDroppedNotes
+          state.staleDroppedDelta = previousStaleDroppedDelta
           pendingFeedback.clear()
           for (const [key, entry] of previousPending) pendingFeedback.set(key, entry)
           throw error
@@ -1218,6 +1366,8 @@ export default Plugin.define({
             dismissed: feedbackTexts(state, "not_useful"),
             known: state.known,
             seen: state.seen,
+            staleDropped: state.staleDropped,
+            staleDroppedNotes: state.staleDroppedNotes,
           })
         } else if (action.kind === "error") {
           body = formatChange(action, { options, overrides: settings.overrides })
@@ -1817,6 +1967,11 @@ export default Plugin.define({
       attempted: boolean
       note: Note | null
       reason?: SkipReason
+      // The messages used to build the transcript snapshot. Internal only:
+      // the public RPC note schema is unchanged. A shallow copy is captured
+      // before the side call, so messages appended during the call are the
+      // "later" messages for the freshness re-check.
+      snapshotMessages: any[]
     }
 
     async function callSideModel(
@@ -1832,9 +1987,10 @@ export default Plugin.define({
       }
       const session = options.observerModel ? undefined : unwrap(await ctx.session.get({ sessionID }))
       const messages = unwrap(await ctx.session.context({ sessionID })) ?? []
+      const snapshotMessages = Array.isArray(messages) ? messages.slice() : []
       const transcript = buildTranscript(messages, { maxChars: options.maxTranscriptChars })
       if (!transcript.trim()) {
-        return { attempted: false, note: null, reason: "no-context" }
+        return { attempted: false, note: null, reason: "no-context", snapshotMessages }
       }
 
       if (!model) {
@@ -1853,7 +2009,7 @@ export default Plugin.define({
       const fallbackModel = options.observerFallbackModel ?? primaryModel
       if (!primaryModel) {
         log("no model available for the side call")
-        return { attempted: false, note: null, reason: "no-model" }
+        return { attempted: false, note: null, reason: "no-model", snapshotMessages }
       }
 
       const prompt = [
@@ -1894,7 +2050,7 @@ export default Plugin.define({
       }
 
       try {
-        return { attempted: true, note: await attempt(primaryModel, "primary") }
+        return { attempted: true, note: await attempt(primaryModel, "primary"), snapshotMessages }
       } catch (primaryError) {
         // The primary timed out or failed. A fresh lease is required before a
         // fallback attempt, so it gets its own full timeout budget and cannot
@@ -1905,7 +2061,7 @@ export default Plugin.define({
           )
         }
         try {
-          return { attempted: true, note: await attempt(fallbackModel, "fallback") }
+          return { attempted: true, note: await attempt(fallbackModel, "fallback"), snapshotMessages }
         } catch (fallbackError) {
           log(
             `both side calls failed in ${sessionID}: primary=${safeError(primaryError)}, fallback=${safeError(fallbackError)}`,
@@ -2077,6 +2233,43 @@ export default Plugin.define({
         const key = noteKey(note.line)
         if (state.seen.some((line) => noteKey(line) === key) || state.known.some((line) => noteKey(line) === key)) {
           log(`check ${record.checks} in ${sessionID}: duplicate`)
+          return null
+        }
+
+        // Freshness re-check (#73): the session kept moving while the side
+        // call ran, and in AFK mode delivery can be later still. Re-read the
+        // context and compare only the messages newer than the snapshot. No
+        // second model call: `noteLooksResolved` is a deterministic,
+        // caveat-safe-by-default heuristic — only an explicit status note
+        // may drop on a merge or green check; every other note needs an
+        // explicit fix/ack. A failed re-read
+        // delivers the note. A stale note is not delivered and not added to
+        // `seen`; it is recorded in the bounded stale list so the drop stays
+        // visible in `/ysk memory`.
+        let laterMessages: any[] = []
+        try {
+          const fresh = unwrap(await ctx.session.context({ sessionID })) ?? []
+          const snapshotCount = Array.isArray(result.snapshotMessages) ? result.snapshotMessages.length : 0
+          laterMessages =
+            Array.isArray(fresh) && fresh.length > snapshotCount ? fresh.slice(snapshotCount) : []
+        } catch (error) {
+          log(`stale re-check read failed in ${sessionID}: ${safeError(error)}`)
+          laterMessages = []
+        }
+        if (noteLooksResolved(note, result.snapshotMessages ?? [], laterMessages)) {
+          const entry: StaleDroppedEntry = {
+            line: note.line,
+            tag: note.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW,
+            reason: noteIsStatusNote(note)
+              ? "already resolved in later messages"
+              : "addressed in later messages",
+            at: Date.now(),
+          }
+          state.staleDropped = nonNegativeInt(state.staleDropped) + 1
+          state.staleDroppedDelta = nonNegativeInt(state.staleDroppedDelta) + 1
+          state.staleDroppedNotes = normalizeStaleDroppedNotes([...state.staleDroppedNotes, entry])
+          await persistGlobal()
+          log(`stale note dropped in ${sessionID}`)
           return null
         }
 
