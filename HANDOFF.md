@@ -2,24 +2,54 @@
 
 ## State
 
-- Package version: `0.16.0`.
-- `0.16.0` is live on npm and `latest`, verified via
+- Package version: `0.17.0` (release in issue #125; publish after merge).
+- `0.16.0` is live on npm and `latest` before this publish, verified via
   `npm view opencode-you-should-know version` -> `0.16.0` (release in
   issue #113, PR #114). The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
-  `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, and `0.16.0` (live). The
-  pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` points at `1f6d36e`, the `0.16.0` release commit (issue #113,
-  PR #114); protected, no direct pushes.
+  `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, and `0.16.0` (live); `0.17.0`
+  is the pending release. The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1`
+  are gone.
+- `main` points at `0988885`, which includes #121 and #123 (plus the
+  repo-only #117 sync-local tooling); protected, no direct pushes.
 - The local plugin has the `0.16.0` server code; package metadata and
-  README are at `0.16.0`. The desktop app needs a restart to load
-  the `0.16.0` GUI bundle.
+  README are at `0.17.0` pending publish. The desktop app needs a restart to load
+  the `0.17.0` GUI bundle after publish.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone; the Opus issue list (#68–#76) is complete.
+
+## What landed (0.17.0)
+
+- Observer context fidelity (issue #121, PR #122; narrowed-matcher fix
+  issue #123, PR #124; released in `0.17.0`): answers the person gives
+  through a question, form, permission, approval or confirmation tool are
+  the person's own decisions, so they stay in the transcript as
+  `[person answered] …` lines (capped at 400 characters) however many tool
+  calls follow; a normal older tool output is still omitted, and the side
+  prompt treats those lines as authoritative and must not claim the person
+  did not decide something they answered.
+- Repository SHA guidance: the prompt says to verify both SHAs come from
+  the same repository and the same line of history before calling evidence
+  stale: a consumer's pinned dependency revision is what its build uses, so
+  a dependency's `main` moving does not invalidate the consumer's gate, and
+  an A/B comparison is stale only if its two sides differ by more than the
+  change under test. That guidance is prompt-only — there is no extracted
+  `repo@sha` table.
+- Narrowed person-input matcher (#123): `isPersonInputTool` matches only
+  the exact known person-input names after taking the final namespace
+  segment and splitting camelCase/separators, instead of any contained
+  token. Machine-shaped names such as `check_permission` follow the normal
+  recency/tail rules and are never rendered as `[person answered]`.
+- Repo-only tooling since `0.16.0`: the #117 local-install sync
+  (`node tools/sync-local.mjs`, PR #118) copies the package's published
+  files to the local plugin directory; `tools/` stays out of the npm
+  `files` list, so it ships in no release.
+- Deterministic demo: `node scripts/demo-context.mjs` ->
+  `RESULT context ok`.
 
 ## What landed (0.16.0)
 
@@ -207,10 +237,12 @@
 
 ## Next step
 
-1. `1.0.0` is next. `0.16.0` is live on npm and `latest` (verified by
-   `npm view opencode-you-should-know version` -> `0.16.0`), which completes
-   the Opus issue list (#68–#76); #76 AFK note ids was the final slice.
-2. Restart the desktop app once to load the `0.16.0` GUI bundle.
+1. `1.0.0` is next. `0.17.0` is the current version (publish after this
+   release PR merges); `0.16.0` is live on npm and `latest` before publish
+   (verified by `npm view opencode-you-should-know version` -> `0.16.0`),
+   which completes the Opus issue list (#68–#76); #76 AFK note ids was the
+   final slice.
+2. Restart the desktop app once to load the `0.17.0` GUI bundle after publish.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -250,8 +282,12 @@
   `you_should_know_mark_known` / `you_should_know_feedback` accept `{ id }`
   with a distinctive-line fallback, and an unknown id records nothing. The
   AFK prompt wording is presence-aware.
-- Versioning: feature -> minor (`0.16.0` -> `0.17.0`), fix/docs -> patch
-  (`0.16.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- Versioning: feature -> minor (`0.17.0` -> `0.18.0`), fix/docs -> patch
+  (`0.17.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- Person-input tool outputs are durable `[person answered]` lines at any
+  age (400-char cap); only the exact known person-input names qualify
+  (#123), and the side prompt treats them as authoritative. Repository SHA
+  guidance is prompt-only; there is no extracted `repo@sha` table.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
 - npm trusted publishing via OIDC; no tokens stored; old tokens revoked.
@@ -276,6 +312,7 @@ node scripts/demo-transcript.mjs
 node scripts/demo-stale.mjs
 node scripts/demo-based-on.mjs
 node scripts/demo-good-catch.mjs
+node scripts/demo-context.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui
@@ -287,8 +324,8 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.16.0` GUI bundle; the server
-  plugin is already reloaded.
+- The desktop app needs a restart to load the `0.17.0` GUI bundle after
+  publish; the server plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
 - The feedback memory is global, not per project, and capped at 12 useful /
