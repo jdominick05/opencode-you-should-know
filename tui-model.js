@@ -4,7 +4,7 @@
 // Pure helpers for the CLI/TUI part. No JSX and no OpenCode imports, so the
 // status mapping, note view and action order can be tested with plain Node.
 
-import { TAG_HEADS_UP, TAG_YOU_SHOULD_KNOW, pillFor, truncateAtWord } from "./lib.js"
+import { TAG_HEADS_UP, TAG_YOU_SHOULD_KNOW, formatNoteBasis, pillFor, truncateAtWord } from "./lib.js"
 import { askPrompt } from "./mobile.js"
 
 export const TUI_PANEL = "you-should-know.note"
@@ -111,7 +111,7 @@ export function statusView(status, reachable = true) {
  * title; the rest stays intact as the full explanation. A note without a bold
  * title falls back to a clipped line.
  *
- * @param {{ tag?: string, line?: string, explanation?: string } | null | undefined} note
+ * @param {{ tag?: string, line?: string, explanation?: string, basedOnAt?: number } | null | undefined} note
  */
 export function noteView(note) {
   const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
@@ -125,6 +125,7 @@ export function noteView(note) {
     line,
     title: title || "Pending note",
     explanation: body,
+    basis: formatNoteBasis(note),
   }
 }
 
@@ -132,7 +133,7 @@ export function noteView(note) {
  * The prompt the TUI sends to the main agent for Useful and Ask. It reuses the
  * mobile bridge wording so delivery is identical in every client.
  *
- * @param {{ line: string, tag: string, explanation?: string }} note
+ * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
  * @param {string} [question]
  */
 export function notePrompt(note, question = "") {

@@ -1854,6 +1854,36 @@ test("a desktop note is stored in plugin storage with no synthetic note or form"
   }
 })
 
+test("a note carries the snapshot basis through desktop storage and the status RPC", async () => {
+  const sessionID = "ses_note_basis"
+  const newest = Date.UTC(2026, 11, 11, 0, 30, 0)
+  const timed = assistantMessages(8).map((message, index) => ({
+    ...message,
+    time: { created: newest - (7 - index) * 60_000 },
+  }))
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    initialMessages: timed,
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the stored desktop note with its basis")
+
+    const status = await state.rpc.status({ sessionID })
+    assert.equal(status.note?.basedOnAt, newest)
+    assert.equal(desktopRecord(storage, sessionID)?.note?.basedOnAt, newest)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
 test("a prompt does not clear a pending desktop note and the next check is blocked", async () => {
   const sessionID = "ses_desktop_prompt"
   let calls = 0

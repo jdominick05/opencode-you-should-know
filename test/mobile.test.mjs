@@ -555,6 +555,31 @@ test("the form payload uses the field title and description the phone shows", ()
   assert.equal(formPayload({ line: "A plain line.", tag: "You should know" }).fields[0].title, "You should know")
 })
 
+test("the form payload appends the basis line to the description only when present", () => {
+  const basedOnAt = Date.UTC(2026, 11, 11, 0, 30, 0)
+  const withBasis = formPayload({ ...NOTE, basedOnAt })
+  assert.equal(
+    withBasis.fields[0].description,
+    `${NOTE.line}\n\nBased on the session up to 2026-12-11T00:30:00.000Z`,
+  )
+  // The five actions and the rest of the schema are unchanged.
+  assert.deepEqual(withBasis.fields[0].options, ACTION_OPTIONS)
+  assert.equal(withBasis.fields.length, 1)
+  assert.equal(withBasis.fields[0].key, "action")
+  // Without a basis (or with an invalid one) the description is the line only.
+  assert.equal(formPayload(NOTE).fields[0].description, NOTE.line)
+  assert.equal(formPayload({ ...NOTE, basedOnAt: "soon" }).fields[0].description, NOTE.line)
+})
+
+test("the ask and AFK prompts carry the basis line when present", () => {
+  const basedOnAt = Date.UTC(2026, 11, 11, 0, 30, 0)
+  const basis = "Based on the session up to 2026-12-11T00:30:00.000Z"
+  assert.match(askPrompt({ ...NOTE, basedOnAt }), new RegExp(basis.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+  assert.match(afkPrompt({ ...NOTE, basedOnAt }), new RegExp(basis.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+  assert.doesNotMatch(askPrompt(NOTE), /Based on the session/)
+  assert.doesNotMatch(afkPrompt(NOTE), /Based on the session/)
+})
+
 test("answers map exact options and forward custom text as ask", () => {
   assert.equal(answerAction({ action: "useful" }), "useful")
   assert.equal(answerAction({ action: "ask" }), "ask")

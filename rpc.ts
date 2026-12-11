@@ -56,6 +56,7 @@ export const YskRpc = Rpc.define({
               tag: { type: "string" },
               line: { type: "string" },
               explanation: { type: "string" },
+              basedOnAt: { type: "number" },
             },
             required: ["tag", "line"],
             additionalProperties: false,
