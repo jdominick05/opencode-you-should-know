@@ -1,6 +1,6 @@
 # You should know, for OpenCode
 
-[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm&v=0.17.1)](https://www.npmjs.com/package/opencode-you-should-know)
+[![npm](https://img.shields.io/npm/v/opencode-you-should-know?label=npm&v=0.17.2)](https://www.npmjs.com/package/opencode-you-should-know)
 [![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![CI](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml/badge.svg)](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml)
 
@@ -396,7 +396,12 @@ retry with `line` then. Maps written by 0.17.1, whose entries still hold
 the note line, are migrated on the first read or write after upgrade: each
 line is replaced by its hash key and the map is rewritten under the write
 lease, so the old text leaves shared storage instead of surviving until
-pruned. When
+pruned. Upgrade caveat: a still-running 0.17.1 instance can write `{line}`
+entries back into the same shared `afk-note-ids` key after that migration,
+and 0.17.2 cannot prevent an old writer from doing so — mixed
+0.17.1/0.17.2 instances are not a guarantee that legacy note text is gone.
+Restart or upgrade every OpenCode service/plugin instance to 0.17.2 before
+relying on the migration to remove old note text. When
 you appear present (recent desktop/TUI presence or a recent user message),
 the prompt drops the "do not wait for me" wording and tells the agent to
 confirm before destructive or irreversible actions; otherwise it keeps the

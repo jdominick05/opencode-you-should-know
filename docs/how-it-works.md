@@ -514,7 +514,13 @@ The plugin uses OpenCode's plugin-scoped storage:
   dropped, and a valid new-format entry is kept unchanged. The sanitized
   map is rewritten to storage and logs carry no session id or note text; if
   the rewrite fails, the in-memory sanitized snapshot still resolves and
-  the prompt/line fallback are unaffected. `seen`/`known`/feedback already
+  the prompt/line fallback are unaffected. Upgrade caveat: a still-running
+  0.17.1 instance can write `{line}` entries back into the same shared
+  `afk-note-ids` key after that migration, and 0.17.2 cannot prevent an old
+  writer from doing so — mixed 0.17.1/0.17.2 instances do not guarantee
+  legacy note text is gone; restart or upgrade every OpenCode
+  service/plugin instance to 0.17.2 before relying on the migration.
+  `seen`/`known`/feedback already
   persist bounded note lines for dedupe and learning, so the full line
   remains resolvable only through that existing bounded `seen` state;
   `projects`/`exclude` remain the boundary for which sessions are read.
