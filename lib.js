@@ -863,41 +863,52 @@ function toolOutputText(part) {
 
 // Tool names whose output carries the person's own input — a question or
 // form answer, a permission reply, an approval, a confirmation (#120, grouped
-// in #121). Matching is by whole token after splitting camelCase and every
-// non-alphanumeric separator, so namespaced spellings (`opencode.question`,
-// `mcp:ask-user`, `permission_request`, `askUser`) match while look-alikes
-// (`inform`, `format`, `task`) do not.
-const PERSON_INPUT_TOOL_TOKENS = new Set([
+// in #121). Matching is deliberately narrow (#123): only the exact known
+// names below count, compared after taking the final namespace segment (after
+// the last `.`, `:` or `/`) and splitting camelCase/separators, so namespaced
+// spellings (`opencode.question`, `mcp:ask-user`, `askUser`,
+// `permission_request`) match while machine-shaped look-alikes that merely
+// contain a person-input token (`check_permission`, `get_approval_status`,
+// `permission_check`, `check_ask`, `inform`, `format`, `questions`,
+// `confirmed`) do not. A machine tool's output must never be rendered as the
+// person's decision.
+const PERSON_INPUT_TOOL_NAMES = new Set([
   "question",
   "ask",
+  // `ask_user` / `askUser` / `ask-user` / `askuser` compact to this.
+  "askuser",
   "form",
   "permission",
+  "permissionrequest",
+  "requestpermission",
   "approval",
+  "requestapproval",
   "confirm",
-  // Compact spellings with no separator to split on.
-  "askuser",
-  "askquestion",
-  "userquestion",
+  "confirmation",
 ])
 
 /**
- * Whether a tool name carries the person's own input, so its output is a
- * recorded decision rather than ordinary tool output. Pure and total: any
- * non-string or empty value is false.
+ * Whether a tool name is a known person-input tool, so its output is a
+ * recorded decision rather than ordinary tool output. The final namespace
+ * segment is matched exactly (after camelCase/separator splitting), never by
+ * a contained token. Pure and total: any non-string or empty value is false.
  *
  * @param {unknown} name
  * @returns {boolean}
  */
 export function isPersonInputTool(name) {
-  const text = String(name ?? "")
-  if (!text.trim()) return false
-  const tokens = text
+  if (typeof name !== "string") return false
+  const segments = name.trim().split(/[.:/\\]+/).filter(Boolean)
+  if (!segments.length) return false
+  const finalSegment = segments[segments.length - 1]
+  const tokens = finalSegment
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean)
-  return tokens.some((token) => PERSON_INPUT_TOOL_TOKENS.has(token))
+  if (!tokens.length) return false
+  return PERSON_INPUT_TOOL_NAMES.has(tokens.join(""))
 }
 
 function stringifyToolInput(input) {
@@ -923,8 +934,9 @@ function capMessageBody(body, headChars, tailChars) {
  * Text and tool parts keep their interleaved order. The most recent
  * `RECENT_TOOL_COUNT` tool calls get the larger input budget and a tail of
  * their output; older calls keep the 400-character input budget. Person-input
- * tools (`isPersonInputTool`, #121) are the exception: their output is the
- * person's own decision, so it renders as `[person answered] ...` at any age,
+ * tools (`isPersonInputTool`, #121, narrowed in #123) are the exception:
+ * their output is the person's own decision, so it renders as
+ * `[person answered] ...` at any age,
  * capped at `PERSON_ANSWER_CHARS`, while a normal older tool's output stays
  * omitted. Tool inputs
  * and outputs are passed through `redactSecrets` before any truncation. Every

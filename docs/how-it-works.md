@@ -149,10 +149,13 @@ also appends a short tail of the tool outcome right after the input line,
 marked `[tool <name> output, tail]` (the completed call's `state.output`, or
 `state.error` for a failed call), so status lines, exit codes and errors
 survive; older tool calls show no output. Person-input tools are the
-exception (#121, grouping #120): `isPersonInputTool` in `lib.js` recognises
-`question`, `ask`, `form`, `permission`, `approval` and `confirm` by whole
-token, including namespaced and camelCase spellings (`opencode.question`,
-`mcp:ask-user`, `askUser`), and such a call's output — the person's own
+exception (#121, grouping #120): `isPersonInputTool` in `lib.js` matches only
+the exact known names — `question`, `ask`/`ask_user`, `form`, `permission`,
+`permission_request`/`request_permission`, `approval`/`request_approval`,
+`confirm`/`confirmation` — after taking the final namespace segment and
+splitting camelCase/separators (`opencode.question`, `mcp:ask-user`,
+`askUser`), so machine-shaped names such as `check_permission` are not
+person input (#123), and such a call's output — the person's own
 decision — always renders as `[person answered] ...`, head-capped at 400
 characters with the usual omission marker, whatever its age. A normal older
 tool's output stays omitted, and a person answer is never duplicated as an

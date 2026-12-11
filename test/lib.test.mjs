@@ -418,25 +418,55 @@ test("isPersonInputTool covers person-input names and namespaced variants", () =
   const personTools = [
     "question",
     "ask",
+    "ask_user",
+    "askuser",
+    "askUser",
+    "ask-user",
     "form",
     "permission",
+    "permission_request",
+    "request_permission",
+    "permissionRequest",
+    "requestPermission",
     "approval",
+    "request_approval",
+    "requestApproval",
     "confirm",
+    "confirmation",
     "opencode.question",
     "mcp:ask-user",
-    "question_tool",
-    "permission_request",
-    "askUser",
-    "AskUserQuestion",
-    "confirm_dialog",
+    "mcp:request-permission",
     "QUESTION",
     "tools/approval",
   ]
   for (const name of personTools) {
     assert.equal(isPersonInputTool(name), true, `${name} is a person-input tool`)
   }
-  const otherTools = ["bash", "task", "grep", "read", "inform", "format", "confirmed-answer", "questions", ""]
-  // `confirmed-answer` splits to `confirmed`, not `confirm`; whole tokens only.
+  // #123: only the exact known names match. Machine-shaped names that merely
+  // contain a person-input token, look-alikes, and any name outside the known
+  // set are not person input.
+  const otherTools = [
+    "bash",
+    "task",
+    "grep",
+    "read",
+    "inform",
+    "format",
+    "check_permission",
+    "get_approval_status",
+    "permission_check",
+    "check_ask",
+    "opencode.check_permission",
+    "tools/check_permission",
+    "questions",
+    "confirmed",
+    "confirmed-answer",
+    "question_tool",
+    "confirm_dialog",
+    "AskUserQuestion",
+    "question.bash",
+    "",
+  ]
   for (const name of otherTools) {
     assert.equal(isPersonInputTool(name), false, `${name} is not a person-input tool`)
   }
@@ -486,6 +516,60 @@ test("a person answer stays in the transcript after 10 more tool calls", () => {
   // A normal tool output of the same age is still omitted.
   assert.doesNotMatch(transcript, /OLD-NORMAL-OUTPUT/)
   assert.match(transcript, /\[tool bash output, tail\] output 9/)
+})
+
+test("a check_permission output is not a person answer and follows the normal recency rules", () => {
+  const calls = [
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "check_permission",
+          state: { input: { path: "src" }, output: "OLD-MACHINE-PERMISSION-OUTPUT" },
+        },
+        {
+          type: "tool",
+          tool: "bash",
+          state: { input: { command: "step 0" }, output: "output 0" },
+        },
+      ],
+    },
+    ...Array.from({ length: 8 }, (_, index) => ({
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "bash",
+          state: { input: { command: `step ${index + 1}` }, output: `output ${index + 1}` },
+        },
+      ],
+    })),
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "check_permission",
+          state: { input: { path: "src" }, output: "RECENT-MACHINE-PERMISSION-OUTPUT" },
+        },
+        {
+          type: "tool",
+          tool: "bash",
+          state: { input: { command: "step 9" }, output: "output 9" },
+        },
+      ],
+    },
+  ]
+  const transcript = buildTranscript(calls)
+
+  // #123: a machine tool that merely contains the `permission` token is never
+  // rendered as the person's decision, at any age.
+  assert.doesNotMatch(transcript, /\[person answered\]/)
+  // The old machine output follows the normal rule and is omitted...
+  assert.doesNotMatch(transcript, /OLD-MACHINE-PERMISSION-OUTPUT/)
+  // ...while the same tool inside the recent window gets the normal tail.
+  assert.match(transcript, /\[tool check_permission output, tail\] RECENT-MACHINE-PERMISSION-OUTPUT/)
 })
 
 test("a person answer is capped at the person-answer budget, with a marker", () => {
