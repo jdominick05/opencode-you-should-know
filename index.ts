@@ -20,10 +20,13 @@ import {
   inScope,
   memoryEntry,
   memoryEntryKey,
+  mergeAfkNoteIdEntries,
+  normalizeAfkNoteId,
   noteKey,
   noteLooksResolved,
   noteWasIgnored,
   parseNote,
+  resolveAfkNoteId,
   snapshotBasedOnAt,
   startBackground,
   syntheticText,
@@ -125,6 +128,18 @@ type FeedbackEntry = {
   at: number
 }
 
+// One issued AFK note id (#76, #127). The issuing instance assigns the
+// generation-tagged id from its in-memory registry; the entry is also kept in
+// a bounded shared storage map so another instance (or a restarted one) can
+// resolve the exact id for the exact session.
+type AfkNoteIdEntry = {
+  id: string
+  sessionID: string
+  line: string
+  tag: string
+  at: number
+}
+
 // One note dropped as already resolved by later messages (#73). Drops are
 // never silent: the bounded list stays visible in `/ysk memory`.
 type StaleDroppedEntry = {
@@ -177,6 +192,11 @@ const MEMORY_WRITE_KEY = "memory:write"
 const MEMORY_WRITE_TTL_MS = 5_000
 const MEMORY_WRITE_ATTEMPTS = 8
 const MEMORY_WRITE_RETRY_MS = 25
+const AFK_NOTE_IDS_KEY = "afk-note-ids"
+const AFK_NOTE_IDS_WRITE_KEY = "afk-note-ids:write"
+const AFK_NOTE_IDS_WRITE_TTL_MS = 5_000
+const AFK_NOTE_IDS_WRITE_ATTEMPTS = 8
+const AFK_NOTE_IDS_WRITE_RETRY_MS = 25
 
 type Options = {
   enabled: boolean
@@ -962,6 +982,19 @@ async function acquireSettingsWriteLease(): Promise<any> {
   throw new Error("settings write lease is held by another instance")
 }
 
+async function acquireAfkNoteIdsWriteLease(): Promise<any> {
+  for (let attempt = 0; attempt < AFK_NOTE_IDS_WRITE_ATTEMPTS; attempt++) {
+    const lease = await acquireCheckLease(AFK_NOTE_IDS_WRITE_KEY, {
+      ttlMs: AFK_NOTE_IDS_WRITE_TTL_MS,
+    })
+    if (lease) return lease
+    if (attempt + 1 < AFK_NOTE_IDS_WRITE_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, AFK_NOTE_IDS_WRITE_RETRY_MS))
+    }
+  }
+  throw new Error("afk note id write lease is held by another instance")
+}
+
 async function acquireMemoryWriteLease(): Promise<any> {
   for (let attempt = 0; attempt < MEMORY_WRITE_ATTEMPTS; attempt++) {
     const lease = await acquireCheckLease(MEMORY_WRITE_KEY, { ttlMs: MEMORY_WRITE_TTL_MS })
@@ -1058,11 +1091,14 @@ export default Plugin.define({
     // were created before their topic was known and must not be restored
     // alongside `known` after a failed write held them for retry.
     const pendingPostKnown = new Map<string, object>()
-    // AFK note ids (#76) live only in this instance's memory: a note delivered
-    // in AFK mode gets a short generation-tagged id (n17-g1) the prompt hands to
-    // the main agent, and the triage tools resolve it back to the mapped
-    // line/tag. Ids are never persisted; after a restart an id is unknown and
-    // the agent falls back to the line (or a distinctive part of it).
+    // AFK note ids (#76) are issued by this instance's in-memory registry: a
+    // note delivered in AFK mode gets a short generation-tagged id (n17-g1)
+    // the prompt hands to the main agent, and the triage tools resolve it back
+    // to the mapped line/tag. Since #127 each issued id is also persisted to a
+    // bounded shared map (see `persistAfkNoteId` below), so an id delivered by
+    // one instance resolves through another instance or after a restart; the
+    // line (or a distinctive part of it) remains the fallback for an unknown
+    // or pruned id.
     const afkNoteIds = createNoteIdRegistry()
 
     const enqueue = (work: () => Promise<void>, label: string): Promise<void> => {
@@ -1079,6 +1115,54 @@ export default Plugin.define({
         (error) => log(`${label} failed: ${String(error)}`),
       )
       return run
+    }
+
+    // Persist one issued AFK note id to the bounded shared map (#127). The
+    // read-merge-write holds the shared write lease so two instances issuing
+    // at once cannot drop each other's ids, and the merged list keeps only
+    // the last 200 entries. This is best-effort by design: it runs before the
+    // AFK prompt is sent, so a lease, read or write failure is logged (without
+    // a session id or machine path) and swallowed — the prompt still goes
+    // out, the issuing instance still resolves the id from memory, and the
+    // line fallback still covers every other instance.
+    const persistAfkNoteId = (entry: AfkNoteIdEntry): Promise<void> =>
+      enqueue(async () => {
+        let lease: any = null
+        try {
+          lease = await acquireAfkNoteIdsWriteLease()
+          const stored = await ctx.storage.get(AFK_NOTE_IDS_KEY)
+          const merged = mergeAfkNoteIdEntries(stored, entry)
+          await ctx.storage.set(AFK_NOTE_IDS_KEY, { entries: merged })
+        } catch (error) {
+          log(`afk note id persist failed: ${safeError(error)}`)
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`afk note id persist lease release failed: ${safeError(error)}`)
+          }
+        }
+      }, "afk note id save")
+
+    // Resolve an id handed back by the main agent: this instance's in-memory
+    // registry first, then the persisted shared map for the exact session and
+    // exact id. An unknown, pruned or malformed id (or a failed map read)
+    // resolves to null and the caller refuses it, recording nothing and never
+    // falling back to a different note.
+    const resolveIssuedAfkNoteId = async (
+      sessionID: unknown,
+      rawId: unknown,
+    ): Promise<{ line: string; tag: string } | null> => {
+      const inMemory = afkNoteIds.resolve(sessionID, rawId)
+      if (inMemory) return inMemory
+      if (!normalizeAfkNoteId(rawId)) return null
+      try {
+        const stored = await ctx.storage.get(AFK_NOTE_IDS_KEY)
+        return resolveAfkNoteId(stored, sessionID, rawId)
+      } catch (error) {
+        log(`afk note id lookup failed: ${safeError(error)}`)
+        return null
+      }
     }
 
     // Settings live under one versioned key and are applied over the config
@@ -2549,6 +2633,21 @@ export default Plugin.define({
             const present =
               (await desktopPresent(sessionID)) ||
               hasRecentUserMessage([...(result.snapshotMessages ?? []), ...laterMessages])
+            // Persist the issued id before the prompt carries it (#127), so
+            // by the time the agent can answer, any instance (or a restarted
+            // one) already resolves it. Best-effort: a storage failure leaves
+            // the in-memory id and the line fallback working and never stops
+            // the prompt below.
+            const issued = noteId ? afkNoteIds.resolve(sessionID, noteId) : null
+            if (noteId && issued) {
+              await persistAfkNoteId({
+                id: noteId,
+                sessionID,
+                line: issued.line,
+                tag: issued.tag,
+                at: Date.now(),
+              })
+            }
             await ctx.session.prompt({
               sessionID,
               text: afkPrompt(note, { id: noteId || undefined, present }),
@@ -2792,7 +2891,7 @@ export default Plugin.define({
                 }
               }
               if (rawId) {
-                const resolved = afkNoteIds.resolve(context?.sessionID, rawId)
+                const resolved = await resolveIssuedAfkNoteId(context?.sessionID, rawId)
                 if (!resolved) {
                   return {
                     content: `Unknown note id ${JSON.stringify(rawId)} for this session; nothing was recorded. Pass the id from the AFK prompt, or a distinctive part of the note line as "line" instead.`,
@@ -2849,7 +2948,7 @@ export default Plugin.define({
                 }
               }
               if (rawId) {
-                const resolved = afkNoteIds.resolve(context?.sessionID, rawId)
+                const resolved = await resolveIssuedAfkNoteId(context?.sessionID, rawId)
                 if (!resolved) {
                   return {
                     content: `Unknown note id ${JSON.stringify(rawId)} for this session; nothing was recorded. Pass the id from the AFK prompt, or a distinctive part of the note line as "line" instead.`,

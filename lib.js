@@ -18,12 +18,16 @@ export const USEFUL_MAX = 12
 export const DISMISSED_MAX = 12
 export const MEMORY_ENTRY_CHARS = 120
 export const SESSIONS_MAX = 200
-// AFK note ids (#76): short generation-tagged ids (`n17-g1`) handed to the
-// main agent in the AFK prompt so it can pass an id instead of reproducing the exact
-// note line. The id → { line, tag } map is in-memory only and bounded per
-// session; ids are never persisted, and the line/distinctive-part fallback
-// covers a plugin restart.
+// AFK note ids (#76, #127): short generation-tagged ids (`n17-g1`) handed to
+// the main agent in the AFK prompt so it can pass an id instead of reproducing
+// the exact note line. The issuing instance keeps its id → { line, tag } map
+// in memory (bounded per session, never aliasing across generations); the
+// server also persists each issued id to a bounded shared map (`{ id,
+// sessionID, line, tag, at }`, last 200 entries) so another instance, or a
+// restarted one, resolves an id it did not issue. The line/distinctive-part
+// fallback remains for unknown or pruned ids.
 export const AFK_NOTE_IDS_MAX = 50
+export const AFK_NOTE_IDS_PERSISTED_MAX = 200
 // A user message this recent counts as the person being present for the
 // AFK prompt wording (#76), alongside the 90-second desktop/TUI presence key.
 export const RECENT_USER_MESSAGE_MS = 5 * 60_000
@@ -563,14 +567,18 @@ function registryGeneration(value) {
  * …) and remembers the note's `{ line, tag }`; `resolve` maps an id handed
  * back by the main agent (as `{ id }` to `you_should_know_mark_known` /
  * `you_should_know_feedback`) to that line/tag, or returns null for an
- * unknown id. Nothing is persisted.
+ * unknown id. The registry itself is memory-only; `index.ts` additionally
+ * persists each issued id to the bounded shared map below (#127) so a
+ * different instance can resolve it.
  *
  * Ids cannot alias across registry resets: the sequence is monotonic across
  * the whole registry (evicting a session never restarts its numbering), and
  * the generation tag is unique per registry instance, so an id from a
  * previous plugin lifetime — or a bare sequence with no generation — never
- * resolves here and the agent falls back to passing the line (or a
- * distinctive part of it). Each session keeps at most
+ * resolves *here* and never aliases the note that reuses its sequence number
+ * (the persisted map keys on the exact generation-tagged id, so it cannot
+ * either); the agent falls back to passing the line (or a distinctive part of
+ * it) for an id no map knows. Each session keeps at most
  * `options.maxPerSession` ids (the oldest are evicted), and the registry
  * keeps at most `options.maxSessions` sessions (the oldest session is
  * evicted whole).
@@ -645,6 +653,117 @@ export function createNoteIdRegistry(options = {}) {
       return resolve(sessionID, id) !== null
     },
   }
+}
+
+/**
+ * One persisted AFK note-id entry (`{ id, sessionID, line, tag, at }`), or
+ * null when the value cannot name an issued note. The id must normalize to a
+ * generation-tagged id, the session and line must be non-empty strings, and
+ * an unknown tag reads as `You should know` (the same coercion the registry
+ * applies). A missing or invalid `at` reads as 0, which prunes first.
+ *
+ * @param {unknown} value
+ * @returns {{ id: string, sessionID: string, line: string, tag: string, at: number } | null}
+ */
+function readAfkNoteIdEntry(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const id = normalizeAfkNoteId(value.id)
+  const sessionID = typeof value.sessionID === "string" ? value.sessionID.trim() : ""
+  const line = typeof value.line === "string" ? value.line.trim() : ""
+  if (!id || !sessionID || !line) return null
+  const tag = value.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+  const at =
+    typeof value.at === "number" && Number.isFinite(value.at)
+      ? Math.max(0, Math.round(value.at))
+      : 0
+  return { id, sessionID, line, tag, at }
+}
+
+function afkNoteIdList(value) {
+  if (Array.isArray(value)) return value
+  if (value && typeof value === "object" && Array.isArray(value.entries)) return value.entries
+  return []
+}
+
+/**
+ * Normalize a persisted AFK note-id map to its bounded entry list: valid
+ * entries only, deduped by exact session + id (the newest `at` wins, and a
+ * later entry wins an exact tie), ordered oldest first, pruned to the last
+ * `options.max` entries (default `AFK_NOTE_IDS_PERSISTED_MAX`, 200). Accepts
+ * the stored array directly or an `{ entries }` wrapper; anything else is an
+ * empty map, so an older or foreign record loads as no ids rather than
+ * failing. Pruned ids are simply absent: they never resolve to another note.
+ *
+ * @param {unknown} value
+ * @param {{ max?: number }} [options]
+ * @returns {Array<{ id: string, sessionID: string, line: string, tag: string, at: number }>}
+ */
+export function normalizeAfkNoteIdEntries(value, options = {}) {
+  const max =
+    typeof options?.max === "number" && Number.isFinite(options.max) && options.max > 0
+      ? Math.max(1, Math.round(options.max))
+      : AFK_NOTE_IDS_PERSISTED_MAX
+  const byKey = new Map()
+  for (const item of afkNoteIdList(value)) {
+    const entry = readAfkNoteIdEntry(item)
+    if (!entry) continue
+    const key = `${entry.sessionID}\u0000${entry.id}`
+    const previous = byKey.get(key)
+    if (!previous || entry.at >= previous.at) byKey.set(key, entry)
+  }
+  const sequenceOf = (entry) => Number(entry.id.slice(1, entry.id.indexOf("-"))) || 0
+  const ordered = [...byKey.values()].sort(
+    (a, b) =>
+      a.at - b.at ||
+      a.sessionID.localeCompare(b.sessionID) ||
+      sequenceOf(a) - sequenceOf(b) ||
+      a.id.localeCompare(b.id),
+  )
+  return ordered.slice(-max)
+}
+
+/**
+ * Merge newly issued entries into a persisted AFK note-id map as one
+ * read-merge-write step: existing entries are re-read from `existing`, the
+ * incoming entry (or entries) are added, and the bounded result keeps the
+ * last `options.max` ids, pruning the oldest. Concurrent instances each
+ * merge against the freshly read map under the server's write lease, so one
+ * instance's write never drops another's just-issued id.
+ *
+ * @param {unknown} existing
+ * @param {unknown} incoming one entry or an array of entries
+ * @param {{ max?: number }} [options]
+ * @returns {Array<{ id: string, sessionID: string, line: string, tag: string, at: number }>}
+ */
+export function mergeAfkNoteIdEntries(existing, incoming, options = {}) {
+  const additions = Array.isArray(incoming) ? incoming : [incoming]
+  return normalizeAfkNoteIdEntries([...afkNoteIdList(existing), ...additions], options)
+}
+
+/**
+ * Resolve a generation-tagged AFK note id against a persisted map by exact
+ * session and exact (normalized) id, returning the mapped `{ line, tag }` or
+ * null. There is deliberately no fallback to a different note: an unknown,
+ * pruned, bare-sequence, or other-session id is null and the caller records
+ * nothing. No generation check against the current registry applies here —
+ * the exact id (generation included) is the key, which is what stops a
+ * restarted registry's reused sequence number from aliasing this entry.
+ *
+ * @param {unknown} value the persisted map (array or `{ entries }`)
+ * @param {unknown} sessionID
+ * @param {unknown} id
+ * @returns {{ line: string, tag: string } | null}
+ */
+export function resolveAfkNoteId(value, sessionID, id) {
+  const normalized = normalizeAfkNoteId(id)
+  const session = String(sessionID ?? "")
+  if (!normalized || !session) return null
+  for (const entry of normalizeAfkNoteIdEntries(value)) {
+    if (entry.sessionID === session && entry.id === normalized) {
+      return { line: entry.line, tag: entry.tag }
+    }
+  }
+  return null
 }
 
 /**

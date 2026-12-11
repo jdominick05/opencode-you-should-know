@@ -1945,6 +1945,269 @@ test("an unknown AFK note id is refused by both tools and records nothing", asyn
   }
 })
 
+function storedAfkNoteIdEntries(storage) {
+  return storage.values.get("afk-note-ids")?.entries ?? []
+}
+
+test("an AFK note id issued by one instance resolves through another instance sharing storage", async () => {
+  const sessionID = "ses_afk_id_cross_instance"
+  const storage = memoryStorage()
+  const first = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardownFirst = await plugin.setup(first.ctx)
+  let teardownSecond
+  try {
+    await first.state.hook({ sessionID })
+    await until(() => first.state.prompts.length === 1, "the AFK prompt from the first instance")
+    const id = first.state.prompts[0].text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
+    assert.ok(id, "the AFK prompt must carry a note id")
+    await until(
+      () => storedAfkNoteIdEntries(storage).some((entry) => entry.id === id && entry.sessionID === sessionID),
+      "the persisted AFK note id",
+    )
+    assert.deepEqual(
+      storedAfkNoteIdEntries(storage).find((entry) => entry.id === id),
+      { id, sessionID, line: NOTE_LINE, tag: "Heads up", at: storedAfkNoteIdEntries(storage)[0].at },
+      "the persisted entry carries the exact line and tag",
+    )
+    await until(
+      async () => (await first.state.rpc.status({ sessionID })).checking === false,
+      "the first instance check to finish",
+    )
+
+    // A second live instance over the same storage has its own empty
+    // in-memory registry, so resolution must come from the persisted map.
+    const second = makeContext({
+      storage,
+      options: { every: 2, minMessages: 2, afk: true },
+      generate: async () => NOTE_RAW,
+    })
+    teardownSecond = await plugin.setup(second.ctx)
+
+    // known_useful by id through the second instance keeps the mapped tag.
+    const knownUseful = await second.state.tools.you_should_know_feedback.execute(
+      { id, verdict: "known_useful" },
+      { sessionID },
+    )
+    assert.match(knownUseful.content, new RegExp(`Recorded known_useful: ${NOTE_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
+    await until(() => storedLines(storage, "known").includes(NOTE_LINE), "the known line via the second instance")
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      "the known_useful example with the mapped tag via the second instance",
+    )
+
+    // The same persisted id also resolves for plain mark-known, which then
+    // removes the feedback example as usual.
+    const known = await second.state.tools.you_should_know_mark_known.execute({ id }, { sessionID })
+    assert.match(known.content, /Noted as known:/)
+    await until(() => storedLines(storage, "useful").length === 0, "plain known removing the example")
+
+    // The exact-session rule still applies to the persisted map.
+    const knownBefore = clone(storage.values.get("state")?.known ?? [])
+    const wrongSession = await second.state.tools.you_should_know_mark_known.execute(
+      { id },
+      { sessionID: "ses_afk_id_other_session" },
+    )
+    assert.match(wrongSession.content, new RegExp(`Unknown note id "${id.replace("-", "\\-")}"`))
+    assert.deepEqual(storage.values.get("state")?.known ?? [], knownBefore)
+
+    // The issuing instance still resolves its own id from memory.
+    const own = await first.state.tools.you_should_know_feedback.execute({ id, verdict: "useful" }, { sessionID })
+    assert.match(own.content, /Recorded useful:/)
+  } finally {
+    if (teardownSecond) await teardownSecond()
+    await teardownFirst()
+    await removeLease(sessionID)
+  }
+})
+
+test("an AFK note id resolves through a fresh registry after restart without aliasing the new note", async () => {
+  const sessionID = "ses_afk_id_restart"
+  const storage = memoryStorage()
+  const first = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardownFirst = await plugin.setup(first.ctx)
+  let teardownSecond
+  try {
+    await first.state.hook({ sessionID })
+    await until(() => first.state.prompts.length === 1, "the AFK prompt before restart")
+    const oldId = first.state.prompts[0].text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
+    assert.ok(oldId, "the AFK prompt must carry a note id")
+    await until(
+      async () => (await first.state.rpc.status({ sessionID })).checking === false,
+      "the first check to finish",
+    )
+    await teardownFirst()
+
+    // A fresh setup is a new registry generation: its first id reuses the
+    // sequence number but must never alias the pre-restart note.
+    const second = makeContext({
+      storage,
+      options: { every: 2, minMessages: 2, afk: true },
+      generate: async () => NOTE_RAW_2,
+    })
+    teardownSecond = await plugin.setup(second.ctx)
+    // The forced check tool: the loaded session record already counts the
+    // first instance's messages, so an idle-hook check would skip on cadence.
+    await second.state.tools.you_should_know_check.execute({}, { sessionID })
+    await until(() => second.state.prompts.length === 1, "the AFK prompt after restart")
+    const newId = second.state.prompts[0].text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
+    assert.ok(newId, "the restarted AFK prompt must carry a note id")
+    assert.match(newId, /^n1-[a-z0-9]+$/, "the sequence restarts with the new registry")
+    assert.notEqual(newId, oldId, "the generation tag differs, so the exact ids differ")
+    await until(
+      async () => (await second.state.rpc.status({ sessionID })).checking === false,
+      "the restarted check to finish",
+    )
+
+    // The pre-restart id resolves through the restarted instance to its own
+    // original line/tag (known_useful: known plus a useful example).
+    const oldResult = await second.state.tools.you_should_know_feedback.execute(
+      { id: oldId, verdict: "known_useful" },
+      { sessionID },
+    )
+    assert.match(oldResult.content, /Recorded known_useful: Rotate the signing key/)
+    await until(() => storedLines(storage, "known").includes(NOTE_LINE), "the pre-restart line marked known")
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      "the pre-restart useful example with its tag",
+    )
+    assert.equal(
+      storedLines(storage, "known").includes(NOTE_LINE_2),
+      false,
+      "the old id must not alias the new note",
+    )
+
+    // The new generation's id resolves to the new note with its own tag.
+    const newResult = await second.state.tools.you_should_know_feedback.execute(
+      { id: newId, verdict: "useful" },
+      { sessionID },
+    )
+    assert.match(newResult.content, /Recorded useful: The mobile bridge/)
+    await until(
+      () => storedLines(storage, "useful").includes(`You should know: ${NOTE_LINE_2}`),
+      "the new note's useful example with its tag",
+    )
+  } finally {
+    if (teardownSecond) await teardownSecond()
+    await removeLease(sessionID)
+  }
+})
+
+test("an AFK note id storage failure does not break the prompt, in-memory resolution or the line fallback", async () => {
+  const sessionID = "ses_afk_id_storage_failure"
+  const storage = memoryStorage()
+  let failAfkWrites = true
+  let failAfkReads = false
+  const originalGet = storage.get.bind(storage)
+  const originalSet = storage.set.bind(storage)
+  storage.get = async (key) => {
+    if (key === "afk-note-ids" && failAfkReads) throw new Error("afk note id map unavailable")
+    return originalGet(key)
+  }
+  storage.set = async (key, value) => {
+    if (key === "afk-note-ids" && failAfkWrites) throw new Error("afk note id map unavailable")
+    return originalSet(key, value)
+  }
+  const { ctx, state } = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt despite the storage failure")
+    const id = state.prompts[0].text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
+    assert.ok(id, "the AFK prompt must still carry its note id")
+    assert.equal(storage.values.get("afk-note-ids"), undefined, "the failed write stored nothing")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the check to finish",
+    )
+
+    // Even with reads failing too, the issuing instance resolves from memory.
+    failAfkReads = true
+    const known = await state.tools.you_should_know_mark_known.execute({ id }, { sessionID })
+    assert.match(known.content, /Noted as known: Rotate the signing key/)
+    await until(() => storedLines(storage, "known").includes(NOTE_LINE), "the known line from memory resolution")
+
+    // And the line fallback records as before.
+    const feedback = await state.tools.you_should_know_feedback.execute(
+      { line: NOTE_LINE, verdict: "useful", tag: "Heads up" },
+      { sessionID },
+    )
+    assert.match(feedback.content, /Recorded useful:/)
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      "the line-fallback useful example",
+    )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a pruned persisted AFK note id is refused while surviving persisted ids still resolve", async () => {
+  const sessionID = "ses_afk_id_pruned"
+  const seeded = Array.from({ length: 200 }, (_, index) => ({
+    id: `n${index + 1}-gseed`,
+    sessionID,
+    line: `Seeded note number ${index + 1}.`,
+    tag: "Heads up",
+    at: index + 1,
+  }))
+  const storage = memoryStorage({ "afk-note-ids": { entries: seeded } })
+  const { ctx, state } = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    const id = state.prompts[0].text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
+    assert.ok(id, "the AFK prompt must carry a note id")
+    await until(
+      () => storedAfkNoteIdEntries(storage).some((entry) => entry.id === id),
+      "the newly issued id merged into the persisted map",
+    )
+    const entries = storedAfkNoteIdEntries(storage)
+    assert.equal(entries.length, 200, "the persisted map stays at its bound")
+    assert.equal(
+      entries.some((entry) => entry.id === "n1-gseed"),
+      false,
+      "issuing one more id prunes the oldest persisted entry",
+    )
+
+    const knownBefore = clone(storage.values.get("state")?.known ?? [])
+    const refused = await state.tools.you_should_know_mark_known.execute({ id: "n1-gseed" }, { sessionID })
+    assert.match(refused.content, /Unknown note id "n1-gseed"/)
+    assert.match(refused.content, /nothing was recorded/)
+    assert.deepEqual(storage.values.get("state")?.known ?? [], knownBefore)
+
+    const surviving = await state.tools.you_should_know_feedback.execute(
+      { id: "n200-gseed", verdict: "useful" },
+      { sessionID },
+    )
+    assert.match(surviving.content, /Recorded useful: Seeded note number 200\./)
+    await until(
+      () => storedLines(storage, "useful").includes("Heads up: Seeded note number 200."),
+      "the surviving persisted entry's useful example with its tag",
+    )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
 test("the AFK prompt keeps the away wording without recent presence", async () => {
   const sessionID = "ses_afk_away_wording"
   const { ctx, state } = makeContext({

@@ -12,7 +12,7 @@
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
 | AFK demo | `scripts/demo-afk.mjs` | `/ysk afk on` → prompt → mark known → reset |
-| AFK id demo | `scripts/demo-afk-id.mjs` | Note id in prompt → mark-known/feedback by id → line fallback → unknown id refused → present/away wording |
+| AFK id demo | `scripts/demo-afk-id.mjs` | Note id in prompt → mark-known/feedback by id → line fallback → unknown id refused → restart and cross-instance resolution from the persisted id map → present/away wording |
 | Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
 | CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
@@ -92,17 +92,24 @@ single GUI file. Rebuild it with `npm run build:gui`.
    synthetic item, mobile form, waiting marker or desktop note is created. If
    that prompt fails, the check falls through to the synthetic-note path so the
    note is not lost. The prompt carries a short generation-tagged note id
-   (`note id: n17-g1` from the bounded in-memory registry in `lib.js`, never
-   persisted) and tells the agent it may pass that id as `{ id }` to
+   (`note id: n17-g1` from the bounded in-memory registry in `lib.js`) and
+   tells the agent it may pass that id as `{ id }` to
    `you_should_know_mark_known` / `you_should_know_feedback`, or a distinctive
    part of the line as `line` — typographic punctuation does not need to be
-   exact. An unknown id (a restart, or another instance delivered the note)
-   is refused with a clear message and records nothing; the line fallback
+   exact. Resolution checks the issuing instance's in-memory registry first,
+   then a bounded persisted map in plugin storage (the last 200 issued ids,
+   written before the prompt is sent so any instance can resolve them; see
+   "Storage"). A note delivered by one instance therefore resolves by id
+   through another instance, and through a fresh registry after a restart in
+   the same session. An id that is unknown or pruned from that bounded map is
+   refused with a clear message and records nothing; the line fallback
    covers it. The generation tag plus a registry-wide monotonic sequence
    mean an id from a previous plugin lifetime — or from before a session was
    evicted from the bounded registry — can never alias the new note that
-   happens to reuse its sequence number. The wording is presence-aware: with recent desktop/TUI
-   presence (the 90-second `presence:` key) or a user message in the last few
+   happens to reuse its sequence number, in memory or in the persisted map:
+   both key on the exact generation-tagged id. The wording is presence-aware:
+   with recent desktop/TUI presence (the 90-second `presence:` key) or a user
+   message in the last few
    minutes (`hasRecentUserMessage`), the "do not wait for me" away wording is
    omitted, the prompt says the person is present, and destructive or
    irreversible actions must be confirmed first; with no recent presence the
@@ -468,11 +475,22 @@ The plugin uses OpenCode's plugin-scoped storage:
   without it.
 - `presence:<sessionID>`: the last desktop-GUI or CLI/TUI heartbeat, live for
   90 seconds.
-- AFK note ids: a bounded in-memory-only map (per session, at most 50 ids)
-  from a short generation-tagged id (`n17-g1`) to `{ line, tag }`, assigned when a note is
-  delivered in AFK mode (`createNoteIdRegistry` in `lib.js`). It is never
-  written to storage; after a restart the id is unknown and the agent falls
-  back to the line (or a distinctive part of it). No storage schema changes.
+- AFK note ids: a bounded in-memory map (per session, at most 50 ids) from a
+  short generation-tagged id (`n17-g1`) to `{ line, tag }`, assigned when a
+  note is delivered in AFK mode (`createNoteIdRegistry` in `lib.js`), plus —
+  since #127 — a bounded persisted map under `afk-note-ids`:
+  `{ entries: [{ id, sessionID, line, tag, at }] }` keeping the last 200
+  issued ids across all sessions. The issuing instance writes its entry
+  before the AFK prompt is sent, as a read-merge-write under the shared
+  `afk-note-ids:write` lease, so concurrent instances do not drop each
+  other's ids and the oldest entry prunes first. The write is best-effort: a
+  lease, read or write failure is logged without a session id or machine
+  path and never breaks the prompt — the issuing instance still resolves the
+  id from memory and the line fallback still works. Tool resolution checks
+  the in-memory registry first, then this persisted map for the exact session
+  and exact id; an unknown or pruned id records nothing and the agent falls
+  back to the line (or a distinctive part of it). This is an additive storage
+  key only: no storage schema version changes.
 - `form:<formID>`: the stored mobile form used to reconcile replies and cancels.
 
 There is no separate database. Removing the plugin entry stops new checks; the

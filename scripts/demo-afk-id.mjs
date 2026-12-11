@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-// End-to-end AFK note-id demo (#76): an AFK-delivered note gets a short
+// End-to-end AFK note-id demo (#76, #127): an AFK-delivered note gets a short
 // generation-tagged id (`n1-<generation>`, `n2-<generation>`, ...) in the
 // prompt; the triage tools resolve the id to the mapped line/tag (mark-known
 // by id, feedback by id), the line fallback still works, an unknown id
 // records nothing, and the prompt wording follows presence — away wording
 // with no recent presence, present wording (confirm before destructive or
-// irreversible actions) with a recent user message. After a simulated
-// restart the new registry has a new generation, so an old-generation id is
-// refused instead of aliasing the new note. Ids live in memory only and are
-// never persisted.
+// irreversible actions) with a recent user message. Each issued id is also
+// persisted to a bounded shared map in plugin storage, so after a simulated
+// restart the pre-restart id resolves to its original line (never aliasing
+// the new note that reuses its sequence number), and a second live instance
+// sharing the storage resolves ids the first instance issued — and the other
+// way round.
 
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -27,6 +29,8 @@ const LINES = [
   "The release artifact is written before the test gate runs.",
   "The cache write costs more than a normal read in this session.",
   "The test fixtures are shared between the two suites and can race.",
+  "The migration starts before the backup snapshot finishes.",
+  "The retry budget is shared across both workers in this run.",
 ]
 
 function clone(value) {
@@ -91,6 +95,7 @@ function rawNote(line) {
 
 let currentMessages = assistantMessages(8)
 let scenarioIndex = 0
+let totalGenerateCalls = 0
 const commands = new Map()
 const settingsCards = []
 const prompts = []
@@ -130,6 +135,7 @@ const ctx = {
     generate: {
       text: async () => {
         state.generateCalls += 1
+        totalGenerateCalls += 1
         const line = LINES[scenarioIndex]
         assert.ok(line, "one side call per scenario")
         return rawNote(line)
@@ -177,6 +183,102 @@ const ctx = {
   },
 }
 
+// A second live instance over the same storage: its own tools, prompts and
+// in-memory registry generation, but the shared storage map. It must resolve
+// ids the first instance issued from the persisted map alone.
+function makeSecondInstance() {
+  const secondCommands = new Map()
+  const secondCards = []
+  const secondPrompts = []
+  const secondState = { rpc: undefined, tools: {} }
+  const secondCtx = {
+    app: { name: "OpenCode", version: "demo", channel: "afk-id-demo-b" },
+    options: { mobileForms: false, every: 2, minMessages: 2 },
+    location: { directory: "/work/app" },
+    storage,
+    session: {
+      async hook() {
+        return { async dispose() {} }
+      },
+      async get({ sessionID }) {
+        return { data: { id: sessionID, location: { directory: "/work/app" } } }
+      },
+      async context() {
+        return { data: currentMessages }
+      },
+      async synthetic(input) {
+        secondCards.push(clone(input))
+        return { id: `item_b_${secondCards.length}` }
+      },
+      async prompt(input) {
+        secondPrompts.push(clone(input))
+        return { id: `message_b_${secondPrompts.length}` }
+      },
+    },
+    model: {
+      async default() {
+        return { providerID: "demo", id: "model" }
+      },
+    },
+    experimental: {
+      generate: {
+        text: async () => {
+          totalGenerateCalls += 1
+          const line = LINES[scenarioIndex]
+          assert.ok(line, "one side call per scenario")
+          return rawNote(line)
+        },
+      },
+    },
+    event: {
+      subscribe({ signal }) {
+        const events = channel()
+        if (signal) signal.addEventListener("abort", () => events.close(), { once: true })
+        return events
+      },
+    },
+    tool: {
+      async transform(callback) {
+        callback({
+          add(definition) {
+            secondState.tools[definition.name] = definition
+          },
+        })
+        return {}
+      },
+    },
+    command: {
+      async transform(callback) {
+        callback({
+          add(definition) {
+            secondCommands.set(definition.name, definition)
+          },
+        })
+        return { async dispose() {} }
+      },
+      async list() {
+        return {
+          location: { directory: "/work/app" },
+          data: [...secondCommands.values()].map(({ name }) => ({ name })),
+        }
+      },
+    },
+    rpc: {
+      async register(_definition, implementation) {
+        secondState.rpc = implementation
+        return {}
+      },
+    },
+  }
+  async function secondCommand(text) {
+    const ysk = secondCommands.get("ysk")
+    assert.ok(ysk, "the second instance must list the /ysk command")
+    await ysk.execute({ sessionID: SESSION, prompt: { text }, delivery: "queue" })
+    return secondCards.at(-1)
+  }
+  return { ctx: secondCtx, state: secondState, prompts: secondPrompts, command: secondCommand }
+}
+
 async function command(text) {
   const ysk = commands.get("ysk")
   assert.ok(ysk, "the host must list the /ysk command")
@@ -199,6 +301,7 @@ function generationOf(id) {
 }
 
 let teardown
+let teardownSecond
 try {
   process.env.XDG_STATE_HOME = STATE_HOME
   teardown = await plugin.setup(ctx)
@@ -306,8 +409,9 @@ try {
   console.log("unknown id: refused by both tools, known/feedback unchanged")
 
   // 5. Restart: a fresh plugin setup against the same storage starts a new
-  // registry generation, so the pre-restart id is refused instead of aliasing
-  // the new note, while the new generation's id resolves normally.
+  // registry generation. The new note reuses the n1 sequence number under the
+  // new generation, while the pre-restart ids still resolve — through the
+  // persisted map — to their own original lines, never to the new note.
   await teardown()
   teardown = await plugin.setup(ctx)
   const restartedChange = await command("afk on")
@@ -319,13 +423,29 @@ try {
   const restartedId = noteIdOf(prompts[3].text)
   assert.match(restartedId, /^n1-[a-z0-9]+$/, "the sequence restarts, the generation does not")
   assert.notEqual(generationOf(restartedId), generationOf(awayId))
-  const knownBeforeRestart = clone(storedState().known ?? [])
-  const staleRefusal = await state.tools.you_should_know_mark_known.execute(
-    { id: awayId },
+  const oldAfterRestart = await state.tools.you_should_know_feedback.execute(
+    { id: awayId, verdict: "useful" },
     { sessionID: SESSION },
   )
-  assert.match(staleRefusal.content, new RegExp(`Unknown note id "${awayId.replace("-", "\\-")}"`))
-  assert.deepEqual(storedState().known ?? [], knownBeforeRestart)
+  assert.match(oldAfterRestart.content, /Recorded useful: Rotate the signing key/)
+  assert.ok(
+    (storedState().feedback ?? []).some(
+      (entry) => entry.verdict === "useful" && entry.text === `Heads up: ${LINES[0]}`,
+    ),
+    "the pre-restart id resolves to its original line after restart",
+  )
+  const presentAfterRestart = await state.tools.you_should_know_feedback.execute(
+    { id: presentId, verdict: "known_useful" },
+    { sessionID: SESSION },
+  )
+  assert.match(presentAfterRestart.content, /Recorded known_useful: The release artifact/)
+  assert.ok((storedState().known ?? []).includes(LINES[1]), "known_useful by pre-restart id marks its line known")
+  assert.ok(
+    (storedState().feedback ?? []).some(
+      (entry) => entry.verdict === "useful" && entry.text === `Heads up: ${LINES[1]}`,
+    ),
+    "known_useful by pre-restart id keeps its mapped tag",
+  )
   const restartedFeedback = await state.tools.you_should_know_feedback.execute(
     { id: restartedId, verdict: "useful" },
     { sessionID: SESSION },
@@ -337,16 +457,68 @@ try {
     ),
     "the new generation's id resolves to the new line with its tag",
   )
-  console.log(`restart: old id ${awayId} refused; new id ${restartedId} resolves the new note`)
+  console.log(
+    `restart: old id ${awayId} resolves its original line; new id ${restartedId} resolves the new note, no aliasing`,
+  )
 
-  // Ids are memory-only: none of them reaches plugin storage.
-  const storedJson = [...storage.values.values()].map((value) => JSON.stringify(value)).join("\n")
-  assert.doesNotMatch(storedJson, /"n\d+-[a-z0-9]+"/)
-  console.log("ids not persisted: stored state carries no note id")
+  // 6. Two live instances sharing one storage: each resolves the other's ids
+  // from the persisted map, and neither write drops the other's entry.
+  const second = makeSecondInstance()
+  teardownSecond = await plugin.setup(second.ctx)
+  const secondChange = await second.command("afk on")
+  assert.equal(secondChange.text, "afk on (override).")
+  currentMessages = assistantMessages(8)
+  await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+  scenarioIndex += 1
+  assert.equal(prompts.length, 5)
+  const fromFirst = noteIdOf(prompts[4].text)
+  const viaSecond = await second.state.tools.you_should_know_feedback.execute(
+    { id: fromFirst, verdict: "known_useful" },
+    { sessionID: SESSION },
+  )
+  assert.match(viaSecond.content, /Recorded known_useful: The migration starts/)
+  assert.ok((storedState().known ?? []).includes(LINES[4]), "the second instance resolves the first instance's id")
+  await second.state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+  scenarioIndex += 1
+  assert.equal(second.prompts.length, 1)
+  const fromSecond = noteIdOf(second.prompts[0].text)
+  assert.notEqual(generationOf(fromSecond), generationOf(fromFirst), "each instance issues under its own generation")
+  const viaFirst = await state.tools.you_should_know_mark_known.execute({ id: fromSecond }, { sessionID: SESSION })
+  assert.match(viaFirst.content, /Noted as known: The retry budget/)
+  assert.ok((storedState().known ?? []).includes(LINES[5]), "the first instance resolves the second instance's id")
+  console.log(
+    `cross-instance: second instance resolved ${fromFirst}; first instance resolved ${fromSecond}`,
+  )
 
-  assert.equal(state.generateCalls, 4, "one side call per scenario, no extra model call")
+  // Issued ids are persisted as a bounded shared map: exact entries with the
+  // session, line, tag and issue time, at most 200 of them.
+  const entries = storage.values.get("afk-note-ids")?.entries ?? []
+  assert.ok(entries.length <= 200, "the persisted id map is bounded")
+  for (const [id, line] of [
+    [awayId, LINES[0]],
+    [presentId, LINES[1]],
+    [restartedId, LINES[3]],
+    [fromFirst, LINES[4]],
+    [fromSecond, LINES[5]],
+  ]) {
+    assert.ok(
+      entries.some(
+        (entry) =>
+          entry.id === id &&
+          entry.sessionID === SESSION &&
+          entry.line === line &&
+          entry.tag === "Heads up" &&
+          typeof entry.at === "number",
+      ),
+      `the persisted map carries ${id} for its exact session and line`,
+    )
+  }
+  console.log(`ids persisted: shared afk-note-ids map holds ${entries.length} bounded entries`)
+
+  assert.equal(totalGenerateCalls, 6, "one side call per scenario, no extra model call")
   console.log("RESULT afk-id ok")
 } finally {
+  if (teardownSecond) await teardownSecond()
   if (teardown) await teardown()
   if (previousStateHome === undefined) delete process.env.XDG_STATE_HOME
   else process.env.XDG_STATE_HOME = previousStateHome
