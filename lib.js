@@ -736,22 +736,31 @@ const STALE_FILE_EXTENSIONS = new Set([
   "txt",
 ])
 
-// Strong signals for a plain (non-caveat) note: the work the note says has
-// not happened has now happened in the later block.
-const STALE_RESOLUTION_SIGNAL =
-  /\b(?:merged|fixed|resolved|completed|succeeded|passed|green|done|already|closed|shipped|ran|started)\b|\bexit(?:\s+code)?\s+0\b|\bresult\s+pass(?:ed)?\b/i
+// Caveat-safe by default (#73 revision): only a narrow status allowlist may
+// drop on a merge/check-pass signal. A status note explicitly says something
+// is not merged/started/run/missing/opened/pushed/closed/shipped/pending
+// (see `noteIsStatusNote`); only those notes may use these signals, and only
+// with the note anchor in the same later block.
+const STALE_STATUS_SIGNAL =
+  /\b(?:merged|ran|started|completed|pushed|closed|shipped|green)\b|\bexit(?:\s+code)?\s+0\b|\bresult\s+pass(?:ed)?\b/i
 
-// A merged PR or a green check is not proof that a caveat is gone: best-effort
-// redaction stays best-effort after its PR merges. A caveat-like note (see
-// `noteIsCaveatLike`) therefore needs an explicit fix/acknowledgement signal.
-const STALE_CAVEAT_FIX_SIGNAL =
+// Every other note — including a limitation worded without any caveat
+// keyword — needs an explicit fix/acknowledgement signal. A merged PR or a
+// green check is not proof that a caveat is gone: best-effort redaction
+// stays best-effort after its PR merges, and a reworded caveat must not lose
+// that protection just because it avoids the word "risk".
+const STALE_EXPLICIT_FIX_SIGNAL =
   /\b(?:fixed|addressed|resolved|handled|mitigated|removed|acknowledged)\b|\bno\s+longer\b|\bdocumented\s+as\s+resolved\b/i
 
-const STALE_CAVEAT =
-  /\b(?:best[- ]effort|not\s+a\s+guarantee|risk|limitation|caveat|could|may|can\s+still|exposure|unverified|not\s+checked)\b/i
+// The narrow status allowlist, matched over the note line plus explanation:
+// a negated participle ("not merged", "never started", "has not run",
+// "hasn't been pushed", "not yet closed"), or a plain pending/missing
+// predicate ("is missing", "is still pending").
+const STALE_STATUS_NOTE =
+  /\b(?:not|never)\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:merged|started|run|opened|pushed|closed|shipped)\b|n['\u2019]t\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:merged|started|run|opened|pushed|closed|shipped)\b|\b(?:is|are|was|were|remains?|still)\s+(?:still\s+)?missing\b|\b(?:is|are|was|were|remains?|still)\s+(?:still\s+)?pending\b/i
 
 const STALE_UNRESOLVED_SIGNAL =
-  /\b(?:still|failed|blocked|pending|never)\b|\b(?:not|n['\u2019]t)\s+(?:yet\s+)?(?:fixed|done|merged|resolved|completed|passed|pass|closed|shipped|succeeded|green|addressed|handled|mitigated|removed|acknowledged)\b/i
+  /\b(?:still|failed|blocked|pending|never)\b|\b(?:not|n['\u2019]t)\s+(?:yet\s+)?(?:fixed|done|merged|resolved|completed|passed|pass|closed|shipped|succeeded|green|addressed|handled|mitigated|removed|acknowledged|started|run|pushed)\b/i
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -839,36 +848,41 @@ function freshnessBlocks(message) {
 }
 
 /**
- * Whether a note reads like a caveat, limitation or risk rather than a plain
- * "this has not happened yet" claim. Matching is over the line plus the
- * explanation. This is intentionally broad (modals such as "could"/"may"
- * count): classifying a plain note as a caveat only makes the freshness
- * check stricter, never looser.
+ * Whether a note explicitly claims a missing status: something is not
+ * merged/started/run/missing/opened/pushed/closed/shipped/pending, matched
+ * over the line plus the explanation ("PR #77 is not merged", "the
+ * verification never started", "the file is missing", "not pushed").
+ * This is the only allowlist that may drop on a merge/check-pass signal.
+ * Every other note is caveat-safe by default, however it is worded: a
+ * limitation written without any caveat keyword is still protected.
  *
  * @param {{ line?: string, explanation?: string } | string | null | undefined} note
  * @returns {boolean}
  */
-export function noteIsCaveatLike(note) {
-  return STALE_CAVEAT.test(noteTextOf(note))
+export function noteIsStatusNote(note) {
+  return STALE_STATUS_NOTE.test(noteTextOf(note))
 }
 
 /**
  * Whether a note looks already resolved by the messages that arrived after
  * the transcript snapshot was taken. This is a deterministic heuristic, not
- * a model call, and it is deliberately conservative: a note is stale only
- * when it has a concrete anchor (a PR/issue reference, a file path or a
- * backticked command) and a single later block contains that anchor together
- * with a resolution signal, with no clear unresolved signal in the same
- * block. Notes with no anchor, no later messages, or only unrelated later
- * text are never stale, so a false negative (delivering a resolved note) is
- * preferred over a false positive (dropping a useful one).
+ * a model call, and it is caveat-safe by default rather than keyword-based:
+ * a note is stale only when it has a concrete anchor (a PR/issue reference,
+ * a file path or a backticked command) and a single later block contains
+ * that anchor together with an accepted signal, with no clear unresolved
+ * signal in the same block. Notes with no anchor, no later messages, or
+ * only unrelated later text are never stale, so a false negative
+ * (delivering a resolved note) is preferred over a false positive
+ * (dropping a useful one).
  *
- * Caveat-like notes are stricter: a merge, a green check or `RESULT PASS`
- * does not prove a limitation is gone (best-effort redaction is still
- * best-effort after its PR merges), so they require an explicit
- * fix/acknowledgement signal (`fixed`, `addressed`, `resolved`, `handled`,
- * `mitigated`, `removed`, `no longer`, `acknowledged`, ...) in the later
- * block. Plain notes ("PR #77 is not merged yet") keep the broader signals.
+ * Accepted signals depend on the note kind. A status note (`noteIsStatusNote`)
+ * may drop on a merge/check-pass signal (`merged`, `ran`, `started`,
+ * `completed`, `pushed`, `closed`, `shipped`, `RESULT PASS`, `exit 0`,
+ * `green`) or an explicit fix. Every other note needs an explicit
+ * fix/acknowledgement (`fixed`, `addressed`, `resolved`, `handled`,
+ * `mitigated`, `removed`, `no longer`, `acknowledged`, `documented as
+ * resolved`): a merge or a green check does not prove a limitation is gone,
+ * because best-effort redaction is still best-effort after its PR merges.
  *
  * @param {{ line?: string, explanation?: string } | string | null | undefined} note
  * @param {Array<any>} [snapshotMessages] the messages used for the snapshot
@@ -880,10 +894,11 @@ export function noteLooksResolved(note, snapshotMessages, laterMessages) {
   const anchors = noteAnchors(note)
   if (!anchors.length) return false
   if (!Array.isArray(laterMessages) || !laterMessages.length) return false
-  const signal = noteIsCaveatLike(note) ? STALE_CAVEAT_FIX_SIGNAL : STALE_RESOLUTION_SIGNAL
+  const status = noteIsStatusNote(note)
   for (const message of laterMessages) {
     for (const block of freshnessBlocks(message)) {
-      if (!signal.test(block)) continue
+      const signalApplies = STALE_EXPLICIT_FIX_SIGNAL.test(block) || (status && STALE_STATUS_SIGNAL.test(block))
+      if (!signalApplies) continue
       if (STALE_UNRESOLVED_SIGNAL.test(block)) continue
       if (anchors.some((anchor) => anchorInBlock(anchor, block))) return true
     }

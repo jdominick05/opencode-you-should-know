@@ -598,7 +598,7 @@ test("memory status shows the stale dropped count and notes, without paths", () 
       {
         line: "/work/private/lib.js redaction is best-effort.",
         tag: "You should know",
-        reason: "caveat addressed in later messages",
+        reason: "addressed in later messages",
         at: 20,
       },
       {

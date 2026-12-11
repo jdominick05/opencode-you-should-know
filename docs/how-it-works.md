@@ -57,14 +57,19 @@ single GUI file. Rebuild it with `npm run build:gui`.
    concrete anchor (a PR/issue reference such as `#77`, a file path such as
    `lib.js` or `tui.tsx`, or a backticked command) and one later block holds
    that anchor with a resolution signal and no clear unresolved negation
-   (`still`, `not fixed`, `failed`, `blocked`, `pending`, `never`). Caveat-like
-   notes — over the line plus explanation: `best-effort`, `not a guarantee`,
-   `risk`, `limitation`, `caveat`, `could`, `may`, `can still`, `exposure`,
-   `unverified`, `not checked` — are stricter: a merge, a green check or
-   `RESULT PASS` alone never drops them, because best-effort redaction stays
-   best-effort after its PR merges. They need an explicit fix/acknowledgement
-   (`fixed`, `addressed`, `resolved`, `handled`, `mitigated`, `removed`,
-   `no longer`, `acknowledged`) in the later block. A stale note is delivered
+   (`still`, `not fixed`, `failed`, `blocked`, `pending`, `never`). The rule
+   is caveat-safe by default, not keyword-based: only a narrow status
+   allowlist may drop on a merge/check-pass signal (`merged`, `ran`,
+   `started`, `completed`, `pushed`, `closed`, `shipped`, `RESULT PASS`,
+   `exit 0`, `green`) — a note that explicitly says something is not
+   merged/started/run/missing/opened/pushed/closed/shipped/pending, such as
+   "PR #77 is not merged" or "the verification never started". Every other
+   note, including a limitation worded with no caveat keyword at all, needs
+   an explicit fix/acknowledgement (`fixed`, `addressed`, `resolved`,
+   `handled`, `mitigated`, `removed`, `no longer`, `acknowledged`,
+   `documented as resolved`) in the later block, because a merge or green
+   check does not prove a limitation is gone: best-effort redaction stays
+   best-effort after its PR merges. A stale note is delivered
    on no path (no AFK prompt, desktop note, synthetic or mobile note), is not
    added to `seen`, and is recorded instead: a persisted `staleDropped` count
    plus the last 10 `{ line, tag, reason, at }` entries, logged as
@@ -428,6 +433,8 @@ password from every log and error.
 - The note is capped by the parser, not by a separate severity model.
 - The freshness re-check is a conservative deterministic heuristic, not a
   model call, and drops are visible in `/ysk memory` (count plus the last 10
-  dropped notes). A merge or green check alone can never suppress a
-  caveat-like note; only an explicit fix/acknowledgement for its anchor can.
+  dropped notes). The rule is caveat-safe by default, not keyword-based: a
+  merge or green check alone can never suppress a note unless the note
+  explicitly claimed that status (not merged, never started, and similar);
+  every other note needs an explicit fix/acknowledgement for its anchor.
   When in doubt it delivers the note.

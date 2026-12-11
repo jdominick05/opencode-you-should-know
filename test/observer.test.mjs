@@ -2988,9 +2988,9 @@ test("a note whose later text says still open still delivers", async () => {
   }
 })
 
-test("a merged PR does not drop a best-effort caveat note", async () => {
+test("a merged PR does not drop a reworded caveat note with no caveat keywords", async () => {
   const sessionID = "ses_stale_caveat_merge"
-  const line = "Redaction in lib.js is best-effort and not a guarantee."
+  const line = "Secret redaction in lib.js quietly lets unusual secret shapes through."
   const live = assistantMessages(8)
   const { ctx, state, storage } = makeContext({
     options: { every: 2, minMessages: 2 },
@@ -3003,8 +3003,8 @@ test("a merged PR does not drop a best-effort caveat note", async () => {
   const teardown = await plugin.setup(ctx)
   try {
     const result = await state.tools.you_should_know_check.execute({}, { sessionID })
-    assert.match(result.content, /best-effort/)
-    assert.equal(state.syntheticCalls, 1, "a merge alone must not suppress a caveat")
+    assert.match(result.content, /quietly lets unusual secret shapes/)
+    assert.equal(state.syntheticCalls, 1, "a merge alone must not suppress a default caveat-safe note")
     assert.equal(storedLines(storage, "seen").includes(line), true)
     assert.equal(storage.values.get("state")?.staleDropped ?? 0, 0)
   } finally {
@@ -3013,15 +3013,15 @@ test("a merged PR does not drop a best-effort caveat note", async () => {
   }
 })
 
-test("an explicit fix drops a caveat note before the AFK prompt", async () => {
+test("an explicit fix drops a reworded caveat note before the AFK prompt", async () => {
   const sessionID = "ses_stale_caveat_fix_afk"
-  const line = "Redaction in lib.js is best-effort and not a guarantee."
+  const line = "The secret filter in lib.js quietly lets unusual secret shapes through."
   const live = assistantMessages(8)
   const { ctx, state, storage } = makeContext({
     options: { every: 2, minMessages: 2, afk: true },
     initialMessages: live,
     generate: async () => {
-      live.push(laterText("The lib.js redaction limitation is fixed."))
+      live.push(laterText("The lib.js redaction gap is fixed."))
       return staleRaw(line)
     },
   })
@@ -3029,13 +3029,13 @@ test("an explicit fix drops a caveat note before the AFK prompt", async () => {
   try {
     const result = await state.tools.you_should_know_check.execute({}, { sessionID })
     assert.equal(result.content, "Nothing cleared the bar right now.")
-    assert.equal(state.prompts.length, 0, "a stale caveat must not start an AFK turn")
+    assert.equal(state.prompts.length, 0, "an addressed note must not start an AFK turn")
     assert.equal(state.syntheticCalls, 0)
     assert.equal(storedLines(storage, "seen").includes(line), false)
     const stored = storage.values.get("state")
     assert.equal(stored?.staleDropped, 1)
     assert.equal(stored?.staleDroppedNotes?.[0]?.line, line)
-    assert.equal(stored?.staleDroppedNotes?.[0]?.reason, "caveat addressed in later messages")
+    assert.equal(stored?.staleDroppedNotes?.[0]?.reason, "addressed in later messages")
   } finally {
     await teardown()
     await removeLease(sessionID)

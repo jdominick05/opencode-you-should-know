@@ -2,11 +2,14 @@
 // Copyright (C) 2026 jdominick05
 
 // End-to-end freshness demo (#73): messages that arrive while the side call
-// runs are re-read before delivery. Shows a fresh note delivered, a plain
-// stale note dropped on "Merged PR #...", a "still open" note delivered, a
-// best-effort caveat note surviving a merge, the same kind of caveat dropped
-// on an explicit fix, and the visible `/ysk memory` stale list plus reset.
-// The freshness check is a deterministic heuristic, not a model call.
+// runs are re-read before delivery. Shows a fresh note delivered, a status
+// note ("PR #77 has not been merged") dropped on "Merged PR #...", a
+// "still open" note delivered, a reworded caveat note with no caveat keywords
+// surviving a merge and check-pass, the same kind of note dropped on an
+// explicit fix, and the visible `/ysk memory` stale list plus reset. The rule
+// is caveat-safe by default, not keyword-based: only an explicit status note
+// may drop on a merge/check-pass signal. The freshness check is a
+// deterministic heuristic, not a model call.
 
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -103,17 +106,17 @@ const SCENARIOS = [
     delivered: true,
   },
   {
-    name: "caveat-merge",
-    line: "Redaction in lib.js is best-effort and not a guarantee.",
-    explanation: "**Best-effort redaction**\n- Unknown secret shapes can still pass through.",
+    name: "reworded-caveat-merge",
+    line: "Secret redaction in lib.js quietly lets unusual secret shapes through.",
+    explanation: "**Redaction today**\n- Unusual secret shapes slip past the patterns.",
     later: "PR #88 merged. RESULT PASS, checks green for lib.js.",
     delivered: true,
   },
   {
-    name: "caveat-fix",
-    line: "Secret redaction in lib.js is best-effort and not a guarantee.",
-    explanation: "**Best-effort redaction**\n- Unknown secret shapes can still pass through.",
-    later: "The lib.js redaction limitation is fixed.",
+    name: "reworded-caveat-fix",
+    line: "The secret filter in lib.js quietly lets unusual secret shapes through.",
+    explanation: "**Redaction today**\n- Unusual secret shapes slip past the patterns.",
+    later: "The lib.js redaction gap is fixed.",
     delivered: false,
   },
 ]
@@ -256,7 +259,7 @@ try {
   const memory = await command("memory")
   assert.match(memory.text, /^stale dropped: 2$/m)
   assert.match(memory.text, /- Heads up: PR #77 has not been merged/)
-  assert.match(memory.text, /- Heads up: Secret redaction in lib\.js is best-effort/)
+  assert.match(memory.text, /- Heads up: The secret filter in lib\.js quietly lets/)
   assert.equal(memory.text.includes(SCENARIOS[0].line), false, "delivered notes are not listed as stale")
   console.log(
     `memory: /ysk memory -> ${memoryLine(memory, "stale dropped:")}, notes=${(stored?.staleDroppedNotes ?? []).length}`,
