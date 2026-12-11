@@ -130,7 +130,12 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   - **Ask agent** — attach the note to your prompt; you add the question and
     send it. Asking is neutral: it records no feedback because you may be
     asking the agent to verify a suspect note.
-  - **Knew this** — record the topic so it is not offered again.
+  - **Knew this** — record the topic so it is not offered again, and remove
+    any earlier feedback example for that topic.
+  - **Known, good catch** — the topic is already known, so record it (it is
+    not offered again) but keep a positive example: the catch was still
+    worth making, so similar styles are preferred. Unlike **Useful** it does
+    not attach the note to your prompt.
   - **Not useful** — remove it and record a negative example.
   - **Dismiss** — remove it. This is neutral: it does not mark the note bad.
 - When the transcript snapshot had a timestamp, the note also shows its basis —
@@ -138,15 +143,17 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   prompt, the CLI/TUI panel and the mobile form description. A note built from
   a snapshot with no message timestamp shows no basis line.
 - On the desktop the note is plugin-local and stays pending until you choose
-  **Useful**, **Ask agent**, **Knew this**, **Not useful** or **Dismiss**.
-  Sending an unrelated prompt, pasting an image or reloading the plugin does not
-  deliver or clear it; only **Useful** and **Ask agent** put it into the
-  composer, and the agent sees it when you send.
+  **Useful**, **Ask agent**, **Knew this**, **Known, good catch**, **Not useful**
+  or **Dismiss**. Sending an unrelated prompt, pasting an image or reloading the
+  plugin does not deliver or clear it; only **Useful** and **Ask agent** put it
+  into the composer, and the agent sees it when you send.
 - The note does not interrupt the running agent.
 - On the native mobile app, the same note arrives as a server question form
-  with **Useful**, **Ask agent**, **Knew this**, **Not useful** and **Dismiss**,
-  plus a free-text answer. **Useful** and **Ask agent** send the note to the
-  main agent; **Useful** also records a positive example. This needs a
+  with **Useful**, **Ask agent**, **Knew this**, **Known, good catch**,
+  **Not useful** and **Dismiss**, plus a free-text answer. **Useful** and
+  **Ask agent** send the note to the main agent; **Useful** also records a
+  positive example, and **Known, good catch** records the topic as known
+  plus a positive example without sending anything. This needs a
   registered push device and the server part; the native app does not load GUI
   plugins.
 - When the desktop GUI has the session open, it suppresses new mobile forms for
@@ -163,8 +170,9 @@ synthetic inbox note is used only when no desktop GUI is present.
 
 The observer also keeps a short memory of explicit feedback: up to 12 useful and
 12 not-useful examples, each a `tag: line` entry capped at 120 characters. Only
-**Useful**, **Not useful** and the AFK feedback tool record a verdict; **Ask
-agent**, custom text and **Dismiss** are neutral. The next check includes the
+**Useful**, **Known, good catch**, **Not useful** and the AFK feedback tool
+record a verdict (the stored verdict for **Known, good catch** is `useful`);
+**Ask agent**, custom text and **Dismiss** are neutral. The next check includes the
 examples in the side prompt with "prefer similar" and "avoid similar" sections,
 so the observer can learn your taste without training, embeddings or another
 service. This is in-context learning only: the examples live in local plugin
@@ -192,12 +200,13 @@ tools and RPC from `opencode.json(c)`.
   **You should know: open note panel**, with `/ysk-note` as an alias. The panel
   shows the note tag, line, title, full explanation and, when the note carries
   one, its basis line (*Based on the session up to …*).
-- Actions: `u` **Useful**, `a` **Ask agent**, `k` **Knew this**, `n`
-  **Not useful**, `d` **Dismiss**.
+- Actions: `u` **Useful**, `a` **Ask agent**, `k` **Knew this**, `g`
+  **Known, good catch**, `n` **Not useful**, `d` **Dismiss**.
 - **Useful** and **Ask agent** both deliver the note to the agent. **Useful**
   records a positive example; **Ask** is neutral. **Knew this** records the
-  topic; **Not useful** records a negative example; **Dismiss** clears the note
-  without a verdict.
+  topic; **Known, good catch** records the topic and a positive example
+  without delivering; **Not useful** records a negative example; **Dismiss**
+  clears the note without a verdict.
 - The TUI sends a presence heartbeat every 30 seconds while a session is open,
   so new mobile forms for that session are suppressed and a queued inbox note is
   adopted into the panel. It never runs a check or a model call; the server owns
@@ -258,7 +267,7 @@ never mid-turn. A check is skipped when:
 So a normal session gets its first check after 8 assistant messages, then one
 every 6. If notes go ignored, checks back off; a waiting note blocks new ones.
 On desktop, a pending note also blocks new checks until it is marked useful,
-asked, known, marked not useful or dismissed.
+asked, known, known as a good catch, marked not useful or dismissed.
 
 The idle hook starts the check in the background and returns immediately, so
 the session goes idle and accepts steers while the side model works. A
@@ -457,11 +466,11 @@ See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 | `/ysk status` is refused | The installed build is older than the `status` alias. Update the plugin; bare `/ysk` still shows status. |
 | Session stays on “Working” and my steer waits | The check is blocking the idle transition. Update to the current build; it runs in the background and shows `You should know · checking…` while it works. |
 | Plugin not loading | Check the `plugins` entry shape, the `cli.json` entry for the TUI, and the OpenCode log; the server part must load before the panel appears. |
-| The pill stays after I close the card | Closing the card is not dismissing the note. Use **Useful**, **Ask agent**, **Knew this**, **Not useful** or **Dismiss**; the note is plugin-local and stays pending until one of those actions. |
+| The pill stays after I close the card | Closing the card is not dismissing the note. Use **Useful**, **Ask agent**, **Knew this**, **Known, good catch**, **Not useful** or **Dismiss**; the note is plugin-local and stays pending until one of those actions. |
 | Mobile shows a session update card, not a question | No push device is registered, `mobileForms` is `false`, or the desktop GUI has the session open and suppresses the new form. The desktop pill/card is a GUI part; mobile uses server forms only when push is available and desktop is not active. |
 | The agent changed files while I was away | `afk` is on. Each new note is given to the main agent, which may act on it. Run `/ysk afk off` when you are back. |
 | Cost higher than expected | Lower `maxTranscriptChars`, set a positive `maxChecks` for an absolute cap, allowlist fewer projects, set `observerModel` to a cheaper model, turn off `afk` (its main-agent turns usually cost more than the side call), or switch the session to a cheaper model. The bounded feedback entries add only a small prompt cost. |
-| Feedback memory is not what I want | Run `/ysk memory` to see the counts and any stale-dropped notes, or `/ysk reset memory` to clear the useful/dismissed examples and stale drops. `Dismiss` and `Ask agent` are neutral and record nothing; only **Useful**, **Not useful** and AFK feedback record a verdict. |
+| Feedback memory is not what I want | Run `/ysk memory` to see the counts and any stale-dropped notes, or `/ysk reset memory` to clear the useful/dismissed examples and stale drops. `Dismiss` and `Ask agent` are neutral and record nothing; only **Useful**, **Known, good catch**, **Not useful** and AFK feedback record a verdict. |
 | A note never appeared | It may have been dropped as stale: the session resolved it after the snapshot. Run `/ysk memory` — dropped notes are listed there with their `tag: line`, never silently swallowed. Only an explicit status note (for example, not merged) is ever dropped; caveats and limitations are always delivered. |
 | A verdict could not be recorded | Plugin storage read or write failed. The pending verdict is kept for retry, the desktop note stays actionable and the feedback tool reports failure instead of success. |
 | `Ask agent` did nothing | On desktop it attaches the note and does not send; type your question and send. In the CLI/TUI it sends the note immediately, so check the session timeline. The pending note clears when the delivery succeeds. |
@@ -483,6 +492,7 @@ node scripts/demo-tui.mjs
 node scripts/demo-transcript.mjs
 node scripts/demo-stale.mjs
 node scripts/demo-based-on.mjs
+node scripts/demo-good-catch.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

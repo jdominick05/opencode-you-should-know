@@ -318,7 +318,10 @@ function NoteCard(props: {
     return true
   }
 
-  const recordVerdict = async (verdict: "useful" | "not_useful", deliver = false) => {
+  const recordVerdict = async (
+    verdict: "useful" | "not_useful" | "known_useful",
+    deliver = false,
+  ) => {
     const current = note()
     if (!current?.line) {
       props.close()
@@ -344,6 +347,9 @@ function NoteCard(props: {
   }
 
   const useful = () => recordVerdict("useful", true)
+  // Known, good catch: one server composite (mark known, then record useful).
+  // It does not attach the note like Useful does.
+  const knownUseful = () => recordVerdict("known_useful")
   const notUseful = () => recordVerdict("not_useful")
 
   const ask = () => {
@@ -435,6 +441,9 @@ function NoteCard(props: {
             </ctx.ui.Button>
             <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={known}>
               Knew this
+            </ctx.ui.Button>
+            <ctx.ui.Button size="small" variant="neutral" disabled={busy()} onClick={knownUseful}>
+              Known, good catch
             </ctx.ui.Button>
             <ctx.ui.Button size="small" variant="ghost" disabled={busy()} onClick={notUseful}>
               Not useful

@@ -6,7 +6,7 @@
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
-| RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful verdict), `markKnown` and `presence` bridge for the desktop GUI and the CLI/TUI |
+| RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful/known_useful verdict), `markKnown` and `presence` bridge for the desktop GUI and the CLI/TUI |
 | Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
 | CLI/TUI | `tui.tsx`, `tui-model.js` | Status line, `/ysk-panel` note panel, actions and presence in the terminal |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
@@ -18,6 +18,7 @@
 | Transcript demo | `scripts/demo-transcript.mjs` | Tool output tail → input budgets → message caps → prompt guidance |
 | Stale demo | `scripts/demo-stale.mjs` | Fresh delivered → status dropped → still-open delivered → caveat delivered on merge and on fix → memory/reset |
 | Based-on demo | `scripts/demo-based-on.mjs` | Snapshot timestamp → synthetic note and metadata → AFK prompt → no-timestamp note with no basis |
+| Good-catch demo | `scripts/demo-good-catch.mjs` | Older verdict → known_useful (known + useful coexist) → plain known differs → prompt views → `/ysk memory` |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -107,7 +108,10 @@ single GUI file. Rebuild it with `npm run build:gui`.
 11. A form reply is mapped without trusting the text: `useful` records a
     positive example, `ask`/custom text prompt the agent without a verdict,
     `know` records the line in `known` (and removes it from both feedback
-    views), `not_useful` records a negative example, and `dismiss` or an empty
+    views), `known_useful` records the line in `known` and then a positive
+    example (Known, good catch: the two records coexist, so the topic is not
+    offered again but similar styles are preferred), `not_useful` records a
+    negative example, and `dismiss` or an empty
     answer clears the note without a verdict. `form.cancelled` and inbox
     delivery/cancellation cancel the counterpart, so the desktop card and the
     phone card cannot drift.
@@ -174,12 +178,14 @@ the note in the session inbox until the next real prompt, a dismissal, or a
 A desktop note is not a session message at all. It is plugin-local state read by
 the GUI through the RPC, so an unrelated prompt, an image paste or a reload
 cannot deliver or clear it. **Useful** and **Ask agent** copy the same note into
-the composer; **Knew this**, **Not useful** and **Dismiss** clear it directly,
-and **Useful**/**Ask** clear it when the composer copy is made. **Useful**
-records a positive verdict, **Not useful** records a negative one, **Knew this**
-records the topic as known and removes it from both feedback views, and
-**Ask**/**Dismiss** are neutral clears with no verdict. Closing the card hides
-the card, not the note.
+the composer; **Knew this**, **Known, good catch**, **Not useful** and
+**Dismiss** clear it directly, and **Useful**/**Ask** clear it when the composer
+copy is made. **Useful** records a positive verdict, **Not useful** records a
+negative one, **Knew this** records the topic as known and removes it from
+both feedback views, and **Known, good catch** records the topic as known
+first and then a positive verdict, so the topic is not offered again but the
+style signal is kept. **Ask**/**Dismiss** are neutral clears with no verdict.
+Closing the card hides the card, not the note.
 
 With `afk` on, this is intentionally different: the note is a real prompt, so it
 starts one main-agent turn. That turn is the delivery and the triage.
@@ -276,13 +282,15 @@ without a terminal.
 The panel shows the note tag, line, title (the first bold line of the
 explanation), the full explanation and, when the note carries a `basedOnAt`,
 the basis line. The action keys are `u` **Useful**, `a`
-**Ask agent**, `k` **Knew this**, `n` **Not useful** and `d` **Dismiss**:
+**Ask agent**, `k` **Knew this**, `g` **Known, good catch**, `n` **Not useful**
+and `d` **Dismiss**:
 
 | Action | RPC and prompt sequence | Feedback |
 |---|---|---|
 | Useful | send the note prompt, then `dismiss` with `useful` | positive |
 | Ask agent | ask for an optional question, send the note prompt, then `dismiss` without a verdict | neutral |
 | Knew this | `markKnown`, then `dismiss` without a verdict | known |
+| Known, good catch | `dismiss` with `known_useful` (the server marks known first, then records `useful`) | known + positive |
 | Not useful | `dismiss` with `not_useful` | negative |
 | Dismiss | `dismiss` without a verdict | neutral |
 
@@ -306,9 +314,10 @@ desktop host and a full `/ysk ...` string from a TUI host. `parseCommand` accept
 
 ## Feedback memory
 
-The observer learns from explicit actions, not from raw transcripts. **Useful**
-and AFK acting record a positive verdict; **Not useful** and AFK noise record a
-negative one. **Ask agent**, custom mobile text and **Dismiss** record nothing.
+The observer learns from explicit actions, not from raw transcripts. **Useful**,
+**Known, good catch** and AFK acting record a positive verdict; **Not useful**
+and AFK noise record a negative one. **Ask agent**, custom mobile text and
+**Dismiss** record nothing.
 A note is stored once in a bounded feedback entry list with a stable `key`
 derived from the full line, a clipped `tag: line` prompt `text`, its `verdict`
 and an `at` sequence. The newest `at` wins per key, so a later opposite verdict
@@ -316,7 +325,12 @@ moves the topic. The read-merge-write holds a short shared `memory:write` lease,
 and only this instance's pending mutations are merged, so a stale snapshot
 cannot restore an older, evicted or known-removed entry. The prompt views hold
 at most 12 useful and 12 not-useful entries. `markKnown` removes the topic from
-both views. Explicit verdicts are acknowledged only after the strict
+both views; **Known, good catch** is the deliberate exception: it marks known
+first (removing any older entry for the line) and then records `useful`, and
+the merge keeps that later entry alongside `known` — feedback recorded before
+a topic became known is dropped, feedback recorded afterwards coexists. The
+stored verdict stays `useful`; there is no separate storage verdict.
+Explicit verdicts are acknowledged only after the strict
 read-merge-write succeeds: a failed read or write keeps the pending mutation for
 a retry, leaves the desktop note actionable, and makes the feedback tool report
 failure instead of success.
@@ -411,7 +425,8 @@ check.
 - **Desktop:** the GUI renders the native pill and card. While the session is
   mounted it sends a presence heartbeat; a note produced then is stored as
   plugin-local state and stays pending until **Useful**, **Ask agent**,
-  **Knew this**, **Not useful** or **Dismiss**. A note queued before the GUI
+  **Knew this**, **Known, good catch**, **Not useful** or **Dismiss**. A note
+  queued before the GUI
   mounted is adopted into that state and removed from the inbox on the next
   heartbeat.
 - **CLI/TUI:** the TUI part renders a status line and the `/ysk-panel` panel.
@@ -422,7 +437,7 @@ check.
 - **Native mobile with a push device:** `mobile.js` discovers the local service
   from its registration file and creates a server form. The phone shows the
   field title (the note tag), the field description (the note line, plus the
-  basis line when the note carries one) and the five choices, with a close
+  basis line when the note carries one) and the six choices, with a close
   button for neutral dismiss.
 - **Native mobile without a push device:** no form is created; the host renders
   the synthetic message as a session update card. The plugin cannot restyle

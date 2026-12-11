@@ -549,7 +549,11 @@ test("the form payload uses the field title and description the phone shows", ()
   assert.deepEqual(field.options, ACTION_OPTIONS)
   assert.deepEqual(
     field.options.map((option) => option.label),
-    ["Useful", "Ask agent", "Knew this", "Not useful", "Dismiss"],
+    ["Useful", "Ask agent", "Knew this", "Known, good catch", "Not useful", "Dismiss"],
+  )
+  assert.deepEqual(
+    field.options.map((option) => option.value),
+    ["useful", "ask", "know", "known_useful", "not_useful", "dismiss"],
   )
 
   assert.equal(formPayload({ line: "A plain line.", tag: "You should know" }).fields[0].title, "You should know")
@@ -562,7 +566,7 @@ test("the form payload appends the basis line to the description only when prese
     withBasis.fields[0].description,
     `${NOTE.line}\n\nBased on the session up to 2026-12-11T00:30:00.000Z`,
   )
-  // The five actions and the rest of the schema are unchanged.
+  // The six actions and the rest of the schema are unchanged.
   assert.deepEqual(withBasis.fields[0].options, ACTION_OPTIONS)
   assert.equal(withBasis.fields.length, 1)
   assert.equal(withBasis.fields[0].key, "action")
@@ -584,6 +588,8 @@ test("answers map exact options and forward custom text as ask", () => {
   assert.equal(answerAction({ action: "useful" }), "useful")
   assert.equal(answerAction({ action: "ask" }), "ask")
   assert.equal(answerAction({ action: "know" }), "know")
+  assert.equal(answerAction({ action: "known_useful" }), "known_useful")
+  assert.equal(answerAction({ action: ["known_useful"] }), "known_useful")
   assert.equal(answerAction({ action: "not_useful" }), "not_useful")
   assert.equal(answerAction({ action: "dismiss" }), "dismiss")
   assert.equal(answerAction({ action: ["know"] }), "know")
@@ -814,6 +820,31 @@ test("a form reply of know records the line and cancels the inbox note", async (
     assert.equal(state.prompts.length, 0)
     assert.equal(state.saved?.useful?.length ?? 0, 0)
     assert.equal(state.saved?.dismissed?.length ?? 0, 0)
+  })
+})
+
+test("a form reply of known_useful records known plus a useful example and delivers nothing", async () => {
+  await withMobilePlugin(async ({ fake, state }) => {
+    await state.hook({ sessionID: SESSION })
+    await until(() => fake.state.forms.length === 1, "the mobile form")
+
+    state.events.push({
+      type: "form.replied",
+      data: {
+        id: fake.state.forms[0].response.id,
+        sessionID: SESSION,
+        answer: { action: "known_useful" },
+      },
+    })
+
+    await until(() => state.saved?.known?.includes(NOTE.line) === true, "the known state")
+    await until(
+      () => state.saved?.useful?.includes(`Heads up: ${NOTE.line}`) === true,
+      "the useful example",
+    )
+    await until(() => fake.state.inboxCancels.length === 1, "the inbox cancel")
+    assert.equal(state.prompts.length, 0, "known_useful must not deliver the note like Useful")
+    assert.equal(state.saved?.dismissed?.includes(`Heads up: ${NOTE.line}`) ?? false, false)
   })
 })
 

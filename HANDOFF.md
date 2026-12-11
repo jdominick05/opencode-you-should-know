@@ -212,6 +212,7 @@ node scripts/demo-tui.mjs
 node scripts/demo-transcript.mjs
 node scripts/demo-stale.mjs
 node scripts/demo-based-on.mjs
+node scripts/demo-good-catch.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui

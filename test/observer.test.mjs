@@ -1997,6 +1997,39 @@ test("markKnown clears only a matching desktop note and moves the line to known"
   }
 })
 
+test("the desktop dismiss known_useful verdict marks known, keeps useful with its tag, and clears the note", async () => {
+  const sessionID = "ses_desktop_good_catch"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    // This is the exact RPC the desktop card's Known, good catch button
+    // sends. The tag must survive: mark-known inside the composite runs
+    // after the server has read the pending note.
+    assert.deepEqual(
+      await state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "known_useful" }),
+      { ok: true },
+    )
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), true)
+    assert.deepEqual(storedLines(storage, "useful"), [`Heads up: ${NOTE_LINE}`])
+    assert.equal(storedLines(storage, "dismissed").includes(`Heads up: ${NOTE_LINE}`), false)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
 test("the mark-known tool clears a matching desktop note for its session", async () => {
   const sessionID = "ses_desktop_tool_known"
   const { ctx, state, storage } = makeContext({
@@ -2342,6 +2375,61 @@ test("feedback moves between useful and dismissed, dedupes, and known clears bot
     await until(() => storedLines(storage, "known").includes(knownLine), "the known line")
     assert.equal(storedLines(storage, "useful").some((entry) => entry.includes(knownLine)), false)
     assert.equal(storedLines(storage, "dismissed").some((entry) => entry.includes(knownLine)), false)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the feedback tool known_useful marks known first, then records useful so both coexist", async () => {
+  const sessionID = "ses_good_catch_tool"
+  const line = "The merge gate was already planned, and the catch still mattered."
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    generate: async () => "learn: none",
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const tool = state.tools.you_should_know_feedback
+    assert.ok(tool, "the feedback tool must be registered")
+    assert.deepEqual(tool.input.properties.verdict.enum, ["useful", "not_useful", "known_useful"])
+
+    // An older opposite verdict exists first: mark-known inside the
+    // composite must remove it before the new useful entry is recorded.
+    await tool.execute({ line, verdict: "not_useful", tag: "Heads up" }, { sessionID })
+    await until(
+      () => storedLines(storage, "dismissed").includes(`Heads up: ${line}`),
+      "the older dismissed example",
+    )
+
+    const result = await tool.execute({ line, verdict: "known_useful", tag: "Heads up" }, { sessionID })
+    assert.match(result.content, /Recorded known_useful/)
+    await until(() => storedLines(storage, "known").includes(line), "the known line")
+    assert.deepEqual(storedLines(storage, "useful"), [`Heads up: ${line}`])
+    assert.equal(storedLines(storage, "dismissed").some((entry) => entry.includes(line)), false)
+    const entry = (storage.values.get("state")?.feedback ?? []).find(
+      (item) => item.key === noteKey(line),
+    )
+    assert.equal(entry?.verdict, "useful", "the stored verdict stays useful; no new storage verdict")
+
+    // A later ordinary feedback write merges again and must not erase the
+    // coexistence: known suppresses re-offering, useful keeps the signal.
+    await tool.execute(
+      { line: "An unrelated useful topic.", verdict: "useful", tag: "You should know" },
+      { sessionID },
+    )
+    await until(() => storedLines(storage, "useful").length === 2, "both useful examples")
+    assert.equal(storedLines(storage, "known").includes(line), true)
+    assert.ok(storedLines(storage, "useful").includes(`Heads up: ${line}`))
+
+    // Plain Knew this afterwards still wins: it removes the useful entry
+    // while the topic stays known.
+    await state.tools.you_should_know_mark_known.execute({ line }, { sessionID })
+    await until(
+      () => !storedLines(storage, "useful").some((entry) => entry.includes(line)),
+      "the useful entry removed by plain known",
+    )
+    assert.equal(storedLines(storage, "known").includes(line), true)
   } finally {
     await teardown()
     await removeLease(sessionID)

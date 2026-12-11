@@ -16,6 +16,7 @@ export const ACTION_OPTIONS = Object.freeze([
   { value: "useful", label: "Useful" },
   { value: "ask", label: "Ask agent" },
   { value: "know", label: "Knew this" },
+  { value: "known_useful", label: "Known, good catch" },
   { value: "not_useful", label: "Not useful" },
   { value: "dismiss", label: "Dismiss" },
 ])
@@ -277,8 +278,8 @@ export async function listInbox(endpoint, sessionID) {
  * The server form sent to a session where a push device is registered. The
  * mobile card shows the field title and description, so the tag is the
  * visible header and the note line is the body. When the note carries a
- * basis, the description also ends with the basis line; the five actions
- * and the form schema are unchanged.
+ * basis, the description also ends with the basis line; the six actions
+ * and the form schema are unchanged apart from the added choice.
  *
  * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
  */
@@ -304,13 +305,16 @@ export function formPayload(note) {
 }
 
 /**
- * Map an answer to one of the five actions. Exact `useful`, `ask`, `know`,
- * `not_useful` and `dismiss` keep their meaning. Any other non-empty string is
- * the host's custom answer, so it becomes an `ask` with the person's text.
- * Empty or malformed answers still become `dismiss` (a neutral clear).
+ * Map an answer to one of the six actions. Exact `useful`, `ask`, `know`,
+ * `known_useful`, `not_useful` and `dismiss` keep their meaning.
+ * `known_useful` is Known, good catch: mark the topic known, then record a
+ * useful example (handled server-side in that order). Any other non-empty
+ * string is the host's custom answer, so it becomes an `ask` with the
+ * person's text. Empty or malformed answers still become `dismiss` (a
+ * neutral clear).
  *
  * @param {unknown} answer
- * @returns {"useful" | "ask" | "know" | "not_useful" | "dismiss" | { action: "ask", text: string }}
+ * @returns {"useful" | "ask" | "know" | "known_useful" | "not_useful" | "dismiss" | { action: "ask", text: string }}
  */
 export function answerAction(answer) {
   let value = answer
@@ -322,6 +326,7 @@ export function answerAction(answer) {
   if (action === "useful") return "useful"
   if (action === "ask") return "ask"
   if (action === "know") return "know"
+  if (action === "known_useful") return "known_useful"
   if (action === "not_useful") return "not_useful"
   if (action === "dismiss") return "dismiss"
   return text ? { action: "ask", text } : "dismiss"

@@ -72,7 +72,7 @@ export const YskRpc = Rpc.define({
         properties: {
           sessionID: { type: "string" },
           line: { type: "string" },
-          verdict: { type: "string", enum: ["useful", "not_useful"] },
+          verdict: { type: "string", enum: ["useful", "not_useful", "known_useful"] },
         },
         required: ["sessionID", "line"],
         additionalProperties: false,
