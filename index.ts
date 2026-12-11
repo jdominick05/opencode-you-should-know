@@ -22,6 +22,7 @@ import {
   noteLooksResolved,
   noteWasIgnored,
   parseNote,
+  snapshotBasedOnAt,
   startBackground,
   syntheticText,
 } from "./lib.js"
@@ -74,6 +75,10 @@ type Note = {
   line: string
   tag: string
   explanation?: string
+  // The point in the session the note was based on: the newest message
+  // timestamp in the transcript snapshot. Optional and omitted when the
+  // snapshot carried no timestamp; never invented.
+  basedOnAt?: number
 }
 
 type SkipReason = "no-context" | "no-model"
@@ -351,6 +356,10 @@ function desktopNoteStorageKey(sessionID: string): string {
   return `${DESKTOP_NOTE_PREFIX}${encodeURIComponent(sessionID)}`
 }
 
+function readBasedOnAt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
 function readDesktopPending(value: any): DesktopPending | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const line = typeof value.note?.line === "string" ? value.note.line.trim() : ""
@@ -360,9 +369,15 @@ function readDesktopPending(value: any): DesktopPending | null {
       ? value.note.tag.trim()
       : TAG_YOU_SHOULD_KNOW
   const explanation = typeof value.note?.explanation === "string" ? value.note.explanation : ""
+  const basedOnAt = readBasedOnAt(value.note?.basedOnAt)
   const at = typeof value.at === "number" && Number.isFinite(value.at) ? value.at : 0
   return {
-    note: { line, tag, ...(explanation ? { explanation } : {}) },
+    note: {
+      line,
+      tag,
+      ...(explanation ? { explanation } : {}),
+      ...(basedOnAt !== undefined ? { basedOnAt } : {}),
+    },
     at,
   }
 }
@@ -375,7 +390,13 @@ function noteFromInboxItem(value: any): Note | null {
   const tag =
     typeof meta.tag === "string" && meta.tag.trim() ? meta.tag.trim() : TAG_YOU_SHOULD_KNOW
   const explanation = typeof meta.explanation === "string" ? meta.explanation : ""
-  return { line, tag, ...(explanation ? { explanation } : {}) }
+  const basedOnAt = readBasedOnAt(meta.basedOnAt)
+  return {
+    line,
+    tag,
+    ...(explanation ? { explanation } : {}),
+    ...(basedOnAt !== undefined ? { basedOnAt } : {}),
+  }
 }
 
 function readPresenceAt(value: any): number | null {
@@ -701,12 +722,18 @@ function readStoredForm(value: any): StoredForm | null {
       ? value.note.tag.trim()
       : TAG_YOU_SHOULD_KNOW
   const explanation = typeof value.note?.explanation === "string" ? value.note.explanation : ""
+  const basedOnAt = readBasedOnAt(value.note?.basedOnAt)
   const at = typeof value.at === "number" && Number.isFinite(value.at) ? value.at : undefined
   return {
     formID,
     sessionID,
     inboxID,
-    note: { line, tag, ...(explanation ? { explanation } : {}) },
+    note: {
+      line,
+      tag,
+      ...(explanation ? { explanation } : {}),
+      ...(basedOnAt !== undefined ? { basedOnAt } : {}),
+    },
     ...(at !== undefined ? { at } : {}),
   }
 }
@@ -1966,10 +1993,11 @@ export default Plugin.define({
       attempted: boolean
       note: Note | null
       reason?: SkipReason
-      // The messages used to build the transcript snapshot. Internal only:
-      // the public RPC note schema is unchanged. A shallow copy is captured
-      // before the side call, so messages appended during the call are the
-      // "later" messages for the freshness re-check.
+      // The messages used to build the transcript snapshot. A shallow copy
+      // is captured before the side call, so messages appended during the
+      // call are the "later" messages for the freshness re-check. The note
+      // also carries the snapshot's newest message timestamp as an optional
+      // `basedOnAt`, so delivered notes can show their basis.
       snapshotMessages: any[]
     }
 
@@ -1987,6 +2015,9 @@ export default Plugin.define({
       const session = options.observerModel ? undefined : unwrap(await ctx.session.get({ sessionID }))
       const messages = unwrap(await ctx.session.context({ sessionID })) ?? []
       const snapshotMessages = Array.isArray(messages) ? messages.slice() : []
+      // The basis of any note from this snapshot: its newest message
+      // timestamp, when the host recorded one. Omitted otherwise.
+      const basedOnAt = snapshotBasedOnAt(snapshotMessages)
       const transcript = buildTranscript(messages, { maxChars: options.maxTranscriptChars })
       if (!transcript.trim()) {
         return { attempted: false, note: null, reason: "no-context", snapshotMessages }
@@ -2045,7 +2076,9 @@ export default Plugin.define({
           throw error
         }
         const text = typeof result === "string" ? result : result?.text
-        return parseNote(typeof text === "string" ? text : "")
+        const parsed = parseNote(typeof text === "string" ? text : "")
+        if (parsed && basedOnAt !== undefined) return { ...parsed, basedOnAt }
+        return parsed
       }
 
       try {
@@ -2305,6 +2338,7 @@ export default Plugin.define({
             tag: note.tag,
             line: note.line,
             explanation: note.explanation ?? "",
+            ...(note.basedOnAt !== undefined ? { basedOnAt: note.basedOnAt } : {}),
           },
           resume: false,
           delivery: "queue",

@@ -230,6 +230,9 @@ function NotePanel(props: { panel: any }) {
               <text fg={context.theme.text.base}>{shown().tag}</text>
               <text fg={context.theme.text.base}>{shown().title}</text>
               <text fg={context.theme.text.base}>{shown().line}</text>
+              <Show when={shown().basis}>
+                <text fg={context.theme.text.base}>{shown().basis}</text>
+              </Show>
               <text fg={context.theme.text.base}>
                 {shown().explanation || "No explanation was provided."}
               </text>

@@ -17,6 +17,7 @@
 | CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
 | Transcript demo | `scripts/demo-transcript.mjs` | Tool output tail → input budgets → message caps → prompt guidance |
 | Stale demo | `scripts/demo-stale.mjs` | Fresh delivered → status dropped → still-open delivered → caveat delivered on merge and on fix → memory/reset |
+| Based-on demo | `scripts/demo-based-on.mjs` | Snapshot timestamp → synthetic note and metadata → AFK prompt → no-timestamp note with no basis |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -37,7 +38,10 @@ single GUI file. Rebuild it with `npm run build:gui`.
    stale marker is cleared and the check continues.
 3. It reads the session context and flattens it into a transcript (see
    "Transcript fidelity" below), keeping the opening task and the most recent
-   work up to `maxTranscriptChars`.
+   work up to `maxTranscriptChars`. The snapshot's newest message timestamp
+   (`snapshotBasedOnAt` in `lib.js`), when the host recorded one, is captured
+   here as the basis of any note from this snapshot; when no message carries
+   a timestamp the basis is omitted, never invented.
 4. It calls `experimental.generate.text` with the observer prompt, the bounded
    `seen`/`known` lists, the `useful`/`dismissed` examples and the transcript.
    The call is stateless and has no tools. Up to two sequential attempts are
@@ -49,7 +53,10 @@ single GUI file. Rebuild it with `npm run build:gui`.
    - `learn: none` → nothing.
    - `learn: …` / `tag: …` / `explain: …` → one note.
 6. It dedupes the note against `seen` and `known` (case, whitespace and trailing
-   punctuation are ignored).
+   punctuation are ignored). A parsed note gains the optional `basedOnAt`
+   basis from step 3, and every delivery path shows it: the synthetic note,
+   the AFK prompt, the desktop card, the CLI/TUI panel and the mobile form
+   description.
 7. Freshness re-check, a deterministic heuristic and not a second model call:
    the side call captures the messages it built the transcript from, and the
    check now re-reads the session context and compares only the newer
@@ -267,7 +274,8 @@ and watching. `tui-model.js` maps the RPC fields to those states and is tested
 without a terminal.
 
 The panel shows the note tag, line, title (the first bold line of the
-explanation) and the full explanation. The action keys are `u` **Useful**, `a`
+explanation), the full explanation and, when the note carries a `basedOnAt`,
+the basis line. The action keys are `u` **Useful**, `a`
 **Ask agent**, `k` **Knew this**, `n` **Not useful** and `d` **Dismiss**:
 
 | Action | RPC and prompt sequence | Feedback |
@@ -346,6 +354,15 @@ The parser accepts inline labels, wrapped learn lines and fenced code, adds
 sentence punctuation, caps the line at 240 characters and the explanation at
 4000, and rejects empty or unparsable output.
 
+The delivered note may also carry an optional `basedOnAt`: the newest
+message timestamp of the transcript snapshot it was based on (#74).
+`formatNoteBasis` in `lib.js` renders it as a stable line, *Based on the
+session up to `<ISO time>`*, or an empty string when the field is absent or
+invalid, so notes produced before this field existed render unchanged. The
+line appears in the formatted/synthetic note, the AFK prompt, the desktop
+card, the CLI/TUI panel and the mobile form description (and in the note
+copy **Useful**/**Ask agent** deliver).
+
 ## Storage
 
 The plugin uses OpenCode's plugin-scoped storage:
@@ -371,7 +388,9 @@ The plugin uses OpenCode's plugin-scoped storage:
   desktop GUI and the CLI/TUI. It is one key per session and is shared by every
   plugin instance, so the note survives a reload and a second instance sees it.
   `status` reads it, `dismiss` removes it only when the displayed line matches,
-  and `markKnown` removes it when the line matches.
+  and `markKnown` removes it when the line matches. The stored note may carry
+  the optional `basedOnAt` basis; records written before it existed load
+  without it.
 - `presence:<sessionID>`: the last desktop-GUI or CLI/TUI heartbeat, live for
   90 seconds.
 - `form:<formID>`: the stored mobile form used to reconcile replies and cancels.
@@ -402,8 +421,9 @@ check.
   the terminal has no composer-attachment API.
 - **Native mobile with a push device:** `mobile.js` discovers the local service
   from its registration file and creates a server form. The phone shows the
-  field title (the note tag), the field description (the note line) and the
-  five choices, with a close button for neutral dismiss.
+  field title (the note tag), the field description (the note line, plus the
+  basis line when the note carries one) and the five choices, with a close
+  button for neutral dismiss.
 - **Native mobile without a push device:** no form is created; the host renders
   the synthetic message as a session update card. The plugin cannot restyle
   that view.

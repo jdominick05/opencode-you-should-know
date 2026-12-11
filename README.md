@@ -133,6 +133,10 @@ it to keep a premium coding session while the observer runs on a cheaper model.
   - **Knew this** — record the topic so it is not offered again.
   - **Not useful** — remove it and record a negative example.
   - **Dismiss** — remove it. This is neutral: it does not mark the note bad.
+- When the transcript snapshot had a timestamp, the note also shows its basis —
+  *Based on the session up to …* — in the card, the synthetic note, the AFK
+  prompt, the CLI/TUI panel and the mobile form description. A note built from
+  a snapshot with no message timestamp shows no basis line.
 - On the desktop the note is plugin-local and stays pending until you choose
   **Useful**, **Ask agent**, **Knew this**, **Not useful** or **Dismiss**.
   Sending an unrelated prompt, pasting an image or reloading the plugin does not
@@ -186,7 +190,8 @@ tools and RPC from `opencode.json(c)`.
   for context, paused, out of scope and connecting.
 - `/ysk-panel` opens the session panel; it is also in the command palette as
   **You should know: open note panel**, with `/ysk-note` as an alias. The panel
-  shows the note tag, line, title and full explanation.
+  shows the note tag, line, title, full explanation and, when the note carries
+  one, its basis line (*Based on the session up to …*).
 - Actions: `u` **Useful**, `a` **Ask agent**, `k` **Knew this**, `n`
   **Not useful**, `d` **Dismiss**.
 - **Useful** and **Ask agent** both deliver the note to the agent. **Useful**
@@ -477,6 +482,7 @@ node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs
 node scripts/demo-transcript.mjs
 node scripts/demo-stale.mjs
+node scripts/demo-based-on.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

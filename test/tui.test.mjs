@@ -72,6 +72,16 @@ test("note view exposes tag, title and the full explanation", () => {
   assert.doesNotMatch(view.explanation, /^\*\*Deletion runbook blocked\*\*/)
 })
 
+test("note view exposes the basis line when basedOnAt is present", () => {
+  const basedOnAt = Date.UTC(2026, 11, 11, 0, 30, 0)
+  const view = noteView({ ...NOTE, basedOnAt })
+  assert.equal(view.basis, "Based on the session up to 2026-12-11T00:30:00.000Z")
+  // A note without the field (older server) has no basis line.
+  assert.equal(noteView(NOTE).basis, "")
+  assert.equal(noteView({ ...NOTE, basedOnAt: "soon" }).basis, "")
+  assert.equal(noteView({ ...NOTE, basedOnAt: Number.NaN }).basis, "")
+})
+
 test("note view falls back to the line and handles a missing explanation", () => {
   const lineOnly = noteView({ tag: "You should know", line: "A result looks right but is not." })
   assert.equal(lineOnly.tag, "You should know")
@@ -209,4 +219,8 @@ test("note prompt carries the tag, line, explanation and optional question", () 
   assert.match(prompt, /\*\*Heads up\*\* · /)
   assert.match(prompt, /Deletion runbook blocked/)
   assert.match(prompt, /Is the restore verified\?/)
+
+  const withBasis = notePrompt({ ...NOTE, basedOnAt: Date.UTC(2026, 11, 11, 0, 30, 0) })
+  assert.match(withBasis, /Based on the session up to 2026-12-11T00:30:00\.000Z/)
+  assert.doesNotMatch(prompt, /Based on the session/)
 })

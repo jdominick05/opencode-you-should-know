@@ -8,7 +8,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { PLUGIN_NAME, TAG_HEADS_UP, TAG_YOU_SHOULD_KNOW } from "./lib.js"
+import { PLUGIN_NAME, TAG_HEADS_UP, TAG_YOU_SHOULD_KNOW, formatNoteBasis } from "./lib.js"
 
 export const MOBILE_TIMEOUT_MS = 8_000
 
@@ -276,14 +276,17 @@ export async function listInbox(endpoint, sessionID) {
 /**
  * The server form sent to a session where a push device is registered. The
  * mobile card shows the field title and description, so the tag is the
- * visible header and the note line is the body.
+ * visible header and the note line is the body. When the note carries a
+ * basis, the description also ends with the basis line; the five actions
+ * and the form schema are unchanged.
  *
- * @param {{ line: string, tag: string, explanation?: string }} note
+ * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
  */
 export function formPayload(note) {
   const line = String(note?.line ?? "").trim()
   if (!line) throw new MobileBridgeError("note line is empty")
   const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+  const basis = formatNoteBasis(note)
   return {
     title: TAG_YOU_SHOULD_KNOW,
     metadata: { kind: "question", plugin: PLUGIN_NAME },
@@ -291,7 +294,7 @@ export function formPayload(note) {
       {
         key: "action",
         title: tag,
-        description: line,
+        description: basis ? `${line}\n\n${basis}` : line,
         type: "string",
         options: ACTION_OPTIONS.map((option) => ({ ...option })),
         custom: false,
@@ -328,19 +331,21 @@ export function answerAction(answer) {
  * The prompt sent when the person chooses `Ask agent` on the phone or types a
  * custom answer. `extra` is the person's own instruction, kept verbatim.
  *
- * @param {{ line: string, tag: string, explanation?: string }} note
+ * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
  * @param {string} [extra]
  */
 export function askPrompt(note, extra) {
   const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
   const line = String(note?.line ?? "").trim()
   const explanation = String(note?.explanation ?? "").trim()
+  const basis = formatNoteBasis(note)
   const instruction = String(extra ?? "").trim()
   return [
     "The side observer left this note in my session:",
     "",
     `**${tag}** \u00b7 ${line}`,
     ...(explanation ? ["", explanation] : []),
+    ...(basis ? ["", basis] : []),
     "",
     ...(instruction
       ? [
@@ -360,12 +365,13 @@ export function askPrompt(note, extra) {
  * away. The exact tool names, line and tag are included so the agent can mark a
  * known topic or record a useful/not-useful verdict.
  *
- * @param {{ line: string, tag: string, explanation?: string }} note
+ * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
  */
 export function afkPrompt(note) {
   const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
   const line = String(note?.line ?? "").trim()
   const explanation = String(note?.explanation ?? "").trim()
+  const basis = formatNoteBasis(note)
   const feedback = (verdict) =>
     `{"line": ${JSON.stringify(line)}, "tag": ${JSON.stringify(tag)}, "verdict": ${JSON.stringify(verdict)}}`
   return [
@@ -373,6 +379,7 @@ export function afkPrompt(note) {
     "",
     `**${tag}** \u00b7 ${line}`,
     ...(explanation ? ["", explanation] : []),
+    ...(basis ? ["", basis] : []),
     "",
     "Decide and act on your own; do not wait for me.",
     "",

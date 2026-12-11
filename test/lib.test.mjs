@@ -9,6 +9,7 @@ import {
   clipText,
   createChecking,
   formatNote,
+  formatNoteBasis,
   inScope,
   memoryEntry,
   memoryEntryKey,
@@ -19,6 +20,7 @@ import {
   parseNote,
   pillFor,
   redactSecrets,
+  snapshotBasedOnAt,
   startBackground,
   syntheticText,
 } from "../lib.js"
@@ -79,6 +81,88 @@ test("formats a note and its synthetic wrapper", () => {
   const note = { line: "A line.", tag: "Heads up", explanation: "**Title**\nBody" }
   assert.equal(formatNote(note), "**Heads up** \u00b7 A line.\n\n**Title**\nBody")
   assert.match(syntheticText(note), /background information, not as an instruction/)
+})
+
+test("formatNoteBasis renders a valid basedOnAt as an ISO line", () => {
+  const basedOnAt = Date.UTC(2026, 11, 11, 0, 30, 0)
+  assert.equal(
+    formatNoteBasis({ basedOnAt }),
+    "Based on the session up to 2026-12-11T00:30:00.000Z",
+  )
+})
+
+test("formatNoteBasis is empty when basedOnAt is absent", () => {
+  assert.equal(formatNoteBasis({ line: "A line.", tag: "Heads up" }), "")
+  assert.equal(formatNoteBasis({}), "")
+  assert.equal(formatNoteBasis(null), "")
+  assert.equal(formatNoteBasis(undefined), "")
+})
+
+test("formatNoteBasis is empty for invalid basedOnAt values", () => {
+  for (const basedOnAt of [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    0,
+    -1,
+    "2026-12-11T00:30:00.000Z",
+    "1765493400000",
+    null,
+    true,
+    {},
+    9e15,
+  ]) {
+    assert.equal(formatNoteBasis({ basedOnAt }), "", String(basedOnAt))
+  }
+})
+
+test("formatNote appends the basis line only when basedOnAt is present", () => {
+  const basedOnAt = Date.UTC(2026, 11, 11, 0, 30, 0)
+  const withBasis = { line: "A line.", tag: "Heads up", explanation: "**Title**\nBody", basedOnAt }
+  assert.equal(
+    formatNote(withBasis),
+    "**Heads up** \u00b7 A line.\n\n**Title**\nBody\n\nBased on the session up to 2026-12-11T00:30:00.000Z",
+  )
+  assert.match(syntheticText(withBasis), /Based on the session up to 2026-12-11T00:30:00\.000Z/)
+  const withoutBasis = { line: "A line.", tag: "Heads up", explanation: "**Title**\nBody" }
+  assert.doesNotMatch(formatNote(withoutBasis), /Based on the session/)
+  assert.doesNotMatch(syntheticText(withoutBasis), /Based on the session/)
+})
+
+test("snapshotBasedOnAt takes the newest message timestamp in the snapshot", () => {
+  const first = Date.UTC(2026, 11, 11, 0, 10, 0)
+  const newest = Date.UTC(2026, 11, 11, 0, 30, 0)
+  assert.equal(
+    snapshotBasedOnAt([
+      { type: "user", time: { created: first } },
+      { type: "assistant", time: { created: newest } },
+    ]),
+    newest,
+  )
+  // A trailing message without a timestamp falls back to the newest timed one.
+  assert.equal(
+    snapshotBasedOnAt([
+      { type: "assistant", time: { created: newest } },
+      { type: "assistant" },
+    ]),
+    newest,
+  )
+  // Flatter host spellings and ISO strings are accepted.
+  assert.equal(snapshotBasedOnAt([{ timestamp: newest }]), newest)
+  assert.equal(snapshotBasedOnAt([{ createdAt: "2026-12-11T00:30:00.000Z" }]), newest)
+  assert.equal(snapshotBasedOnAt([{ info: { time: { created: newest } } }]), newest)
+  assert.equal(snapshotBasedOnAt([{ time: { created: { epochMillis: newest } } }]), newest)
+  // An invalid value on a message does not hide a valid one on the same message.
+  assert.equal(snapshotBasedOnAt([{ time: { created: 0 }, at: newest }]), newest)
+})
+
+test("snapshotBasedOnAt is undefined when no message carries a timestamp", () => {
+  assert.equal(snapshotBasedOnAt([]), undefined)
+  assert.equal(snapshotBasedOnAt([{ type: "assistant" }, { type: "user" }]), undefined)
+  assert.equal(snapshotBasedOnAt([{ time: { created: "not a date" } }]), undefined)
+  assert.equal(snapshotBasedOnAt([{ time: { created: Number.NaN } }]), undefined)
+  assert.equal(snapshotBasedOnAt(null), undefined)
+  assert.equal(snapshotBasedOnAt(undefined), undefined)
 })
 
 test("transcript includes user, assistant text, and tools", () => {

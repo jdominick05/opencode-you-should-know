@@ -137,10 +137,23 @@
 - Earlier 0.7.0: mobile forms, desktop presence, custom answers, `/ysk`,
   observer model, AFK, cross-instance lease, per-session/form storage.
 
+## In flight
+
+- Issue #74 (show which point of the session a note is based on) is on
+  branch `feat/74-note-basis`. `callSideModel` captures the transcript
+  snapshot's newest message timestamp as the note's optional `basedOnAt`
+  (omitted when no timestamp exists); `formatNoteBasis` in `lib.js` renders
+  *Based on the session up to …* in the synthetic/formatted note, the AFK
+  prompt, the desktop card, the CLI/TUI panel and the mobile form
+  description. The RPC note schema gained optional `basedOnAt`; older
+  notes without it render unchanged. Demo:
+  `node scripts/demo-based-on.mjs` -> `RESULT based-on ok`. No version
+  bump; `0.14.0` is a separate release slice.
+
 ## Next step
 
-1. Implement #74–#76, one slice and one release per slice under the
-   one-release-per-slice rule.
+1. Land #74, then implement #75–#76, one slice and one release per slice
+   under the one-release-per-slice rule.
 2. Restart the desktop app once to load the `0.13.0` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
@@ -198,6 +211,7 @@ node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs
 node scripts/demo-transcript.mjs
 node scripts/demo-stale.mjs
+node scripts/demo-based-on.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
 npm run build:gui

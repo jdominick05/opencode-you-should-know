@@ -3,13 +3,14 @@
 
 import { ComposerPill, Plugin, Style, createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Show, createSignal, onCleanup } from "solid-js"
-import { noteKey, pillFor } from "./lib.js"
+import { formatNoteBasis, noteKey, pillFor } from "./lib.js"
 import { YskRpc } from "./rpc.ts"
 
 type YskNote = {
   tag: string
   line: string
   explanation?: string
+  basedOnAt?: number
 }
 
 type YskOutcome = {
@@ -299,6 +300,7 @@ function NoteCard(props: {
     const screen = ctx.screen.current()
     if (!screen) return false
     const tag = current.tag ?? "You should know"
+    const basis = formatNoteBasis(current)
     screen.composer.attach({
       type: "note",
       origin: ctx.id,
@@ -307,7 +309,9 @@ function NoteCard(props: {
       title: current.line,
       subtitle: "Side observer",
       icon: "info",
-      subject: `${tag}: ${current.line}\n\n${current.explanation ?? ""}`.trim(),
+      subject: [`${tag}: ${current.line}`, current.explanation ?? "", basis]
+        .filter(Boolean)
+        .join("\n\n"),
       comment: "",
     })
     screen.composer.focus()
@@ -407,6 +411,12 @@ function NoteCard(props: {
 
           <Show when={current().explanation}>
             <ctx.ui.Markdown text={current().explanation!} />
+          </Show>
+
+          <Show when={formatNoteBasis(current())}>
+            {(basis) => (
+              <div style={{ "font-size": "12px", opacity: 0.65 }}>{basis}</div>
+            )}
           </Show>
 
           <div

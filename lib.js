@@ -402,20 +402,125 @@ export function pillFor(
 }
 
 /**
- * The note body shown in the session.
+ * A valid epoch-millisecond value as a number, or undefined when the value
+ * is not a usable timestamp. Numbers are kept as-is; strings are parsed as
+ * dates; Date objects and epoch-millis objects (the shapes a host may use
+ * for `time.created`) are converted. Non-positive and out-of-range values
+ * are refused.
+ */
+function epochMs(value) {
+  let ms
+  if (typeof value === "number") {
+    ms = value
+  } else if (typeof value === "string") {
+    ms = Date.parse(value)
+  } else if (value instanceof Date) {
+    ms = value.getTime()
+  } else if (value && typeof value === "object") {
+    if (typeof value.epochMillis === "number") {
+      ms = value.epochMillis
+    } else if (typeof value.toEpochMillis === "function") {
+      try {
+        ms = value.toEpochMillis()
+      } catch {
+        return undefined
+      }
+    } else {
+      return undefined
+    }
+  } else {
+    return undefined
+  }
+  if (!Number.isFinite(ms) || ms <= 0) return undefined
+  if (!Number.isFinite(new Date(ms).getTime())) return undefined
+  return ms
+}
+
+/**
+ * The timestamp carried by one snapshot message, when the host recorded
+ * one. The session-message schema stores it as `time.created`; the flatter
+ * spellings a host adapter may use are accepted too. Nothing is invented:
+ * a message with no usable timestamp yields undefined.
  *
- * @param {{ line: string, tag: string, explanation?: string }} note
+ * @param {any} message
+ * @returns {number | undefined}
+ */
+function messageTimestamp(message) {
+  if (!message || typeof message !== "object") return undefined
+  const candidates = [
+    message.time?.created,
+    message.info?.time?.created,
+    message.timeCreated,
+    message.createdAt,
+    message.timestamp,
+    message.created,
+    message.at,
+    message.time,
+  ]
+  for (const candidate of candidates) {
+    const ms = epochMs(candidate)
+    if (ms !== undefined) return ms
+  }
+  return undefined
+}
+
+/**
+ * The point in the session a transcript snapshot was based on: the newest
+ * message timestamp in the snapshot, scanning from the last message back.
+ * Returns undefined when no message carries a timestamp, so the caller can
+ * omit `basedOnAt` instead of inventing one.
+ *
+ * @param {Array<any>} messages
+ * @returns {number | undefined}
+ */
+export function snapshotBasedOnAt(messages) {
+  if (!Array.isArray(messages)) return undefined
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const ms = messageTimestamp(messages[index])
+    if (ms !== undefined) return ms
+  }
+  return undefined
+}
+
+/**
+ * The basis line shown with a note: the point in the session the note was
+ * based on, as recorded by `snapshotBasedOnAt`. Returns an empty string
+ * when `basedOnAt` is absent or not a valid number, so older notes without
+ * the field render exactly as before.
+ *
+ * @param {{ basedOnAt?: unknown } | null | undefined} note
+ * @returns {string}
+ */
+export function formatNoteBasis(note) {
+  const value = note?.basedOnAt
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return ""
+  try {
+    return `Based on the session up to ${new Date(value).toISOString()}`
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * The note body shown in the session, with its basis line when the note
+ * carries one.
+ *
+ * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
  */
 export function formatNote(note) {
   const head = `**${note.tag}** \u00b7 ${note.line}`
-  return note.explanation ? `${head}\n\n${note.explanation}` : head
+  const sections = [head]
+  if (note.explanation) sections.push(note.explanation)
+  const basis = formatNoteBasis(note)
+  if (basis) sections.push(basis)
+  return sections.join("\n\n")
 }
 
 /**
  * Text for the synthetic message. The first line tells the main agent this is
  * background, not an instruction.
  *
- * @param {{ line: string, tag: string, explanation?: string }} note
+ * @param {{ line: string, tag: string, explanation?: string, basedOnAt?: number }} note
  */
 export function syntheticText(note) {
   return [
