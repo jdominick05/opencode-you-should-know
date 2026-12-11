@@ -107,6 +107,11 @@ keeps the mutation pending for retry and the tool reports failure.
   calls it with `useful` after acting or `not_useful` for noise.
 - **Knew this** / `you_should_know_mark_known` records `known` and removes the
   line from both feedback views.
+- **Known, good catch** / `you_should_know_feedback` with `known_useful`
+  records `known` first (removing any older entry for the line) and then a
+  `useful` example, so the topic is not offered again but similar styles are
+  preferred. The stored verdict is `useful`; `/ysk memory` counts it as
+  useful and the topic counts as known.
 - **Ask agent**, custom mobile text and **Dismiss** are neutral: they explain or
   clear the note and record nothing. An empty form answer also dismisses
   neutrally.
@@ -131,20 +136,23 @@ forms and push a notification for them. With `mobileForms` left at its default
 
 - the card header is the note tag (`You should know` or `Heads up`);
 - the body is the note line;
-- the choices are `Useful`, `Ask agent`, `Knew this`, `Not useful` and `Dismiss`;
+- the choices are `Useful`, `Ask agent`, `Knew this`, `Known, good catch`,
+  `Not useful` and `Dismiss`;
 - a typed custom answer is sent with the note as an `Ask agent` instruction;
   an empty answer is treated as a neutral `Dismiss`;
 - `Useful` sends the note like `Ask agent` and records a useful example,
   `Not useful` records a dismissed example, `Knew this` records the topic as
-  known and clears both views, and `Ask agent`/custom text/`Dismiss` record
-  nothing.
+  known and clears both views, `Known, good catch` records the topic as known
+  plus a useful example without sending the note, and
+  `Ask agent`/custom text/`Dismiss` record nothing.
 
 The desktop GUI also renders the note. While a session is mounted there, the
 GUI sends a presence heartbeat on mount, on session change and about every 30
 seconds. If that session had desktop presence in the last 90 seconds, a new note
 is stored as plugin-local `desktop-note:<sessionID>` state instead of an inbox
 item or a mobile form; it stays pending until **Useful**, **Ask agent**,
-**Knew this**, **Not useful** or **Dismiss**, across prompts, image pastes and
+**Knew this**, **Known, good catch**, **Not useful** or **Dismiss**, across
+prompts, image pastes and
 reloads. A plugin note already queued in the inbox before the GUI mounted is
 adopted into that state and cancelled from the inbox on the next heartbeat.
 Otherwise presence leaves an
@@ -188,7 +196,8 @@ AFK never changes the main agent's model.
 No synthetic note, mobile form, waiting marker or desktop note is created. The
 line is still recorded in `seen`, so the observer does not offer it again; a
 `you_should_know_mark_known` call moves it to `known`, while
-`you_should_know_feedback` records `useful` or `not_useful` for the bounded
+`you_should_know_feedback` records `useful`, `not_useful` or `known_useful`
+(known plus a useful example, in that order) for the bounded
 memory. If the prompt cannot be sent, the plugin falls back to the normal
 synthetic note and mobile form, so the note is not lost.
 

@@ -93,7 +93,7 @@ test("note view falls back to the line and handles a missing explanation", () =>
   assert.equal(bare.title, "Pending note")
 })
 
-test("action effects keep the five existing semantics", () => {
+test("action effects keep the existing semantics and add known_useful", () => {
   assert.deepEqual(actionEffect("useful"), {
     action: "useful",
     deliver: true,
@@ -115,6 +115,13 @@ test("action effects keep the five existing semantics", () => {
     known: true,
     verdict: undefined,
   })
+  assert.deepEqual(actionEffect("known_useful"), {
+    action: "known_useful",
+    deliver: false,
+    ask: false,
+    known: true,
+    verdict: "known_useful",
+  })
   assert.deepEqual(actionEffect("not_useful"), {
     action: "not_useful",
     deliver: false,
@@ -132,8 +139,11 @@ test("action effects keep the five existing semantics", () => {
   assert.equal(actionEffect("unknown"), undefined)
   assert.deepEqual(
     TUI_ACTIONS.map((action) => action.id),
-    ["useful", "ask", "known", "not_useful", "dismiss"],
+    ["useful", "ask", "known", "known_useful", "not_useful", "dismiss"],
   )
+  const goodCatch = TUI_ACTIONS.find((action) => action.id === "known_useful")
+  assert.equal(goodCatch.key, "g")
+  assert.equal(goodCatch.label, "Known, good catch")
 })
 
 function recorder() {
@@ -177,6 +187,18 @@ test("runAction records known before clearing without a verdict", async () => {
     { type: "clear", line: NOTE.line, verdict: undefined },
   ])
   assert.deepEqual(result.steps, ["known", "cleared"])
+})
+
+test("runAction known_useful is one server composite: known plus useful, no delivery", async () => {
+  const { calls, io } = recorder()
+  const result = await runAction("known_useful", NOTE, io)
+  // The mark-known step is folded into the server-side known_useful clear;
+  // the client must not deliver and must not run a separate markKnown first
+  // (that would clear the pending note and lose its tag before the clear).
+  assert.deepEqual(calls, [{ type: "clear", line: NOTE.line, verdict: "known_useful" }])
+  assert.deepEqual(result.steps, ["known", "feedback:useful"])
+  assert.equal(result.effect.known, true)
+  assert.equal(result.effect.deliver, false)
 })
 
 test("runAction records not-useful and dismisses neutrally", async () => {

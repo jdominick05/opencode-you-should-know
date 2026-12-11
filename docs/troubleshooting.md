@@ -38,7 +38,8 @@ heartbeat.
 
 Open `/ysk-panel` in the same session. The action keys are only active while the
 panel is open and a note is pending: `u` Useful, `a` Ask agent, `k` Knew this,
-`n` Not useful, `d` Dismiss. If the note is already gone, the panel falls back to
+`g` Known, good catch, `n` Not useful, `d` Dismiss. If the note is already gone,
+the panel falls back to
 the status line and the action keys do nothing. Use `/ysk-panel` again after the
 next note.
 
@@ -74,7 +75,8 @@ same status card.
 That is the desktop note contract. The close button hides the card; it does not
 dismiss the note. Use **Useful** to attach the note and record a positive
 example, **Not useful** to record a negative example and clear it, **Knew this**
-to stop offering the topic, **Ask agent** to attach it without a verdict
+to stop offering the topic, **Known, good catch** to stop offering the topic
+while keeping a positive example, **Ask agent** to attach it without a verdict
 (neutral), or **Dismiss** to clear it neutrally. The pill stays until one of
 those actions, across prompts, image pastes and plugin reloads.
 
@@ -93,7 +95,8 @@ The presence heartbeat adopts the latest queued plugin note from the session
 inbox into the desktop pending store, cancels the inbox item, clears its waiting
 marker and cancels its paired mobile form. The note then behaves like any other
 desktop note: it survives prompts and is cleared by **Useful**, **Ask agent**,
-**Knew this**, **Not useful** or **Dismiss**. If the inbox cancel fails, the
+**Knew this**, **Known, good catch**, **Not useful** or **Dismiss**. If the
+inbox cancel fails, the
 sticky copy is withdrawn and the next heartbeat retries, so the note is not both
 sticky and queued.
 

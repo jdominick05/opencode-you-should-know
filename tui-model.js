@@ -31,6 +31,13 @@ export const TUI_ACTIONS = Object.freeze([
     description: "Record the topic as known so it is not offered again.",
   },
   {
+    id: "known_useful",
+    key: "g",
+    label: "Known, good catch",
+    description:
+      "Record the topic as known and keep a useful example: not offered again, but similar styles are preferred.",
+  },
+  {
     id: "not_useful",
     key: "n",
     label: "Not useful",
@@ -142,8 +149,9 @@ export function notePrompt(note, question = "") {
 
 /**
  * What an action does. Useful and Ask deliver; Useful also records a positive
- * verdict. Known marks the topic and then clears. Not useful records a negative
- * verdict. Dismiss clears neutrally.
+ * verdict. Known marks the topic and then clears. Known, good catch marks the
+ * topic known and records a useful verdict without delivering. Not useful
+ * records a negative verdict. Dismiss clears neutrally.
  *
  * @param {string} action
  */
@@ -155,6 +163,8 @@ export function actionEffect(action) {
       return { action, deliver: true, ask: true, known: false, verdict: undefined }
     case "known":
       return { action, deliver: false, ask: false, known: true, verdict: undefined }
+    case "known_useful":
+      return { action, deliver: false, ask: false, known: true, verdict: "known_useful" }
     case "not_useful":
       return { action, deliver: false, ask: false, known: false, verdict: "not_useful" }
     case "dismiss":
@@ -171,6 +181,9 @@ export function actionEffect(action) {
  * - Useful: deliver -> clear with useful
  * - Ask: deliver -> clear with no verdict
  * - Knew this: mark known -> clear with no verdict
+ * - Known, good catch: clear with known_useful (one server composite that
+ *   marks known first, then records useful, so no separate mark-known step
+ *   is run here and the note tag survives on the server)
  * - Not useful: clear with not_useful
  * - Dismiss: clear with no verdict
  *
@@ -182,7 +195,7 @@ export function actionEffect(action) {
  * @param {{
  *   deliver?: (note: any, options: { ask: boolean }) => Promise<void>,
  *   markKnown?: (note: any) => Promise<void>,
- *   clear: (note: any, verdict?: "useful" | "not_useful") => Promise<void>,
+ *   clear: (note: any, verdict?: "useful" | "not_useful" | "known_useful") => Promise<void>,
  * }} io
  */
 export async function runAction(action, note, io) {
@@ -197,12 +210,18 @@ export async function runAction(action, note, io) {
     await io.deliver(note, { ask: effect.ask })
     steps.push("delivered")
   }
-  if (effect.known) {
+  // Known, good catch folds its mark-known into the server-side known_useful
+  // clear (see above), so only plain Knew this runs the separate step.
+  if (effect.known && effect.verdict !== "known_useful") {
     if (typeof io.markKnown !== "function") throw new Error("A mark-known handler is required.")
     await io.markKnown(note)
     steps.push("known")
   }
   await io.clear(note, effect.verdict)
-  steps.push(effect.verdict ? `feedback:${effect.verdict}` : "cleared")
+  if (effect.verdict === "known_useful") {
+    steps.push("known", "feedback:useful")
+  } else {
+    steps.push(effect.verdict ? `feedback:${effect.verdict}` : "cleared")
+  }
   return { effect, steps }
 }

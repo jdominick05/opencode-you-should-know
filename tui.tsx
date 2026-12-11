@@ -29,6 +29,8 @@ const ACTION_MESSAGES = {
   useful: "Note delivered to the agent; recorded as useful.",
   ask: "Note delivered to the agent.",
   known: "Recorded as known; the topic will not be offered again.",
+  known_useful:
+    "Recorded as known with a useful example; the topic will not be offered again.",
   not_useful: "Recorded as not useful.",
   dismiss: "Note dismissed without a verdict.",
 }

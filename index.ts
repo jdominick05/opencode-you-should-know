@@ -663,6 +663,8 @@ function mergeGlobal(
   local: GlobalState,
   pending: FeedbackEntry[] = [],
   applyStaleDelta = false,
+  removedKeys: Iterable<string> = [],
+  postKnownKeys: Iterable<string> = [],
 ): GlobalState {
   const known = mergeLines(stored.known, local.known).slice(-KNOWN_MAX)
   const knownKeys = new Set(known.map((line) => noteKey(line)))
@@ -674,10 +676,41 @@ function mergeGlobal(
   // instance's whole snapshot is not authoritative, so an entry it loaded
   // before another instance changed or evicted it cannot come back. The newest
   // per-key `at` still wins among stored and pending.
+  //
+  // Known interacts with feedback by time, not as an absolute veto. A topic
+  // that becomes known in this merge (plain Knew this) loses any feedback
+  // recorded before it was known. Feedback recorded after the topic was
+  // already stored as known is a deliberate record — the Known, good catch
+  // composite marks known first, then records `useful` — and coexists with
+  // `known`: the known list stops the topic being offered again while the
+  // useful entry keeps the style signal. Explicit local removals (a fresh
+  // mark-known of an already-known topic) drop stored feedback for their keys
+  // even though the topic is not newly known.
+  //
+  // Pending entries are judged by when they were created, not by when they
+  // happen to merge: `postKnownKeys` marks entries recorded while their topic
+  // was already known to this instance. A pending entry created before the
+  // topic became known (for example one held for retry while another instance
+  // marked the topic known) is dropped once the topic is known, so a stale
+  // verdict cannot be restored alongside `known`; a deliberately post-known
+  // entry survives.
+  const storedKnownKeys = new Set(stored.known.map((line) => noteKey(line)))
+  const dropKeys = new Set<string>([...knownKeys].filter((key) => !storedKnownKeys.has(key)))
+  for (const key of removedKeys) dropKeys.add(key)
+  const postKnown = new Set(postKnownKeys)
   const memoryResetAt = Math.max(stored.memoryResetAt, local.memoryResetAt)
-  const feedback = normalizeFeedback([...stored.feedback, ...pending], memoryResetAt).filter(
-    (entry) => !knownKeys.has(entry.key) && !knownKeys.has(memoryEntryKey(entry.text)),
+  const keptStored = stored.feedback.filter(
+    (entry) => !dropKeys.has(entry.key) && !dropKeys.has(memoryEntryKey(entry.text)),
   )
+  const keptPending = pending.filter(
+    (entry) =>
+      postKnown.has(entry.key) ||
+      (!knownKeys.has(entry.key) &&
+        !knownKeys.has(memoryEntryKey(entry.text)) &&
+        !dropKeys.has(entry.key) &&
+        !dropKeys.has(memoryEntryKey(entry.text))),
+  )
+  const feedback = normalizeFeedback([...keptStored, ...keptPending], memoryResetAt)
   // The stale count is never merged as an absolute counter with Math.max:
   // two instances can each refresh 0, drop a different note, and both must
   // count. Local pending increments (`staleDroppedDelta`) are applied to the
@@ -994,6 +1027,20 @@ export default Plugin.define({
     // authoritative and must not resurrect entries another instance changed or
     // evicted.
     const pendingFeedback = new Map<string, FeedbackEntry>()
+    // Topics this instance marked known whose feedback removal is not in
+    // shared storage yet. The token object lets a successful write retire
+    // exactly the removals it applied, never a newer one for the same key.
+    // A plain mark-known of an already-known topic needs this: the topic is
+    // not newly known in the merge, so the merge's newly-known drop cannot
+    // remove a Known, good catch useful entry on its own.
+    const pendingFeedbackRemovals = new Map<string, object>()
+    // Pending entries recorded while their topic was already known to this
+    // instance (deliberately post-known, e.g. the Known, good catch useful
+    // entry). Token objects retire exactly the entries a successful write
+    // applied, mirroring pendingFeedbackRemovals. Unmarked pending entries
+    // were created before their topic was known and must not be restored
+    // alongside `known` after a failed write held them for retry.
+    const pendingPostKnown = new Map<string, object>()
 
     const enqueue = (work: () => Promise<void>, label: string): Promise<void> => {
       saveChain = saveChain
@@ -1088,8 +1135,17 @@ export default Plugin.define({
             return
           }
           const pending = [...pendingFeedback.values()]
+          const removals = [...pendingFeedbackRemovals.entries()]
+          const postKnown = [...pendingPostKnown.entries()]
           const appliedDelta = nonNegativeInt(state.staleDroppedDelta)
-          const merged = mergeGlobal(stored, state, pending, true)
+          const merged = mergeGlobal(
+            stored,
+            state,
+            pending,
+            true,
+            removals.map(([key]) => key),
+            postKnown.map(([key]) => key),
+          )
           state.known = merged.known
           state.seen = merged.seen
           state.feedback = merged.feedback
@@ -1113,6 +1169,12 @@ export default Plugin.define({
           for (const entry of pending) {
             if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
           }
+          for (const [key, token] of removals) {
+            if (pendingFeedbackRemovals.get(key) === token) pendingFeedbackRemovals.delete(key)
+          }
+          for (const [key, token] of postKnown) {
+            if (pendingPostKnown.get(key) === token) pendingPostKnown.delete(key)
+          }
         } finally {
           try {
             if (lease) await releaseCheckLease(lease)
@@ -1134,8 +1196,17 @@ export default Plugin.define({
           lease = await acquireMemoryWriteLease()
           const stored = readGlobal(await ctx.storage.get(STATE_KEY))
           const pending = [...pendingFeedback.values()]
+          const removals = [...pendingFeedbackRemovals.entries()]
+          const postKnown = [...pendingPostKnown.entries()]
           const appliedDelta = nonNegativeInt(state.staleDroppedDelta)
-          const merged = mergeGlobal(stored, state, pending, true)
+          const merged = mergeGlobal(
+            stored,
+            state,
+            pending,
+            true,
+            removals.map(([key]) => key),
+            postKnown.map(([key]) => key),
+          )
           await ctx.storage.set(STATE_KEY, {
             version: STATE_VERSION,
             enabled: state.enabled,
@@ -1156,6 +1227,12 @@ export default Plugin.define({
           for (const entry of pending) {
             if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
           }
+          for (const [key, token] of removals) {
+            if (pendingFeedbackRemovals.get(key) === token) pendingFeedbackRemovals.delete(key)
+          }
+          for (const [key, token] of postKnown) {
+            if (pendingPostKnown.get(key) === token) pendingPostKnown.delete(key)
+          }
         } finally {
           try {
             if (lease) await releaseCheckLease(lease)
@@ -1171,7 +1248,14 @@ export default Plugin.define({
       try {
         const stored = readGlobal(await ctx.storage.get(STATE_KEY))
         const pending = [...pendingFeedback.values()]
-        const merged = mergeGlobal(stored, state, pending)
+        const merged = mergeGlobal(
+          stored,
+          state,
+          pending,
+          false,
+          [...pendingFeedbackRemovals.keys()],
+          [...pendingPostKnown.keys()],
+        )
         state.known = merged.known
         state.seen = merged.seen
         state.feedback = merged.feedback
@@ -1193,11 +1277,15 @@ export default Plugin.define({
       const previousStaleDroppedNotes = state.staleDroppedNotes
       const previousStaleDroppedDelta = state.staleDroppedDelta
       const previousPending = new Map(pendingFeedback)
+      const previousRemovals = new Map(pendingFeedbackRemovals)
+      const previousPostKnown = new Map(pendingPostKnown)
       state.feedback = []
       state.staleDropped = 0
       state.staleDroppedNotes = []
       state.staleDroppedDelta = 0
       pendingFeedback.clear()
+      pendingFeedbackRemovals.clear()
+      pendingPostKnown.clear()
       return enqueueStrict(async () => {
         let lease: any = null
         try {
@@ -1240,6 +1328,10 @@ export default Plugin.define({
           state.staleDroppedDelta = previousStaleDroppedDelta
           pendingFeedback.clear()
           for (const [key, entry] of previousPending) pendingFeedback.set(key, entry)
+          pendingFeedbackRemovals.clear()
+          for (const [key, token] of previousRemovals) pendingFeedbackRemovals.set(key, token)
+          pendingPostKnown.clear()
+          for (const [key, token] of previousPostKnown) pendingPostKnown.set(key, token)
           throw error
         } finally {
           try {
@@ -1335,6 +1427,15 @@ export default Plugin.define({
         state.memoryResetAt,
       )
       pendingFeedback.set(key, entry)
+      // Deliberately post-known only when the topic was already known after
+      // the refresh above; a verdict created before its topic became known
+      // must lose to a later plain mark-known even if a failed write held
+      // this entry pending in the meantime.
+      if (state.known.some((item) => noteKey(item) === key)) {
+        pendingPostKnown.set(key, {})
+      } else {
+        pendingPostKnown.delete(key)
+      }
       try {
         await persistFeedback()
         return true
@@ -1357,10 +1458,42 @@ export default Plugin.define({
         (entry) => entry.key !== key && memoryEntryKey(entry.text) !== key,
       )
       pendingFeedback.delete(key)
+      pendingFeedbackRemovals.set(key, {})
+      pendingPostKnown.delete(key)
       await persistGlobal()
       if (sessionID && (await clearDesktopNote(sessionID, line))) {
         log(`desktop note cleared as known in ${sessionID}`)
       }
+    }
+
+    // Known, good catch: the topic is already known, so it must not be
+    // offered again, but the note was still a good catch, so a `useful`
+    // example is kept for style preference. Order is the contract:
+    // mark-known runs first (removing any older feedback for the line and
+    // recording the topic), then the useful entry is recorded, so the new
+    // positive example survives and coexists with `known`. The stored
+    // verdict stays `useful`; there is no separate storage verdict.
+    //
+    // The pending desktop note is cleared only after the useful entry is
+    // saved. Clearing it inside mark-known would lose the note when the
+    // feedback write then fails, while the caller still reports the note as
+    // pending and retryable.
+    async function recordKnownUseful(
+      rawLine: string,
+      tag?: unknown,
+      sessionID?: string,
+    ): Promise<boolean> {
+      const line = String(rawLine ?? "").trim()
+      if (!line) return false
+      await markKnownLine(line)
+      // A mark-known persist that failed silently leaves its removal marker
+      // behind; the useful entry below is deliberate and supersedes it.
+      pendingFeedbackRemovals.delete(noteKey(line))
+      const recorded = await recordFeedback(line, "useful", tag)
+      if (recorded && sessionID && (await clearDesktopNote(sessionID, line))) {
+        log(`desktop note cleared as known, good catch in ${sessionID}`)
+      }
+      return recorded
     }
 
     // `/ysk` is registered by every loaded instance because the host keys
@@ -1927,6 +2060,18 @@ export default Plugin.define({
           }
         } catch (error) {
           log(`mobile dismissed save failed in ${sessionID}: ${safeError(error)}`)
+        }
+        return
+      }
+      if (action === "known_useful") {
+        // Known, good catch: mark known first, then record the useful entry
+        // (see recordKnownUseful). It does not deliver the note to the agent.
+        try {
+          if (!(await recordKnownUseful(pending.note.line, pending.note.tag, sessionID))) {
+            log(`mobile known-useful save failed in ${sessionID}`)
+          }
+        } catch (error) {
+          log(`mobile known-useful save failed in ${sessionID}: ${safeError(error)}`)
         }
         return
       }
@@ -2548,8 +2693,9 @@ export default Plugin.define({
                 line: { type: "string", description: "The note line, or a distinctive part of it." },
                 verdict: {
                   type: "string",
-                  enum: ["useful", "not_useful"],
-                  description: "Useful after acting on the note, or not_useful for noise.",
+                  enum: ["useful", "not_useful", "known_useful"],
+                  description:
+                    "Useful after acting on the note, not_useful for noise, or known_useful when the topic is already known but the note was still a good catch (records the topic as known plus a useful example).",
                 },
                 tag: {
                   type: "string",
@@ -2562,9 +2708,19 @@ export default Plugin.define({
             },
             execute: async (input: any, context: any) => {
               const line = String(input?.line ?? "").trim()
-              const verdict = feedbackVerdict(input?.verdict)
               if (!line) return { content: "Nothing to record." }
-              if (!verdict) return { content: "Verdict must be useful or not_useful." }
+              if (input?.verdict === "known_useful") {
+                const recorded = await recordKnownUseful(line, input?.tag, context?.sessionID)
+                return {
+                  content: recorded
+                    ? `Recorded known_useful: ${line}`
+                    : "Feedback could not be recorded; the memory was left unchanged.",
+                }
+              }
+              const verdict = feedbackVerdict(input?.verdict)
+              if (!verdict) {
+                return { content: "Verdict must be useful, not_useful or known_useful." }
+              }
               const recorded = await recordFeedback(line, verdict, input?.tag)
               return {
                 content: recorded
@@ -2646,13 +2802,22 @@ export default Plugin.define({
               const pending = await readDesktopNote(sessionID)
               const tag =
                 pending && noteKey(pending.line) === noteKey(line) ? pending.tag : undefined
-              // No verdict is the neutral Dismiss path: clear the note only.
-              if (verdict) {
+              if (input?.verdict === "known_useful") {
+                // One server composite, in order: mark known (removing older
+                // feedback for the line), then record `useful`. Reading the
+                // tag here, before mark-known clears the note, keeps the
+                // example labelled correctly.
+                const recorded = await recordKnownUseful(line, tag, sessionID)
+                if (!recorded) {
+                  throw new Error("Feedback was not recorded; the note is still pending.")
+                }
+              } else if (verdict) {
                 const recorded = await recordFeedback(line, verdict, tag)
                 if (!recorded) {
                   throw new Error("Feedback was not recorded; the note is still pending.")
                 }
               }
+              // No verdict is the neutral Dismiss path: clear the note only.
               await clearDesktopNote(sessionID, line)
             }
             return { ok: true }
