@@ -118,7 +118,7 @@
 ## In flight
 
 - Issue #73 (freshness re-check before delivering a note) is on branch
-  `feat/73-note-freshness`. A deterministic heuristic re-reads only messages
+  `feat/73-note-freshness`, PR #93. A deterministic heuristic re-reads only messages
   newer than the transcript snapshot before any delivery path; caveat-like
   notes need an explicit fix/ack, so a merge or green check alone never
   drops them. Drops are persisted (`staleDropped` count plus the last 10
