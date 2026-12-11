@@ -108,9 +108,10 @@ single GUI file. Rebuild it with `npm run build:gui`.
 11. A form reply is mapped without trusting the text: `useful` records a
     positive example, `ask`/custom text prompt the agent without a verdict,
     `know` records the line in `known` (and removes it from both feedback
-    views), `known_useful` records the line in `known` and then a positive
-    example (Known, good catch: the two records coexist, so the topic is not
-    offered again but similar styles are preferred), `not_useful` records a
+    views), `known_useful` records a positive example first and then the
+    line in `known` preserving it (Known, good catch: the two records
+    coexist, so the topic is not offered again but similar styles are
+    preferred), `not_useful` records a
     negative example, and `dismiss` or an empty
     answer clears the note without a verdict. `form.cancelled` and inbox
     delivery/cancellation cancel the counterpart, so the desktop card and the
@@ -182,9 +183,11 @@ the composer; **Knew this**, **Known, good catch**, **Not useful** and
 **Dismiss** clear it directly, and **Useful**/**Ask** clear it when the composer
 copy is made. **Useful** records a positive verdict, **Not useful** records a
 negative one, **Knew this** records the topic as known and removes it from
-both feedback views, and **Known, good catch** records the topic as known
-first and then a positive verdict, so the topic is not offered again but the
-style signal is kept. **Ask**/**Dismiss** are neutral clears with no verdict.
+both feedback views, and **Known, good catch** records a positive verdict
+first and then the topic as known preserving it, so the topic is not offered
+again but the style signal is kept; the note is cleared only after both
+writes succeed, so a failed write on either step leaves it pending for a
+retry. **Ask**/**Dismiss** are neutral clears with no verdict.
 Closing the card hides the card, not the note.
 
 With `afk` on, this is intentionally different: the note is a real prompt, so it
@@ -290,7 +293,7 @@ and `d` **Dismiss**:
 | Useful | send the note prompt, then `dismiss` with `useful` | positive |
 | Ask agent | ask for an optional question, send the note prompt, then `dismiss` without a verdict | neutral |
 | Knew this | `markKnown`, then `dismiss` without a verdict | known |
-| Known, good catch | `dismiss` with `known_useful` (the server marks known first, then records `useful`) | known + positive |
+| Known, good catch | `dismiss` with `known_useful` (the server records `useful` first, then marks known preserving it) | known + positive |
 | Not useful | `dismiss` with `not_useful` | negative |
 | Dismiss | `dismiss` without a verdict | neutral |
 
@@ -325,11 +328,17 @@ moves the topic. The read-merge-write holds a short shared `memory:write` lease,
 and only this instance's pending mutations are merged, so a stale snapshot
 cannot restore an older, evicted or known-removed entry. The prompt views hold
 at most 12 useful and 12 not-useful entries. `markKnown` removes the topic from
-both views; **Known, good catch** is the deliberate exception: it marks known
-first (removing any older entry for the line) and then records `useful`, and
-the merge keeps that later entry alongside `known` — feedback recorded before
-a topic became known is dropped, feedback recorded afterwards coexists. The
-stored verdict stays `useful`; there is no separate storage verdict.
+both views; **Known, good catch** is the deliberate exception and is
+failure-safe in both steps: it records `useful` first, so a failed useful
+write leaves prior feedback and `known` unchanged with the note pending, and
+then marks known preserving that just-recorded entry (older feedback for the
+line is still removed and `seen` is still cleared), so a failed known write
+leaves the useful entry stored, `known` unset and the note pending. A retry
+re-records the useful entry for the same key (no duplicate) and converges to
+known + useful, and the merge keeps the deliberately kept entry alongside
+`known` — feedback recorded before a topic became known is otherwise dropped,
+feedback kept deliberately at mark-known time coexists. The stored verdict
+stays `useful`; there is no separate storage verdict.
 Explicit verdicts are acknowledged only after the strict
 read-merge-write succeeds: a failed read or write keeps the pending mutation for
 a retry, leaves the desktop note actionable, and makes the feedback tool report

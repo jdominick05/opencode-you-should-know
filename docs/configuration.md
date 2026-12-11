@@ -108,9 +108,12 @@ keeps the mutation pending for retry and the tool reports failure.
 - **Knew this** / `you_should_know_mark_known` records `known` and removes the
   line from both feedback views.
 - **Known, good catch** / `you_should_know_feedback` with `known_useful`
-  records `known` first (removing any older entry for the line) and then a
-  `useful` example, so the topic is not offered again but similar styles are
-  preferred. The stored verdict is `useful`; `/ysk memory` counts it as
+  records a `useful` example first and then `known` preserving it (removing
+  any older entry for the line), so the topic is not offered again but similar
+  styles are preferred. A failed useful write leaves prior feedback and
+  `known` unchanged; a failed known write leaves the useful entry stored and
+  the note pending, and a retry converges to known + useful. The stored
+  verdict is `useful`; `/ysk memory` counts it as
   useful and the topic counts as known.
 - **Ask agent**, custom mobile text and **Dismiss** are neutral: they explain or
   clear the note and record nothing. An empty form answer also dismisses

@@ -307,11 +307,11 @@ export function formPayload(note) {
 /**
  * Map an answer to one of the six actions. Exact `useful`, `ask`, `know`,
  * `known_useful`, `not_useful` and `dismiss` keep their meaning.
- * `known_useful` is Known, good catch: mark the topic known, then record a
- * useful example (handled server-side in that order). Any other non-empty
- * string is the host's custom answer, so it becomes an `ask` with the
- * person's text. Empty or malformed answers still become `dismiss` (a
- * neutral clear).
+ * `known_useful` is Known, good catch: record a useful example, then mark
+ * the topic known preserving it (handled server-side in that order). Any
+ * other non-empty string is the host's custom answer, so it becomes an
+ * `ask` with the person's text. Empty or malformed answers still become
+ * `dismiss` (a neutral clear).
  *
  * @param {unknown} answer
  * @returns {"useful" | "ask" | "know" | "known_useful" | "not_useful" | "dismiss" | { action: "ask", text: string }}

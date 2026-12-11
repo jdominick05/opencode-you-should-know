@@ -347,7 +347,7 @@ function NoteCard(props: {
   }
 
   const useful = () => recordVerdict("useful", true)
-  // Known, good catch: one server composite (mark known, then record useful).
+  // Known, good catch: one server composite (record useful, then mark known preserving it).
   // It does not attach the note like Useful does.
   const knownUseful = () => recordVerdict("known_useful")
   const notUseful = () => recordVerdict("not_useful")

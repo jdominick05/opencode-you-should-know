@@ -680,20 +680,25 @@ function mergeGlobal(
   // Known interacts with feedback by time, not as an absolute veto. A topic
   // that becomes known in this merge (plain Knew this) loses any feedback
   // recorded before it was known. Feedback recorded after the topic was
-  // already stored as known is a deliberate record — the Known, good catch
-  // composite marks known first, then records `useful` — and coexists with
-  // `known`: the known list stops the topic being offered again while the
-  // useful entry keeps the style signal. Explicit local removals (a fresh
-  // mark-known of an already-known topic) drop stored feedback for their keys
-  // even though the topic is not newly known.
+  // already stored as known is a deliberate record and coexists with `known`:
+  // the known list stops the topic being offered again while the useful entry
+  // keeps the style signal. The Known, good catch composite now records
+  // `useful` first and then marks known with that entry kept (see
+  // `markKnownLine`): the kept entry is re-pended as deliberately post-known
+  // for the mark-known merge, so the stored copy is dropped with the older
+  // entries for the line and the kept pending copy survives alongside `known`.
+  // Explicit local removals (a fresh mark-known of an already-known topic)
+  // drop stored feedback for their keys even though the topic is not newly
+  // known.
   //
   // Pending entries are judged by when they were created, not by when they
   // happen to merge: `postKnownKeys` marks entries recorded while their topic
-  // was already known to this instance. A pending entry created before the
-  // topic became known (for example one held for retry while another instance
-  // marked the topic known) is dropped once the topic is known, so a stale
-  // verdict cannot be restored alongside `known`; a deliberately post-known
-  // entry survives.
+  // was already known to this instance, plus a kept Known, good catch entry
+  // deliberately re-pended at mark-known time. A pending entry created before
+  // the topic became known (for example one held for retry while another
+  // instance marked the topic known) is dropped once the topic is known, so a
+  // stale verdict cannot be restored alongside `known`; a deliberately
+  // post-known entry survives.
   const storedKnownKeys = new Set(stored.known.map((line) => noteKey(line)))
   const dropKeys = new Set<string>([...knownKeys].filter((key) => !storedKnownKeys.has(key)))
   for (const key of removedKeys) dropKeys.add(key)
@@ -1115,10 +1120,14 @@ export default Plugin.define({
 
     // `state` holds enabled/known/seen/feedback only. Session records and mobile
     // forms each live under their own key so an instance that loaded earlier
-    // cannot overwrite the whole snapshot another instance just updated.
-    const persistGlobal = (): Promise<void> => {
+    // cannot overwrite the whole snapshot another instance just updated. In
+    // strict mode a read or write failure is propagated (and pending mutations
+    // stay for a retry) so a caller such as Known, good catch can report the
+    // failure instead of acknowledging a known marker that was not saved; the
+    // default mode keeps the fire-and-forget behaviour existing callers use.
+    const persistGlobal = (strict = false): Promise<void> => {
       prune(state)
-      return enqueue(async () => {
+      const work = async () => {
         // The read-merge-write spans instances, so `saveChain` alone is not
         // enough. Hold the shared memory lease while reading, merging and
         // writing so two distinct feedback entries cannot overwrite each other.
@@ -1131,6 +1140,7 @@ export default Plugin.define({
           } catch (error) {
             // Do not treat an unavailable record as an empty state: writing
             // would delete every stored verdict. Leave everything for a retry.
+            if (strict) throw error
             log(`state load for merge failed: ${String(error)}`)
             return
           }
@@ -1182,7 +1192,8 @@ export default Plugin.define({
             log(`memory write lease release failed: ${String(error)}`)
           }
         }
-      }, "state save")
+      }
+      return strict ? enqueueStrict(work, "state save") : enqueue(work, "state save")
     }
 
     // Explicit verdicts must not be acknowledged until the read-merge-write
@@ -1430,7 +1441,10 @@ export default Plugin.define({
       // Deliberately post-known only when the topic was already known after
       // the refresh above; a verdict created before its topic became known
       // must lose to a later plain mark-known even if a failed write held
-      // this entry pending in the meantime.
+      // this entry pending in the meantime. Known, good catch records its
+      // useful entry first while unmarked, then its mark-known step re-pends
+      // that kept entry as post-known (see `markKnownLine`) only after the
+      // first write has succeeded.
       if (state.known.some((item) => noteKey(item) === key)) {
         pendingPostKnown.set(key, {})
       } else {
@@ -1445,9 +1459,24 @@ export default Plugin.define({
       }
     }
 
-    async function markKnownLine(raw: string, sessionID?: string): Promise<void> {
+    // Mark a topic known: record it, clear it from `seen`, and remove any
+    // feedback for the line. `keepFeedback` is the Known, good catch
+    // exception: the just-recorded useful entry for this line is preserved
+    // while older feedback for the line is still removed. The kept entry is
+    // re-pended as deliberately post-known for this merge, so the merge drops
+    // the stored copy (and any older stored entry for the line) while the
+    // pending kept copy survives alongside `known`; a kept entry at or before
+    // a memory reset is not resurrected. `strict` propagates a persist
+    // failure (leaving the pending markers for a retry) instead of the usual
+    // fire-and-forget save, and the desktop note is cleared only after a
+    // successful persist, so a failed strict mark-known leaves it pending.
+    async function markKnownLine(
+      raw: string,
+      sessionID?: string,
+      options?: { keepFeedback?: FeedbackEntry | null; strict?: boolean },
+    ): Promise<boolean> {
       const line = String(raw ?? "").trim()
-      if (!line) return
+      if (!line) return false
       await refreshGlobal()
       const key = noteKey(line)
       if (!state.known.some((item) => noteKey(item) === key)) {
@@ -1460,24 +1489,48 @@ export default Plugin.define({
       pendingFeedback.delete(key)
       pendingFeedbackRemovals.set(key, {})
       pendingPostKnown.delete(key)
-      await persistGlobal()
+      const keep = options?.keepFeedback ?? null
+      if (keep && keep.at > state.memoryResetAt) {
+        state.feedback = normalizeFeedback([...state.feedback, keep], state.memoryResetAt)
+        const keptEntry = state.feedback.find(
+          (entry) =>
+            entry.key === keep.key &&
+            entry.text === keep.text &&
+            entry.verdict === keep.verdict &&
+            entry.at === keep.at,
+        )
+        if (keptEntry) {
+          pendingFeedback.set(keptEntry.key, keptEntry)
+          pendingPostKnown.set(keptEntry.key, {})
+        }
+      }
+      await persistGlobal(options?.strict ?? false)
       if (sessionID && (await clearDesktopNote(sessionID, line))) {
         log(`desktop note cleared as known in ${sessionID}`)
       }
+      return true
     }
 
     // Known, good catch: the topic is already known, so it must not be
     // offered again, but the note was still a good catch, so a `useful`
-    // example is kept for style preference. Order is the contract:
-    // mark-known runs first (removing any older feedback for the line and
-    // recording the topic), then the useful entry is recorded, so the new
-    // positive example survives and coexists with `known`. The stored
-    // verdict stays `useful`; there is no separate storage verdict.
+    // example is kept for style preference. Order is the contract, and it is
+    // failure-safe in both directions:
     //
-    // The pending desktop note is cleared only after the useful entry is
-    // saved. Clearing it inside mark-known would lose the note when the
-    // feedback write then fails, while the caller still reports the note as
-    // pending and retryable.
+    // 1. Record the useful entry first. If that write fails, return false at
+    //    once: prior stored feedback and `known` are untouched (recordFeedback
+    //    only holds the new entry pending in this instance), and the caller
+    //    keeps the desktop note pending for a retry.
+    // 2. Only then mark known, preserving the just-recorded useful entry
+    //    (`keepFeedback`) while older feedback for the line is still removed
+    //    and `seen` is still cleared. This persist is strict: if it fails,
+    //    the useful entry remains stored, `known` is not set in storage, the
+    //    pending markers stay for a retry, and false is returned with the
+    //    note still pending. A retry re-records the useful entry (replacing
+    //    the pending/stored copy for the same key, so no duplicate) and
+    //    converges to known + useful.
+    //
+    // The stored verdict stays `useful`; there is no separate storage verdict.
+    // The pending desktop note is cleared only after both writes succeed.
     async function recordKnownUseful(
       rawLine: string,
       tag?: unknown,
@@ -1485,15 +1538,28 @@ export default Plugin.define({
     ): Promise<boolean> {
       const line = String(rawLine ?? "").trim()
       if (!line) return false
-      await markKnownLine(line)
-      // A mark-known persist that failed silently leaves its removal marker
-      // behind; the useful entry below is deliberate and supersedes it.
-      pendingFeedbackRemovals.delete(noteKey(line))
       const recorded = await recordFeedback(line, "useful", tag)
-      if (recorded && sessionID && (await clearDesktopNote(sessionID, line))) {
+      if (!recorded) return false
+      const key = noteKey(line)
+      const kept =
+        state.feedback.find((entry) => entry.key === key && entry.verdict === "useful") ?? null
+      if (!kept) return false
+      try {
+        await markKnownLine(line, undefined, { keepFeedback: kept, strict: true })
+      } catch (error) {
+        log(`known save after useful failed: ${String(error)}`)
+        return false
+      }
+      // The kept entry must have survived the mark-known merge (it is not
+      // cleared by a memory reset or evicted in between); otherwise report
+      // failure with the note still pending so a retry can re-record it.
+      if (!state.feedback.some((entry) => entry.key === key && entry.verdict === "useful")) {
+        return false
+      }
+      if (sessionID && (await clearDesktopNote(sessionID, line))) {
         log(`desktop note cleared as known, good catch in ${sessionID}`)
       }
-      return recorded
+      return true
     }
 
     // `/ysk` is registered by every loaded instance because the host keys
@@ -2064,8 +2130,9 @@ export default Plugin.define({
         return
       }
       if (action === "known_useful") {
-        // Known, good catch: mark known first, then record the useful entry
-        // (see recordKnownUseful). It does not deliver the note to the agent.
+        // Known, good catch: record the useful entry first, then mark known
+        // preserving it (see recordKnownUseful). It does not deliver the note
+        // to the agent.
         try {
           if (!(await recordKnownUseful(pending.note.line, pending.note.tag, sessionID))) {
             log(`mobile known-useful save failed in ${sessionID}`)
@@ -2803,10 +2870,10 @@ export default Plugin.define({
               const tag =
                 pending && noteKey(pending.line) === noteKey(line) ? pending.tag : undefined
               if (input?.verdict === "known_useful") {
-                // One server composite, in order: mark known (removing older
-                // feedback for the line), then record `useful`. Reading the
-                // tag here, before mark-known clears the note, keeps the
-                // example labelled correctly.
+                // One server composite, in order: record `useful` first, then
+                // mark known preserving that entry (removing older feedback
+                // for the line). Reading the tag here, before the composite
+                // clears the note, keeps the example labelled correctly.
                 const recorded = await recordKnownUseful(line, tag, sessionID)
                 if (!recorded) {
                   throw new Error("Feedback was not recorded; the note is still pending.")
