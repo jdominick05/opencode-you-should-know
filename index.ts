@@ -1049,7 +1049,7 @@ export default Plugin.define({
     // alongside `known` after a failed write held them for retry.
     const pendingPostKnown = new Map<string, object>()
     // AFK note ids (#76) live only in this instance's memory: a note delivered
-    // in AFK mode gets a short per-session id (n17) that the prompt hands to
+    // in AFK mode gets a short generation-tagged id (n17-g1) the prompt hands to
     // the main agent, and the triage tools resolve it back to the mapped
     // line/tag. Ids are never persisted; after a restart an id is unknown and
     // the agent falls back to the line (or a distinctive part of it).
@@ -2755,14 +2755,14 @@ export default Plugin.define({
           editor.add({
             name: "you_should_know_mark_known",
             description:
-              "Record that the person already knows a You should know topic so the side observer does not offer it again. Pass the short AFK note id (for example n17 from the AFK prompt) as `id`, or the note line (or a distinctive part of it) as `line`.",
+              "Record that the person already knows a You should know topic so the side observer does not offer it again. Pass the short AFK note id (for example n17-g1 from the AFK prompt) as `id`, or the note line (or a distinctive part of it) as `line`.",
             input: {
               type: "object",
               properties: {
                 id: {
                   type: "string",
                   description:
-                    "Short AFK note id from the prompt, for example n17. Resolves to the mapped note line for this session; an unknown id records nothing.",
+                    "Short AFK note id from the prompt, for example n17-g1. Resolves to the mapped note line for this session; an unknown id records nothing.",
                 },
                 line: {
                   type: "string",
@@ -2778,7 +2778,7 @@ export default Plugin.define({
               if (!rawId && !line) {
                 return {
                   content:
-                    "Nothing to record. Pass a note id (such as n17) or a distinctive part of the note line.",
+                    "Nothing to record. Pass the note id from the AFK prompt or a distinctive part of the note line.",
                 }
               }
               if (rawId) {
@@ -2799,14 +2799,14 @@ export default Plugin.define({
           editor.add({
             name: "you_should_know_feedback",
             description:
-              "Record whether a You should know note was useful so the side observer prefers or avoids similar notes. Pass the short AFK note id (for example n17 from the AFK prompt) as `id`, or the note line (or a distinctive part of it) as `line`.",
+              "Record whether a You should know note was useful so the side observer prefers or avoids similar notes. Pass the short AFK note id (for example n17-g1 from the AFK prompt) as `id`, or the note line (or a distinctive part of it) as `line`.",
             input: {
               type: "object",
               properties: {
                 id: {
                   type: "string",
                   description:
-                    "Short AFK note id from the prompt, for example n17. Resolves to the mapped note line/tag for this session; an unknown id records nothing.",
+                    "Short AFK note id from the prompt, for example n17-g1. Resolves to the mapped note line/tag for this session; an unknown id records nothing.",
                 },
                 line: {
                   type: "string",
@@ -2835,7 +2835,7 @@ export default Plugin.define({
               if (!rawId && !line) {
                 return {
                   content:
-                    "Nothing to record. Pass a note id (such as n17) or a distinctive part of the note line.",
+                    "Nothing to record. Pass the note id from the AFK prompt or a distinctive part of the note line.",
                 }
               }
               if (rawId) {

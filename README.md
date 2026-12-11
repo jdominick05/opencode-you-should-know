@@ -363,7 +363,8 @@ the full cadence.
 With `afk` on, each new note starts one main-agent turn on the session's model.
 That turn uses the agent's own context and tools, can change files or run
 commands, and costs more than the side call. The prompt carries a short note
-id (`note id: n17`, kept in memory only for that session) so the agent can
+id (`note id: n17-g1`, generation-tagged and kept in memory only for that
+session) so the agent can
 pass `{ id }` to `you_should_know_mark_known` / `you_should_know_feedback`
 instead of reproducing the exact line; a distinctive part of the line works
 as `line` too, and typographic punctuation does not need to be exact. When

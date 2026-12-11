@@ -1830,9 +1830,9 @@ test("the AFK prompt carries a note id and mark_known resolves it without a line
     await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the seen line")
 
     const text = state.prompts[0].text
-    assert.match(text, /^note id: n1$/m)
-    const id = text.match(/note id: (n\d+)/)?.[1]
-    assert.equal(id, "n1")
+    assert.match(text, /^note id: n1-[a-z0-9]+$/m)
+    const id = text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
+    assert.match(id, /^n1-[a-z0-9]+$/, "the first AFK id of the session is generation-tagged")
 
     const result = await state.tools.you_should_know_mark_known.execute({ id }, { sessionID })
     assert.match(result.content, new RegExp(`Noted as known: ${NOTE_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
@@ -1858,7 +1858,7 @@ test("feedback by AFK id resolves the mapped line and preserves its tag", async 
   try {
     await state.hook({ sessionID })
     await until(() => state.prompts.length === 1, "the AFK prompt")
-    const id = state.prompts[0].text.match(/note id: (n\d+)/)?.[1]
+    const id = state.prompts[0].text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
     assert.ok(id, "the AFK prompt must carry a note id")
 
     const tool = state.tools.you_should_know_feedback
@@ -1907,14 +1907,14 @@ test("an unknown AFK note id is refused by both tools and records nothing", asyn
     )
     const before = clone(storage.values.get("state") ?? {})
 
-    const known = await state.tools.you_should_know_mark_known.execute({ id: "n999" }, { sessionID })
-    assert.match(known.content, /Unknown note id "n999"/)
+    const known = await state.tools.you_should_know_mark_known.execute({ id: "n999-g999" }, { sessionID })
+    assert.match(known.content, /Unknown note id "n999-g999"/)
     assert.match(known.content, /nothing was recorded/)
     const feedback = await state.tools.you_should_know_feedback.execute(
-      { id: "n999", verdict: "useful" },
+      { id: "n999-g999", verdict: "useful" },
       { sessionID },
     )
-    assert.match(feedback.content, /Unknown note id "n999"/)
+    assert.match(feedback.content, /Unknown note id "n999-g999"/)
     assert.match(feedback.content, /nothing was recorded/)
 
     const neither = await state.tools.you_should_know_mark_known.execute({}, { sessionID })
@@ -1956,7 +1956,7 @@ test("the AFK prompt keeps the away wording without recent presence", async () =
     await state.hook({ sessionID })
     await until(() => state.prompts.length === 1, "the AFK prompt")
     const text = state.prompts[0].text
-    assert.match(text, /^note id: n1$/m)
+    assert.match(text, /^note id: n1-[a-z0-9]+$/m)
     assert.match(text, /do not wait for me/)
     assert.match(text, /they are away/)
   } finally {
@@ -1977,7 +1977,7 @@ test("the AFK prompt drops the away wording with recent desktop presence", async
     await state.hook({ sessionID })
     await until(() => state.prompts.length === 1, "the AFK prompt")
     const text = state.prompts[0].text
-    assert.match(text, /^note id: n1$/m)
+    assert.match(text, /^note id: n1-[a-z0-9]+$/m)
     assert.doesNotMatch(text, /do not wait for me/i)
     assert.doesNotMatch(text, /they are away/i)
     assert.match(text, /present/)
@@ -2005,7 +2005,7 @@ test("the AFK prompt drops the away wording with a recent user message", async (
     await state.hook({ sessionID })
     await until(() => state.prompts.length === 1, "the AFK prompt")
     const text = state.prompts[0].text
-    assert.match(text, /^note id: n1$/m)
+    assert.match(text, /^note id: n1-[a-z0-9]+$/m)
     assert.doesNotMatch(text, /do not wait for me/i)
     assert.doesNotMatch(text, /they are away/i)
     assert.match(text, /present/)

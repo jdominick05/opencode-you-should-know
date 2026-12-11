@@ -367,9 +367,10 @@ export function askPrompt(note, extra) {
 /**
  * The prompt used by AFK mode. The note is handed to the main agent, which
  * triages it with its own model, session context and tools. When the AFK
- * delivery assigned a short note id (`options.id`, for example `n17`), the
- * prompt carries `note id: n17` and the agent may pass that id to
- * `you_should_know_mark_known` / `you_should_know_feedback` instead of
+ * delivery assigned a short generation-tagged note id (`options.id`, for
+ * example `n17-g1`), the prompt carries `note id: n17-g1` and the agent may
+ * pass that id to `you_should_know_mark_known` / `you_should_know_feedback`
+ * instead of
  * reproducing the exact line; a distinctive part of the line works too and
  * typographic punctuation does not need to be exact. When the person appears
  * present (`options.present`: recent desktop/TUI presence or a recent user

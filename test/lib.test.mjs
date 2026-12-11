@@ -169,59 +169,105 @@ test("snapshotBasedOnAt is undefined when no message carries a timestamp", () =>
 })
 
 test("normalizeAfkNoteId canonicalizes usable ids and refuses the rest", () => {
-  assert.equal(normalizeAfkNoteId("n17"), "n17")
-  assert.equal(normalizeAfkNoteId("N17"), "n17")
-  assert.equal(normalizeAfkNoteId("  n007 "), "n7")
-  assert.equal(normalizeAfkNoteId("17"), "n17")
-  assert.equal(normalizeAfkNoteId(17), "n17")
+  assert.equal(normalizeAfkNoteId("n17-g1"), "n17-g1")
+  assert.equal(normalizeAfkNoteId("N17-G1"), "n17-g1")
+  assert.equal(normalizeAfkNoteId("  n007-g1 "), "n7-g1")
+  // The generation suffix is required: a bare sequence cannot prove which
+  // registry lifetime issued it, so it is refused rather than guessed.
+  assert.equal(normalizeAfkNoteId("n17"), "")
+  assert.equal(normalizeAfkNoteId("17"), "")
+  assert.equal(normalizeAfkNoteId(17), "")
   assert.equal(normalizeAfkNoteId(""), "")
   assert.equal(normalizeAfkNoteId("n"), "")
-  assert.equal(normalizeAfkNoteId("n0"), "")
+  assert.equal(normalizeAfkNoteId("n0-g1"), "")
+  assert.equal(normalizeAfkNoteId("n17-"), "")
   assert.equal(normalizeAfkNoteId("note-1"), "")
   assert.equal(normalizeAfkNoteId(null), "")
   assert.equal(normalizeAfkNoteId(undefined), "")
 })
 
-test("the AFK note id registry issues per-session ids and resolves line/tag", () => {
-  const registry = createNoteIdRegistry()
+test("the AFK note id registry issues generation-tagged ids and resolves line/tag", () => {
+  const registry = createNoteIdRegistry({ generation: "g1" })
   const first = { line: "Rotate the signing key before the release.", tag: "Heads up" }
   const second = { line: "The artifact is written before tests pass.", tag: "You should know" }
 
-  assert.equal(registry.issue("ses_one", first), "n1")
-  assert.equal(registry.issue("ses_one", second), "n2")
-  // Each session counts independently.
-  assert.equal(registry.issue("ses_two", second), "n1")
+  assert.equal(registry.generation, "g1")
+  assert.equal(registry.issue("ses_one", first), "n1-g1")
+  assert.equal(registry.issue("ses_one", second), "n2-g1")
+  // The sequence is registry-wide, so another session never reissues an id.
+  assert.equal(registry.issue("ses_two", second), "n3-g1")
 
-  assert.deepEqual(registry.resolve("ses_one", "n1"), first)
-  assert.deepEqual(registry.resolve("ses_one", "N2"), second)
-  assert.deepEqual(registry.resolve("ses_one", 2), second)
-  // The same id in another session resolves to that session's note, not this one.
-  assert.deepEqual(registry.resolve("ses_two", "n1"), second)
-  assert.equal(registry.resolve("ses_two", "n2"), null)
-  assert.equal(registry.resolve("ses_one", "n999"), null)
+  assert.deepEqual(registry.resolve("ses_one", "n1-g1"), first)
+  assert.deepEqual(registry.resolve("ses_one", "N2-G1"), second)
+  // Resolution is scoped to the issuing session.
+  assert.equal(registry.resolve("ses_two", "n1-g1"), null)
+  assert.deepEqual(registry.resolve("ses_two", "n3-g1"), second)
+  assert.equal(registry.resolve("ses_one", "n999-g1"), null)
+  assert.equal(registry.resolve("ses_one", "n1-g999"), null)
+  assert.equal(registry.resolve("ses_one", "n1"), null, "a bare sequence has no generation to trust")
   assert.equal(registry.resolve("ses_one", "bogus"), null)
-  assert.equal(registry.has("ses_one", "n1"), true)
-  assert.equal(registry.has("ses_one", "n999"), false)
+  assert.equal(registry.has("ses_one", "n1-g1"), true)
+  assert.equal(registry.has("ses_one", "n999-g1"), false)
 
   // Resolved entries are copies: mutating one cannot corrupt the map.
-  const resolved = registry.resolve("ses_one", "n1")
+  const resolved = registry.resolve("ses_one", "n1-g1")
   resolved.line = "Tampered."
-  assert.equal(registry.resolve("ses_one", "n1")?.line, first.line)
+  assert.equal(registry.resolve("ses_one", "n1-g1")?.line, first.line)
 
   // An empty line issues no id and stores nothing.
   assert.equal(registry.issue("ses_one", { line: "  ", tag: "Heads up" }), "")
-  assert.equal(registry.issue("ses_one", second), "n3", "the counter only advances on a stored note")
+  assert.equal(registry.issue("ses_one", second), "n4-g1", "the sequence only advances on a stored note")
+
+  // Without an injected generation the ids are still generation-tagged.
+  const generated = createNoteIdRegistry().issue("ses_one", first)
+  assert.match(generated, /^n1-[a-z0-9]+$/)
+})
+
+test("an AFK note id from a previous registry generation never resolves after a reset", () => {
+  const before = createNoteIdRegistry({ generation: "g1" })
+  const oldNote = { line: "The old note line from the earlier prompt.", tag: "Heads up" }
+  const oldId = before.issue("ses_reset", oldNote)
+  assert.equal(oldId, "n1-g1")
+  assert.deepEqual(before.resolve("ses_reset", oldId), oldNote)
+
+  // A restart is a new registry: the sequence restarts, the generation does not.
+  const after = createNoteIdRegistry({ generation: "g2" })
+  const newNote = { line: "A new unrelated note after the restart.", tag: "You should know" }
+  const newId = after.issue("ses_reset", newNote)
+  assert.equal(newId, "n1-g2")
+
+  assert.equal(after.resolve("ses_reset", oldId), null, "the stale id must not alias the new note")
+  assert.deepEqual(after.resolve("ses_reset", newId), newNote, "same-generation ids still resolve")
+  // The previous lifetime keeps resolving its own id; only the new registry refuses it.
+  assert.deepEqual(before.resolve("ses_reset", oldId), oldNote)
+})
+
+test("session eviction never reissues an AFK note id within one registry", () => {
+  const registry = createNoteIdRegistry({ generation: "g1", maxSessions: 1 })
+  const noteA = { line: "First note for session A.", tag: "Heads up" }
+  const noteB = { line: "A note for session B.", tag: "You should know" }
+  const noteA2 = { line: "Second note for session A.", tag: "Heads up" }
+
+  const oldA = registry.issue("ses_a", noteA)
+  assert.equal(oldA, "n1-g1")
+  assert.equal(registry.issue("ses_b", noteB), "n2-g1", "issuing in B evicts A (maxSessions: 1)")
+  assert.equal(registry.resolve("ses_a", oldA), null, "A is evicted, so its id is gone")
+
+  const newA = registry.issue("ses_a", noteA2)
+  assert.equal(newA, "n3-g1", "the monotonic sequence never reissues n1-g1 to A")
+  assert.equal(registry.resolve("ses_a", oldA), null, "the old A id must not resolve to the new line")
+  assert.deepEqual(registry.resolve("ses_a", newA), noteA2)
 })
 
 test("the AFK note id registry is bounded per session", () => {
-  const registry = createNoteIdRegistry({ maxPerSession: 2 })
+  const registry = createNoteIdRegistry({ generation: "g1", maxPerSession: 2 })
   const note = (line) => ({ line, tag: "You should know" })
-  assert.equal(registry.issue("ses_bounded", note("First line.")), "n1")
-  assert.equal(registry.issue("ses_bounded", note("Second line.")), "n2")
-  assert.equal(registry.issue("ses_bounded", note("Third line.")), "n3")
-  assert.equal(registry.resolve("ses_bounded", "n1"), null, "the oldest id is evicted")
-  assert.deepEqual(registry.resolve("ses_bounded", "n2"), note("Second line."))
-  assert.deepEqual(registry.resolve("ses_bounded", "n3"), note("Third line."))
+  assert.equal(registry.issue("ses_bounded", note("First line.")), "n1-g1")
+  assert.equal(registry.issue("ses_bounded", note("Second line.")), "n2-g1")
+  assert.equal(registry.issue("ses_bounded", note("Third line.")), "n3-g1")
+  assert.equal(registry.resolve("ses_bounded", "n1-g1"), null, "the oldest id is evicted")
+  assert.deepEqual(registry.resolve("ses_bounded", "n2-g1"), note("Second line."))
+  assert.deepEqual(registry.resolve("ses_bounded", "n3-g1"), note("Third line."))
 })
 
 test("hasRecentUserMessage sees only timestamped user messages inside the window", () => {

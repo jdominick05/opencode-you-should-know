@@ -2,12 +2,15 @@
 // Copyright (C) 2026 jdominick05
 
 // End-to-end AFK note-id demo (#76): an AFK-delivered note gets a short
-// per-session id (`n1`, `n2`, ...) in the prompt; the triage tools resolve
-// the id to the mapped line/tag (mark-known by id, feedback by id), the line
-// fallback still works, an unknown id records nothing, and the prompt wording
-// follows presence — away wording with no recent presence, present wording
-// (confirm before destructive or irreversible actions) with a recent user
-// message. Ids live in memory only and are never persisted.
+// generation-tagged id (`n1-<generation>`, `n2-<generation>`, ...) in the
+// prompt; the triage tools resolve the id to the mapped line/tag (mark-known
+// by id, feedback by id), the line fallback still works, an unknown id
+// records nothing, and the prompt wording follows presence — away wording
+// with no recent presence, present wording (confirm before destructive or
+// irreversible actions) with a recent user message. After a simulated
+// restart the new registry has a new generation, so an old-generation id is
+// refused instead of aliasing the new note. Ids live in memory only and are
+// never persisted.
 
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -23,6 +26,7 @@ const LINES = [
   "Rotate the signing key before the release cutover.",
   "The release artifact is written before the test gate runs.",
   "The cache write costs more than a normal read in this session.",
+  "The test fixtures are shared between the two suites and can race.",
 ]
 
 function clone(value) {
@@ -185,9 +189,13 @@ function storedState() {
 }
 
 function noteIdOf(promptText) {
-  const match = promptText.match(/note id: (n\d+)/)
-  assert.ok(match, "the AFK prompt must carry a note id")
+  const match = promptText.match(/note id: (n\d+-[a-z0-9]+)/)
+  assert.ok(match, "the AFK prompt must carry a generation-tagged note id")
   return match[1]
+}
+
+function generationOf(id) {
+  return id.slice(id.indexOf("-") + 1)
 }
 
 let teardown
@@ -213,8 +221,8 @@ try {
   assert.equal(prompts.length, 1)
   const awayPrompt = prompts[0].text
   const awayId = noteIdOf(awayPrompt)
-  assert.equal(awayId, "n1")
-  assert.match(awayPrompt, /^note id: n1$/m)
+  assert.match(awayId, /^n1-[a-z0-9]+$/)
+  assert.match(awayPrompt, /^note id: n1-[a-z0-9]+$/m)
   assert.match(awayPrompt, /do not wait for me/)
   assert.match(awayPrompt, /distinctive part of the line/)
   assert.match(awayPrompt, /do not need to reproduce typographic punctuation exactly/)
@@ -239,7 +247,8 @@ try {
   assert.equal(prompts.length, 2)
   const presentPrompt = prompts[1].text
   const presentId = noteIdOf(presentPrompt)
-  assert.equal(presentId, "n2")
+  assert.match(presentId, /^n2-[a-z0-9]+$/)
+  assert.equal(generationOf(presentId), generationOf(awayId), "one registry lifetime, one generation")
   assert.doesNotMatch(presentPrompt, /do not wait for me/i)
   assert.doesNotMatch(presentPrompt, /they are away/i)
   assert.match(presentPrompt, /person appears to be present/)
@@ -263,7 +272,7 @@ try {
   scenarioIndex += 1
   assert.equal(prompts.length, 3)
   const fallbackPrompt = prompts[2].text
-  assert.equal(noteIdOf(fallbackPrompt), "n3")
+  assert.match(noteIdOf(fallbackPrompt), /^n3-[a-z0-9]+$/)
   assert.match(fallbackPrompt, /do not wait for me/)
   const distinctivePart = "cache write costs more"
   const fallbackResult = await feedback.execute(
@@ -296,12 +305,46 @@ try {
   assert.deepEqual(storedState().feedback ?? [], feedbackBefore)
   console.log("unknown id: refused by both tools, known/feedback unchanged")
 
+  // 5. Restart: a fresh plugin setup against the same storage starts a new
+  // registry generation, so the pre-restart id is refused instead of aliasing
+  // the new note, while the new generation's id resolves normally.
+  await teardown()
+  teardown = await plugin.setup(ctx)
+  const restartedChange = await command("afk on")
+  assert.equal(restartedChange.text, "afk on (override).")
+  currentMessages = assistantMessages(8)
+  await state.tools.you_should_know_check.execute({}, { sessionID: SESSION })
+  scenarioIndex += 1
+  assert.equal(prompts.length, 4)
+  const restartedId = noteIdOf(prompts[3].text)
+  assert.match(restartedId, /^n1-[a-z0-9]+$/, "the sequence restarts, the generation does not")
+  assert.notEqual(generationOf(restartedId), generationOf(awayId))
+  const knownBeforeRestart = clone(storedState().known ?? [])
+  const staleRefusal = await state.tools.you_should_know_mark_known.execute(
+    { id: awayId },
+    { sessionID: SESSION },
+  )
+  assert.match(staleRefusal.content, new RegExp(`Unknown note id "${awayId.replace("-", "\\-")}"`))
+  assert.deepEqual(storedState().known ?? [], knownBeforeRestart)
+  const restartedFeedback = await state.tools.you_should_know_feedback.execute(
+    { id: restartedId, verdict: "useful" },
+    { sessionID: SESSION },
+  )
+  assert.match(restartedFeedback.content, /Recorded useful: The test fixtures/)
+  assert.ok(
+    (storedState().feedback ?? []).some(
+      (entry) => entry.verdict === "useful" && entry.text === `Heads up: ${LINES[3]}`,
+    ),
+    "the new generation's id resolves to the new line with its tag",
+  )
+  console.log(`restart: old id ${awayId} refused; new id ${restartedId} resolves the new note`)
+
   // Ids are memory-only: none of them reaches plugin storage.
   const storedJson = [...storage.values.values()].map((value) => JSON.stringify(value)).join("\n")
-  assert.doesNotMatch(storedJson, /"n[123]"/)
+  assert.doesNotMatch(storedJson, /"n\d+-[a-z0-9]+"/)
   console.log("ids not persisted: stored state carries no note id")
 
-  assert.equal(state.generateCalls, 3, "one side call per scenario, no extra model call")
+  assert.equal(state.generateCalls, 4, "one side call per scenario, no extra model call")
   console.log("RESULT afk-id ok")
 } finally {
   if (teardown) await teardown()

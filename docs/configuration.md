@@ -185,7 +185,7 @@ desktop pill or the note itself.
 While it is on, a newly produced note is not posted as a synthetic inbox item
 or a desktop note. Instead the plugin sends one prompt to the note's session:
 
-- the note id (`note id: n17`), tag, line and explanation;
+- the note id (`note id: n17-g1`, generation-tagged), tag, line and explanation;
 - if you already knew it, call `you_should_know_mark_known` with the id (or a
   distinctive part of the line; exact typographic punctuation is not needed)
   and briefly say so;
@@ -198,9 +198,11 @@ The prompt adapts to presence. With recent desktop/TUI presence (the 90-second
 presence key) or a user message in the last few minutes, it says the person is
 present and tells the agent to confirm before any destructive or irreversible
 action; with no recent presence it keeps the away wording ("do not wait for
-me"). The id mapping is in-memory only and bounded per session; an unknown id
-(the plugin restarted, or another instance delivered the note) records nothing
-and the agent falls back to a distinctive part of the line.
+me"). The id mapping is in-memory only and bounded per session; ids are
+generation-tagged, so an id from a previous plugin lifetime (or from before a
+session was evicted from the bounded registry) can never alias a new note. An
+unknown id (the plugin restarted, or another instance delivered the note)
+records nothing and the agent falls back to a distinctive part of the line.
 
 The main agent answers with its own model, session context and tools. The
 `observerModel` setting still applies only to the observer's separate side call;

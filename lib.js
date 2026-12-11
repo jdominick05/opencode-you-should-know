@@ -18,8 +18,8 @@ export const USEFUL_MAX = 12
 export const DISMISSED_MAX = 12
 export const MEMORY_ENTRY_CHARS = 120
 export const SESSIONS_MAX = 200
-// AFK note ids (#76): short per-session ids (`n17`) handed to the main agent
-// in the AFK prompt so it can pass an id instead of reproducing the exact
+// AFK note ids (#76): short generation-tagged ids (`n17-g1`) handed to the
+// main agent in the AFK prompt so it can pass an id instead of reproducing the exact
 // note line. The id → { line, tag } map is in-memory only and bounded per
 // session; ids are never persisted, and the line/distinctive-part fallback
 // covers a plugin restart.
@@ -511,35 +511,66 @@ export function formatNoteBasis(note) {
 }
 
 /**
- * Normalize an AFK note id to its canonical form (`n17`), or an empty string
- * when the value is not a usable id. The `n` prefix and letter case are
- * optional (`17`, `N17` and `n017` all normalize to `n17`); zero and
- * non-numeric values are refused.
+ * Normalize an AFK note id to its canonical generation-tagged form
+ * (`n17-g1`), or an empty string when the value is not a usable id. The
+ * generation suffix is required: a bare sequence (`n17`, `17`) cannot prove
+ * which registry generation issued it, so it is refused rather than guessed.
+ * Letter case and leading zeros in the sequence do not matter (`N017-G1`
+ * normalizes to `n17-g1`); a zero sequence and non-numeric values are
+ * refused.
  *
  * @param {unknown} value
  * @returns {string}
  */
 export function normalizeAfkNoteId(value) {
   const text = String(value ?? "").trim().toLowerCase()
-  const match = /^n?(\d+)$/.exec(text)
+  const match = /^n(\d+)-([a-z0-9]+)$/.exec(text)
   if (!match) return ""
   const number = Number(match[1])
-  return Number.isSafeInteger(number) && number > 0 ? `n${number}` : ""
+  return Number.isSafeInteger(number) && number > 0 ? `n${number}-${match[2]}` : ""
+}
+
+/**
+ * The generation tag for one registry instance: the injected
+ * `options.generation` when usable (tests pass a fixed tag for deterministic
+ * ids), otherwise a timestamp-plus-random suffix unique per instance. The
+ * tag keeps ids from one plugin lifetime from aliasing ids an earlier AFK
+ * prompt already delivered into the same session history.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function registryGeneration(value) {
+  const text =
+    typeof value === "string" || typeof value === "number"
+      ? String(value).trim().toLowerCase()
+      : ""
+  if (/^[a-z0-9]{1,16}$/.test(text)) return text
+  const random = Math.floor(Math.random() * 36 ** 4)
+    .toString(36)
+    .padStart(4, "0")
+  return `${Date.now().toString(36)}${random}`
 }
 
 /**
  * Bounded in-memory registry of AFK note ids, scoped per session. `issue`
- * assigns the next short id (`n1`, `n2`, …) for a session and remembers the
- * note's `{ line, tag }`; `resolve` maps an id handed back by the main agent
- * (as `{ id }` to `you_should_know_mark_known` / `you_should_know_feedback`)
- * to that line/tag, or returns null for an unknown id. Nothing is persisted:
- * after a restart every id is unknown and the agent falls back to passing
- * the line (or a distinctive part of it). Each session keeps at most
+ * assigns the next generation-tagged id (`n1-<generation>`, `n2-<generation>`,
+ * …) and remembers the note's `{ line, tag }`; `resolve` maps an id handed
+ * back by the main agent (as `{ id }` to `you_should_know_mark_known` /
+ * `you_should_know_feedback`) to that line/tag, or returns null for an
+ * unknown id. Nothing is persisted.
+ *
+ * Ids cannot alias across registry resets: the sequence is monotonic across
+ * the whole registry (evicting a session never restarts its numbering), and
+ * the generation tag is unique per registry instance, so an id from a
+ * previous plugin lifetime — or a bare sequence with no generation — never
+ * resolves here and the agent falls back to passing the line (or a
+ * distinctive part of it). Each session keeps at most
  * `options.maxPerSession` ids (the oldest are evicted), and the registry
  * keeps at most `options.maxSessions` sessions (the oldest session is
  * evicted whole).
  *
- * @param {{ maxPerSession?: number, maxSessions?: number }} [options]
+ * @param {{ maxPerSession?: number, maxSessions?: number, generation?: unknown }} [options]
  */
 export function createNoteIdRegistry(options = {}) {
   const positiveInt = (value, fallback) =>
@@ -548,8 +579,13 @@ export function createNoteIdRegistry(options = {}) {
       : fallback
   const maxPerSession = positiveInt(options.maxPerSession, AFK_NOTE_IDS_MAX)
   const maxSessions = positiveInt(options.maxSessions, SESSIONS_MAX)
-  // sessionID -> { next: number, notes: Map<string, { line: string, tag: string }> }
+  const generation = registryGeneration(options.generation)
+  // sessionID -> Map<string, { line: string, tag: string }>
   const sessions = new Map()
+  // One monotonic sequence for the whole registry: a session evicted from
+  // the bounded map and later revisited continues the numbering instead of
+  // reissuing ids an earlier AFK prompt already delivered.
+  let nextSeq = 0
   const keyOf = (sessionID) => String(sessionID ?? "")
 
   function bucketFor(sessionID) {
@@ -561,7 +597,7 @@ export function createNoteIdRegistry(options = {}) {
       sessions.set(key, bucket)
       return bucket
     }
-    bucket = { next: 0, notes: new Map() }
+    bucket = new Map()
     sessions.set(key, bucket)
     while (sessions.size > maxSessions) {
       const oldest = sessions.keys().next().value
@@ -574,23 +610,28 @@ export function createNoteIdRegistry(options = {}) {
   function resolve(sessionID, id) {
     const normalized = normalizeAfkNoteId(id)
     if (!normalized) return null
-    const entry = sessions.get(keyOf(sessionID))?.notes.get(normalized)
+    // Only ids from this registry's generation resolve; a previous
+    // lifetime's id (same sequence, different generation) is unknown here
+    // and must never fall back to the new note's line.
+    if (normalized.slice(normalized.indexOf("-") + 1) !== generation) return null
+    const entry = sessions.get(keyOf(sessionID))?.get(normalized)
     return entry ? { line: entry.line, tag: entry.tag } : null
   }
 
   return {
+    generation,
     issue(sessionID, note) {
       const line = String(note?.line ?? "").trim()
       if (!line) return ""
       const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
       const bucket = bucketFor(sessionID)
-      bucket.next += 1
-      const id = `n${bucket.next}`
-      bucket.notes.set(id, { line, tag })
-      while (bucket.notes.size > maxPerSession) {
-        const oldest = bucket.notes.keys().next().value
+      nextSeq += 1
+      const id = `n${nextSeq}-${generation}`
+      bucket.set(id, { line, tag })
+      while (bucket.size > maxPerSession) {
+        const oldest = bucket.keys().next().value
         if (typeof oldest !== "string") break
-        bucket.notes.delete(oldest)
+        bucket.delete(oldest)
       }
       return id
     },
