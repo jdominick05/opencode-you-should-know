@@ -2013,8 +2013,8 @@ test("the desktop dismiss known_useful verdict marks known, keeps useful with it
     }, "the desktop note")
 
     // This is the exact RPC the desktop card's Known, good catch button
-    // sends. The tag must survive: mark-known inside the composite runs
-    // after the server has read the pending note.
+    // sends. The tag must survive: the server reads the pending note's tag
+    // before the composite records useful and marks known.
     assert.deepEqual(
       await state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "known_useful" }),
       { ok: true },
@@ -2381,7 +2381,7 @@ test("feedback moves between useful and dismissed, dedupes, and known clears bot
   }
 })
 
-test("the feedback tool known_useful marks known first, then records useful so both coexist", async () => {
+test("the feedback tool known_useful records useful first, then marks known preserving it so both coexist", async () => {
   const sessionID = "ses_good_catch_tool"
   const line = "The merge gate was already planned, and the catch still mattered."
   const { ctx, state, storage } = makeContext({
@@ -2394,8 +2394,10 @@ test("the feedback tool known_useful marks known first, then records useful so b
     assert.ok(tool, "the feedback tool must be registered")
     assert.deepEqual(tool.input.properties.verdict.enum, ["useful", "not_useful", "known_useful"])
 
-    // An older opposite verdict exists first: mark-known inside the
-    // composite must remove it before the new useful entry is recorded.
+    // An older opposite verdict exists first: the useful-first write inside
+    // the composite replaces it, and the mark-known step then preserves the
+    // new useful entry (removing older feedback for the line) so both records
+    // coexist.
     await tool.execute({ line, verdict: "not_useful", tag: "Heads up" }, { sessionID })
     await until(
       () => storedLines(storage, "dismissed").includes(`Heads up: ${line}`),
@@ -2436,16 +2438,23 @@ test("the feedback tool known_useful marks known first, then records useful so b
   }
 })
 
-test("a failed useful write in known_useful keeps the desktop note pending for retry", async () => {
+test("a failed useful write in known_useful keeps prior feedback and known unchanged and the note pending", async () => {
   const sessionID = "ses_good_catch_retry"
   const storage = memoryStorage()
   const baseSet = storage.set.bind(storage)
   let failUsefulWrite = false
   storage.set = async (key, value) => {
+    // Fail only the useful-first write: a state write carrying the new useful
+    // entry for this line before the line is known. A (buggy) fall-through to
+    // mark-known would carry known + useful and would succeed here, so the
+    // assertions below would catch it.
     if (
       failUsefulWrite &&
       key === "state" &&
-      (value?.feedback ?? []).some((entry) => entry.verdict === "useful")
+      (value?.feedback ?? []).some(
+        (entry) => entry.key === noteKey(NOTE_LINE) && entry.verdict === "useful",
+      ) &&
+      !(value?.known ?? []).some((item) => noteKey(item) === noteKey(NOTE_LINE))
     ) {
       throw new Error("state write failed")
     }
@@ -2465,9 +2474,18 @@ test("a failed useful write in known_useful keeps the desktop note pending for r
       return status.note?.line === NOTE_LINE && status.checking === false
     }, "the desktop note")
 
-    // The mark-known write succeeds (it carries no useful entry); only the
-    // useful-feedback write fails. The dismiss must report the note as
-    // still pending, and the note must actually still be there to retry.
+    // An older opposite verdict exists first. The useful-first write must
+    // leave it (and `known`/`seen`) untouched in storage when it fails.
+    await state.tools.you_should_know_feedback.execute(
+      { line: NOTE_LINE, verdict: "not_useful", tag: "Heads up" },
+      { sessionID },
+    )
+    await until(
+      () => storedLines(storage, "dismissed").includes(`Heads up: ${NOTE_LINE}`),
+      "the prior dismissed example",
+    )
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+
     failUsefulWrite = true
     await assert.rejects(
       () => state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "known_useful" }),
@@ -2476,9 +2494,12 @@ test("a failed useful write in known_useful keeps the desktop note pending for r
     assert.equal(
       (await state.rpc.status({ sessionID })).note?.line,
       NOTE_LINE,
-      "the desktop note survives a failed known_useful feedback write",
+      "the desktop note survives a failed known_useful useful write",
     )
-    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), true)
+    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), false)
+    assert.deepEqual(storedLines(storage, "useful"), [])
+    assert.deepEqual(storedLines(storage, "dismissed"), [`Heads up: ${NOTE_LINE}`])
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
 
     failUsefulWrite = false
     assert.deepEqual(
@@ -2487,9 +2508,128 @@ test("a failed useful write in known_useful keeps the desktop note pending for r
     )
     assert.equal((await state.rpc.status({ sessionID })).note, undefined)
     assert.deepEqual(storedLines(storage, "useful"), [`Heads up: ${NOTE_LINE}`])
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
     assert.equal(storedLines(storage, "known").includes(NOTE_LINE), true)
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), false)
+    assert.equal(
+      (storage.values.get("state")?.feedback ?? []).filter(
+        (entry) => entry.key === noteKey(NOTE_LINE),
+      ).length,
+      1,
+      "retry records exactly one useful entry for the line",
+    )
   } finally {
     failUsefulWrite = false
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a failed known write after the useful entry in known_useful keeps useful, leaves known unset and the note pending", async () => {
+  const sessionID = "ses_good_catch_known_retry"
+  const storage = memoryStorage()
+  const baseSet = storage.set.bind(storage)
+  let failKnownWrite = false
+  storage.set = async (key, value) => {
+    // Fail only the mark-known write: a state write that records this line in
+    // `known`. The useful-first write (useful without known) succeeds.
+    if (
+      failKnownWrite &&
+      key === "state" &&
+      (value?.known ?? []).some((item) => noteKey(item) === noteKey(NOTE_LINE))
+    ) {
+      throw new Error("state write failed")
+    }
+    return baseSet(key, value)
+  }
+  const options = { every: 2, minMessages: 2 }
+  const { ctx, state } = makeContext({
+    options,
+    generate: async () => NOTE_RAW,
+    storage,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(async () => {
+      const status = await state.rpc.status({ sessionID })
+      return status.note?.line === NOTE_LINE && status.checking === false
+    }, "the desktop note")
+
+    // An older opposite verdict exists first; the successful useful-first
+    // write replaces it, so it is gone even though the known write then fails.
+    await state.tools.you_should_know_feedback.execute(
+      { line: NOTE_LINE, verdict: "not_useful", tag: "Heads up" },
+      { sessionID },
+    )
+    await until(
+      () => storedLines(storage, "dismissed").includes(`Heads up: ${NOTE_LINE}`),
+      "the prior dismissed example",
+    )
+
+    failKnownWrite = true
+    await assert.rejects(
+      () => state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "known_useful" }),
+      /Feedback was not recorded/,
+    )
+    assert.equal(
+      (await state.rpc.status({ sessionID })).note?.line,
+      NOTE_LINE,
+      "the desktop note stays pending when the known write fails",
+    )
+    assert.deepEqual(storedLines(storage, "useful"), [`Heads up: ${NOTE_LINE}`])
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
+    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), false)
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+    assert.equal(
+      (storage.values.get("state")?.feedback ?? []).filter(
+        (entry) => entry.key === noteKey(NOTE_LINE),
+      ).length,
+      1,
+    )
+
+    // A second instance merging an unrelated verdict while the known write
+    // is still failing must not drop the saved useful entry or set known.
+    const second = makeContext({ storage, options, generate: async () => "learn: none" })
+    const teardownSecond = await plugin.setup(second.ctx)
+    try {
+      await second.state.tools.you_should_know_feedback.execute(
+        { line: "An unrelated recovery topic.", verdict: "useful", tag: "You should know" },
+        { sessionID },
+      )
+      await until(
+        () => storedLines(storage, "useful").includes("You should know: An unrelated recovery topic."),
+        "the unrelated useful example from the second instance",
+      )
+      assert.deepEqual(storedLines(storage, "useful"), [
+        `Heads up: ${NOTE_LINE}`,
+        "You should know: An unrelated recovery topic.",
+      ])
+      assert.equal(storedLines(storage, "known").includes(NOTE_LINE), false)
+    } finally {
+      await teardownSecond()
+    }
+
+    failKnownWrite = false
+    assert.deepEqual(
+      await state.rpc.dismiss({ sessionID, line: NOTE_LINE, verdict: "known_useful" }),
+      { ok: true },
+    )
+    assert.equal((await state.rpc.status({ sessionID })).note, undefined)
+    assert.equal(storedLines(storage, "known").includes(NOTE_LINE), true)
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), false)
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
+    assert.equal(
+      (storage.values.get("state")?.feedback ?? []).filter(
+        (entry) => entry.key === noteKey(NOTE_LINE),
+      ).length,
+      1,
+      "retry converges to known + exactly one useful entry, with no duplicate",
+    )
+    assert.ok(storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`))
+  } finally {
+    failKnownWrite = false
     await teardown()
     await removeLease(sessionID)
   }

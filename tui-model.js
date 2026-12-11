@@ -182,8 +182,8 @@ export function actionEffect(action) {
  * - Ask: deliver -> clear with no verdict
  * - Knew this: mark known -> clear with no verdict
  * - Known, good catch: clear with known_useful (one server composite that
- *   marks known first, then records useful, so no separate mark-known step
- *   is run here and the note tag survives on the server)
+ *   records useful first, then marks known preserving it, so no separate
+ *   mark-known step is run here and the note tag survives on the server)
  * - Not useful: clear with not_useful
  * - Dismiss: clear with no verdict
  *

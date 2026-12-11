@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-// End-to-end Known, good catch demo: the feedback tool marks a topic known
-// first (removing an older opposite verdict for the same line), then records
-// a useful example, so both records coexist. Plain Knew this on another
-// topic removes its useful example instead. The observer prompt then shows
+// End-to-end Known, good catch demo: the feedback tool records a useful
+// example first (replacing an older opposite verdict for the same line),
+// then marks the topic known preserving it, so both records coexist. Plain
+// Knew this on another topic removes its useful example instead. The
+// observer prompt then shows
 // the good-catch line in both the useful and known sections, and
 // `/ysk memory` counts it as useful and known. The mobile form mapping and
 // the TUI action effect for the sixth action are checked directly.
@@ -221,8 +222,9 @@ try {
   assert.ok(feedback, "the feedback tool is registered")
   assert.deepEqual(feedback.input.properties.verdict.enum, ["useful", "not_useful", "known_useful"])
 
-  // An older opposite verdict for the good-catch line: mark-known inside
-  // known_useful must remove it before the new useful entry is recorded.
+  // An older opposite verdict for the good-catch line: the useful-first write
+  // inside known_useful replaces it, and mark-known then preserves the new
+  // useful entry while removing older feedback for the line.
   await feedback.execute({ line: GOOD_LINE, verdict: "not_useful", tag: "Heads up" }, { sessionID: SESSION })
   await until(() => feedbackEntries("not_useful").length === 1, "the older dismissed example")
 
@@ -237,7 +239,7 @@ try {
       feedbackEntries("useful").some((entry) => entry.text === `Heads up: ${GOOD_LINE}`),
     "known plus useful for the good-catch line",
   )
-  assert.equal(feedbackEntries("not_useful").length, 0, "the older verdict was removed first")
+  assert.equal(feedbackEntries("not_useful").length, 0, "the older verdict was replaced and removed")
 
   // Plain Knew this differs: a useful verdict recorded earlier for the plain
   // known line is removed when the topic is marked known.
