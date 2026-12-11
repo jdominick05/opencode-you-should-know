@@ -16,7 +16,7 @@
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
 | CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
 | Transcript demo | `scripts/demo-transcript.mjs` | Tool output tail → input budgets → message caps → prompt guidance |
-| Stale demo | `scripts/demo-stale.mjs` | Fresh delivered → stale dropped → still-open delivered → caveat merge/fix → memory/reset |
+| Stale demo | `scripts/demo-stale.mjs` | Fresh delivered → status dropped → still-open delivered → caveat delivered on merge and on fix → memory/reset |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -53,29 +53,29 @@ single GUI file. Rebuild it with `npm run build:gui`.
 7. Freshness re-check, a deterministic heuristic and not a second model call:
    the side call captures the messages it built the transcript from, and the
    check now re-reads the session context and compares only the newer
-   messages. `noteLooksResolved` in `lib.js` drops a note only when it has a
-   concrete anchor (a PR/issue reference such as `#77`, a file path such as
-   `lib.js` or `tui.tsx`, or a backticked command) and one later block holds
-   that anchor with a resolution signal and no clear unresolved negation
-   (`still`, `not fixed`, `failed`, `blocked`, `pending`, `never`). The rule
-   is caveat-safe by default, not keyword-based: only a narrow status
-   allowlist may drop on a merge/check-pass signal (`merged`, `ran`,
-   `started`, `completed`, `pushed`, `closed`, `shipped`, `RESULT PASS`,
-   `exit 0`, `green`) — a note that explicitly says something is not
-   merged/started/run/missing/opened/pushed/closed/shipped/pending, such as
-   "PR #77 is not merged" or "the verification never started". Every other
-   note, including a limitation worded with no caveat keyword at all, needs
-   an explicit fix/acknowledgement (`fixed`, `addressed`, `resolved`,
-   `handled`, `mitigated`, `removed`, `no longer`, `acknowledged`,
-   `documented as resolved`) in the later block, because a merge or green
-   check does not prove a limitation is gone: best-effort redaction stays
-   best-effort after its PR merges. A stale note is delivered
+   messages. `noteLooksResolved` in `lib.js` returns true only for an
+   explicit status note (`noteIsStatusNote`): a note that explicitly says
+   something is not merged/started/run/missing/opened/pushed/closed/shipped/
+   pending, such as "PR #77 is not merged" or "the verification never
+   started". Such a note drops only when it has a concrete anchor (a
+   PR/issue reference such as `#77`, a file path such as `lib.js` or
+   `tui.tsx`, or a backticked command) and one later block holds that anchor
+   with a matching signal (`merged`, `ran`, `started`, `completed`,
+   `pushed`, `closed`, `shipped`, `RESULT PASS`, `exit 0`, `green`, or an
+   explicit fix) and no clear unresolved negation (`still`, `not fixed`,
+   `failed`, `blocked`, `pending`, `never`). Every other note — a caveat or
+   limitation, however it is worded — is always delivered, even if a later
+   block contains an explicit `fixed`/`resolved`/`addressed` signal: a
+   merge, a green check or a mistaken "fixed" does not prove a limitation
+   is gone, and best-effort redaction stays best-effort after its PR
+   merges. A stale (status) note is delivered
    on no path (no AFK prompt, desktop note, synthetic or mobile note), is not
    added to `seen`, and is recorded instead: a persisted `staleDropped` count
    plus the last 10 `{ line, tag, reason, at }` entries, logged as
    `stale note dropped in <session>` and shown by `/ysk memory`, so a drop is
-   visible rather than silent. Notes with no anchor, no later messages, or
-   only unrelated later text always deliver.
+   visible rather than silent. That bounded list only ever contains status
+   notes. Non-status notes, and status notes with no anchor, no later
+   messages, or only unrelated later text, always deliver.
 8. With `afk` on, this step is replaced: the plugin sends one prompt to the
    session with the note and triage instructions, records the line in `seen`,
    and returns. The main agent uses its own model, context and tools; no
@@ -433,8 +433,8 @@ password from every log and error.
 - The note is capped by the parser, not by a separate severity model.
 - The freshness re-check is a conservative deterministic heuristic, not a
   model call, and drops are visible in `/ysk memory` (count plus the last 10
-  dropped notes). The rule is caveat-safe by default, not keyword-based: a
-  merge or green check alone can never suppress a note unless the note
-  explicitly claimed that status (not merged, never started, and similar);
-  every other note needs an explicit fix/acknowledgement for its anchor.
+  dropped notes). Only explicit status notes are ever dropped (not merged,
+  never started, and similar, matched by a later block sharing the anchor);
+  caveats and limitations are always delivered, even on an explicit fix
+  signal, so the bounded dropped list only ever contains status notes.
   When in doubt it delivers the note.

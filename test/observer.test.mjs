@@ -3013,7 +3013,9 @@ test("a merged PR does not drop a reworded caveat note with no caveat keywords",
   }
 })
 
-test("an explicit fix drops a reworded caveat note before the AFK prompt", async () => {
+test("an explicit fix still delivers a reworded caveat note through the AFK prompt", async () => {
+  // #95: only status notes drop. A caveat delivered to AFK is triaged by the
+  // main agent, which can see the later fix for itself.
   const sessionID = "ses_stale_caveat_fix_afk"
   const line = "The secret filter in lib.js quietly lets unusual secret shapes through."
   const live = assistantMessages(8)
@@ -3028,14 +3030,14 @@ test("an explicit fix drops a reworded caveat note before the AFK prompt", async
   const teardown = await plugin.setup(ctx)
   try {
     const result = await state.tools.you_should_know_check.execute({}, { sessionID })
-    assert.equal(result.content, "Nothing cleared the bar right now.")
-    assert.equal(state.prompts.length, 0, "an addressed note must not start an AFK turn")
-    assert.equal(state.syntheticCalls, 0)
-    assert.equal(storedLines(storage, "seen").includes(line), false)
+    assert.match(result.content, /quietly lets unusual secret shapes/)
+    assert.equal(state.prompts.length, 1, "a caveat note must reach the AFK prompt even on a fix signal")
+    assert.match(state.prompts[0].text, /quietly lets unusual secret shapes/)
+    assert.equal(state.syntheticCalls, 0, "AFK delivery replaces the synthetic note")
+    assert.equal(storedLines(storage, "seen").includes(line), true)
     const stored = storage.values.get("state")
-    assert.equal(stored?.staleDropped, 1)
-    assert.equal(stored?.staleDroppedNotes?.[0]?.line, line)
-    assert.equal(stored?.staleDroppedNotes?.[0]?.reason, "addressed in later messages")
+    assert.equal(stored?.staleDropped ?? 0, 0, "a caveat drop must never be recorded")
+    assert.deepEqual(stored?.staleDroppedNotes ?? [], [])
   } finally {
     await teardown()
     await removeLease(sessionID)

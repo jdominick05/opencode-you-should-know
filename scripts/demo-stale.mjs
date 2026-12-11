@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-// End-to-end freshness demo (#73): messages that arrive while the side call
-// runs are re-read before delivery. Shows a fresh note delivered, a status
-// note ("PR #77 has not been merged") dropped on "Merged PR #...", a
-// "still open" note delivered, a reworded caveat note with no caveat keywords
-// surviving a merge and check-pass, the same kind of note dropped on an
-// explicit fix, and the visible `/ysk memory` stale list plus reset. The rule
-// is caveat-safe by default, not keyword-based: only an explicit status note
-// may drop on a merge/check-pass signal. The freshness check is a
+// End-to-end freshness demo (#73, narrowed by #95): messages that arrive
+// while the side call runs are re-read before delivery. Shows a fresh note
+// delivered, a status note ("PR #77 has not been merged") dropped on
+// "Merged PR #...", a "still open" note delivered, and a reworded caveat note
+// with no caveat keywords delivered both on a merge/check-pass and on an
+// explicit fix — only status notes ever drop. Also shows the visible
+// `/ysk memory` stale list plus reset. The freshness check is a
 // deterministic heuristic, not a model call.
 
 import assert from "node:assert/strict"
@@ -117,7 +116,7 @@ const SCENARIOS = [
     line: "The secret filter in lib.js quietly lets unusual secret shapes through.",
     explanation: "**Redaction today**\n- Unusual secret shapes slip past the patterns.",
     later: "The lib.js redaction gap is fixed.",
-    delivered: false,
+    delivered: true,
   },
 ]
 
@@ -249,17 +248,17 @@ try {
 
   assert.equal(state.generateCalls, SCENARIOS.length, "no second model call for the freshness check")
   const stored = storage.values.get("state")
-  assert.equal(stored?.staleDropped, 2, "two notes dropped as stale")
+  assert.equal(stored?.staleDropped, 1, "only the status note dropped as stale")
   assert.deepEqual(
     (stored?.staleDroppedNotes ?? []).map((entry) => entry.line),
-    [SCENARIOS[1].line, SCENARIOS[4].line],
+    [SCENARIOS[1].line],
   )
   assert.deepEqual(stored?.seen, deliveredLines, "only delivered notes enter seen")
 
   const memory = await command("memory")
-  assert.match(memory.text, /^stale dropped: 2$/m)
+  assert.match(memory.text, /^stale dropped: 1$/m)
   assert.match(memory.text, /- Heads up: PR #77 has not been merged/)
-  assert.match(memory.text, /- Heads up: The secret filter in lib\.js quietly lets/)
+  assert.equal(memory.text.includes(SCENARIOS[4].line), false, "a delivered caveat is not listed as stale")
   assert.equal(memory.text.includes(SCENARIOS[0].line), false, "delivered notes are not listed as stale")
   console.log(
     `memory: /ysk memory -> ${memoryLine(memory, "stale dropped:")}, notes=${(stored?.staleDroppedNotes ?? []).length}`,
@@ -273,7 +272,7 @@ try {
   const after = await command("memory")
   assert.match(after.text, /^stale dropped: 0$/m)
   assert.equal(after.text.includes("stale dropped notes:"), false, "reset clears the stale list")
-  assert.match(after.text, /^seen: 3$/m)
+  assert.match(after.text, /^seen: 4$/m)
   assert.equal(storage.values.get("state")?.staleDropped, 0)
   assert.deepEqual(storage.values.get("state")?.staleDroppedNotes, [])
   assert.deepEqual(storage.values.get("state")?.seen, deliveredLines, "seen survives the reset")
