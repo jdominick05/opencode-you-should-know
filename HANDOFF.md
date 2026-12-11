@@ -2,24 +2,49 @@
 
 ## State
 
-- Package version: `0.15.0`.
-- `0.15.0` is live on npm and `latest`, verified via
-  `npm view opencode-you-should-know version` -> `0.15.0`. The OIDC trusted
-  publisher is active.
+- Package version: `0.16.0`.
+- `0.15.0` is live on npm and `latest` before publish, verified via
+  `npm view opencode-you-should-know version` -> `0.15.0`; `0.16.0` is the
+  release in issue #113. After merge, `publish.yml` publishes it and `latest`
+  moves to `0.16.0`. The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
-  `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, and `0.15.0` (live). The pre-scrub
-  `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` points at `fa76b00`, the `0.15.0` release commit (issue #106,
-  PR #109); protected, no direct pushes.
-- The local plugin has the `0.15.0` server and GUI code; package metadata and
-  README are at `0.15.0`. The desktop app needs a restart to load the `0.15.0`
-  GUI bundle.
+  `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0` (live before publish), and
+  `0.16.0` on publish. The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are
+  gone.
+- `main` points at `b6dace5`, the #76 AFK note-id commit (issue #76,
+  PR #112); protected, no direct pushes.
+- The local plugin has the `0.16.0` server code; package metadata and
+  README sync to `0.16.0` on publish. The desktop app needs a restart to load
+  the `0.16.0` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
+
+## What landed (0.16.0)
+
+- AFK note ids (issue #76, PR #112, released in `0.16.0`): AFK delivery
+  assigns a short generation-tagged note id (`note id: n17-g1`) from a
+  bounded in-memory registry kept only for that session; ids are never
+  persisted, and the generation tag plus a registry-wide monotonic
+  sequence mean an id from a previous plugin lifetime, or from before a
+  session was evicted from the bounded registry, can never alias a new
+  note. An unknown id records nothing.
+- Tools by id with line fallback: the AFK prompt tells the main agent it
+  may pass `{ id }` to `you_should_know_mark_known` /
+  `you_should_know_feedback` instead of reproducing the exact line; a
+  distinctive part of the line works as `line` too (typographic
+  punctuation does not need to be exact), and that line fallback covers a
+  plugin restart, when the id is unknown.
+- Presence-aware prompt: when the person appears present (recent
+  desktop/TUI presence or a recent user message), the AFK prompt drops
+  the "do not wait for me" away wording, says the person is present, and
+  tells the agent to confirm before destructive or irreversible actions;
+  otherwise it keeps the away wording.
+- Deterministic demo: `node scripts/demo-afk-id.mjs` ->
+  `RESULT afk-id ok`.
 
 ## What landed (0.15.0)
 
@@ -184,9 +209,10 @@
 
 ## Next step
 
-1. Implement #76, one slice and one release per slice under the
-   one-release-per-slice rule.
-2. Restart the desktop app once to load the `0.15.0` GUI bundle.
+1. Merge the `0.16.0` release PR (issue #113), run `publish.yml` on `main`,
+   then verify `npm view opencode-you-should-know version` is `0.16.0` and
+   provenance is present. Opus issue list complete; 1.0.0 next.
+2. Restart the desktop app once to load the `0.16.0` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -222,8 +248,12 @@
   suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
   bounded by `maxTranscriptChars` and the cadence.
-- Versioning: feature -> minor (`0.15.0` -> `0.16.0`), fix/docs -> patch
-  (`0.15.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- AFK note ids are generation-tagged and in-memory only, never persisted;
+  `you_should_know_mark_known` / `you_should_know_feedback` accept `{ id }`
+  with a distinctive-line fallback, and an unknown id records nothing. The
+  AFK prompt wording is presence-aware.
+- Versioning: feature -> minor (`0.16.0` -> `0.17.0`), fix/docs -> patch
+  (`0.16.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
 - npm trusted publishing via OIDC; no tokens stored; old tokens revoked.
@@ -240,6 +270,7 @@ node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
 node scripts/demo-settings.mjs
 node scripts/demo-afk.mjs
+node scripts/demo-afk-id.mjs
 node scripts/demo-note.mjs
 node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs
@@ -258,7 +289,7 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.15.0` GUI bundle; the server
+- The desktop app needs a restart to load the `0.16.0` GUI bundle; the server
   plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
