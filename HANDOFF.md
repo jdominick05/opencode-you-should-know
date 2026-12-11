@@ -2,25 +2,55 @@
 
 ## State
 
-- Package version: `0.17.1`.
-- `0.17.1` is live on npm and `latest`, verified via
+- Package version: `0.17.2` (release in issue #137; publish after merge).
+- `0.17.1` is live on npm and `latest` before this publish, verified via
   `npm view opencode-you-should-know version` -> `0.17.1` (release in
   issue #131, PR #132). The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
   `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, `0.16.0`, `0.17.0`, and
-  `0.17.1` (live). The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` points at `ee795d8`, the `0.17.1` release commit (issue #131,
-  PR #132), which includes the shared AFK note-id fix (#127, PR #130);
-  protected, no direct pushes.
+  `0.17.1` (live); `0.17.2` is the pending release. The pre-scrub
+  `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` points at `1de008e`, which includes the hash-only AFK id map fix
+  (#135, PR #136); protected, no direct pushes.
 - The local plugin has the `0.16.0` server code; package metadata and
-  README are at `0.17.1`. The desktop app needs a restart to load the
-  `0.17.1` GUI bundle.
+  README are at `0.17.2` pending publish. The desktop app needs a restart
+  to load the `0.17.2` GUI bundle after publish.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone; the Opus issue list (#68–#76) is complete.
+
+## What landed (0.17.2)
+
+- Hash-only AFK id map and legacy migration (issue #135, PR #136; released
+  in `0.17.2`): persisted `afk-note-ids` entries are now
+  `{ id, sessionID, key, tag, at }`, where `key` is the SHA-256 hex of the
+  normalized note line, computed server-side with `node:crypto` — the map
+  stores no note text. The note line is recorded in `seen` and global state
+  is persisted before the AFK prompt, and the hash-only id-map entry is
+  persisted before the prompt carries the id. Resolution checks the
+  in-memory registry first, then the persisted map for the exact id in the
+  exact session, then the line in `seen` whose hash matches the map key (the
+  stored tag wins), so an id delivered by one plugin instance still resolves
+  through another instance or after a restart. An unknown or pruned id, or
+  an entry whose line has left `seen`, still records nothing; retry with a
+  distinctive part of the line then. Maps written by `0.17.1`, whose entries
+  still hold the note line, are migrated on the first read or write after
+  upgrade under the `afk-note-ids:write` lease: each line is replaced by its
+  hash key and the map is rewritten, so the old text leaves shared storage
+  instead of surviving until pruned. Upgrade caveat: a still-running
+  `0.17.1` instance can write `{line}` entries back into the same shared
+  `afk-note-ids` key after that migration, and `0.17.2` cannot prevent an
+  old writer from doing so — mixed `0.17.1`/`0.17.2` instances are not a
+  guarantee that legacy note text is gone. Restart or upgrade every
+  OpenCode service/plugin instance to `0.17.2` before relying on the
+  migration to remove old note text. `seen`/`known`/feedback still persist
+  bounded note lines for dedupe and learning, unchanged.
+- Deterministic demo: `node scripts/demo-afk-id.mjs` ->
+  `RESULT afk-id ok` (now covering hash-only persistence, resolution via
+  `seen`, and legacy `0.17.1` map migration).
 
 ## What landed (0.17.1)
 
@@ -254,11 +284,13 @@
 
 ## Next step
 
-1. `1.0.0` is next. `0.17.1` is live on npm and `latest` (verified by
-   `npm view opencode-you-should-know version` -> `0.17.1`); `0.16.0`
-   completed the Opus issue list (#68–#76), with #76 AFK note ids as the
-   final slice.
-2. Restart the desktop app once to load the `0.17.1` GUI bundle.
+1. `1.0.0` is next. `0.17.2` is the current version (publish after this
+   release PR merges); `0.17.1` is live on npm and `latest` before publish
+   (verified by `npm view opencode-you-should-know version` -> `0.17.1`);
+   `0.16.0` completed the Opus issue list (#68–#76), with #76 AFK note ids
+   as the final slice.
+2. Restart the desktop app once to load the `0.17.2` GUI bundle after
+   publish.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -296,12 +328,16 @@
   bounded by `maxTranscriptChars` and the cadence.
 - AFK note ids are generation-tagged; the issuing instance keeps them in
   memory and also persists them to a bounded shared map in plugin storage
-  (the last 200 ids), so another instance or a restarted one resolves the
-  exact id for the exact session (#127); `you_should_know_mark_known` /
+  (the last 200 ids) storing only the id, its session, a SHA-256 hash of the
+  normalized line, and the tag — never the note text (#135) — so another
+  instance or a restarted one resolves the exact id for the exact session
+  via the line in `seen` (#127); `you_should_know_mark_known` /
   `you_should_know_feedback` accept `{ id }` with a distinctive-line
-  fallback, and an unknown or pruned id records nothing. The AFK prompt
-  wording is presence-aware.
-- Versioning: feature -> minor (`0.17.1` -> `0.18.0`), fix/docs -> patch
+  fallback, and an unknown or pruned id, or one whose line has left `seen`,
+  records nothing. Legacy `0.17.1` maps holding note lines are migrated to
+  the hash-only form on the first read or write after upgrade. The AFK
+  prompt wording is presence-aware.
+- Versioning: feature -> minor (`0.17.2` -> `0.18.0`), fix/docs -> patch
   (`0.17.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - Person-input tool outputs are durable `[person answered]` lines at any
   age (400-char cap); only the exact known person-input names qualify
@@ -343,8 +379,15 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.17.1` GUI bundle;
-  the server plugin is already reloaded.
+- Upgrade caveat for `0.17.2`: its migration sanitizes legacy `{line}`
+  entries in the shared `afk-note-ids` map on read/write, but a
+  still-running `0.17.1` instance can write `{line}` entries back into the
+  same shared key afterwards, and `0.17.2` cannot prevent an old writer
+  from doing so. Mixed `0.17.1`/`0.17.2` instances do not guarantee legacy
+  note text is gone; restart or upgrade every OpenCode service/plugin
+  instance to `0.17.2` before relying on the migration.
+- The desktop app needs a restart to load the `0.17.2` GUI bundle after
+  publish; the server plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
 - The feedback memory is global, not per project, and capped at 12 useful /

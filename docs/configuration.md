@@ -208,7 +208,12 @@ session by finding its line in `seen`, while that line is still there. Maps
 written by 0.17.1, whose entries still hold the note line, are migrated on
 the first read or write after upgrade: each line is replaced by its hash
 key and the map is rewritten under the write lease, so the old text leaves
-shared storage. Ids are generation-tagged, so an id from a previous plugin
+shared storage. Upgrade caveat: a still-running 0.17.1 instance can write
+`{line}` entries back into the same shared key afterwards, and 0.17.2 cannot
+prevent an old writer from doing so — mixed 0.17.1/0.17.2 instances do not
+guarantee legacy note text is gone. Restart or upgrade every OpenCode
+service/plugin instance to 0.17.2 before relying on the migration. Ids are
+generation-tagged, so an id from a previous plugin
 lifetime (or from before a session was evicted from the bounded registry)
 can never alias a new note: resolution always uses the exact id for the
 exact session. An unknown or pruned id, or one whose line has left `seen`,

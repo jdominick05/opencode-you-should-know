@@ -212,6 +212,16 @@ the session transcript for the note line. If the prompt could not be sent, the
 plugin falls back to the normal synthetic note/form path, so check the log for
 `AFK delivery failed`.
 
+## Legacy note text is still in shared storage after the 0.17.2 upgrade
+
+0.17.2 sanitizes legacy `{line}` entries in the shared `afk-note-ids` map on
+read/write and migrates them to hash-only entries. A still-running 0.17.1
+instance can write `{line}` entries back into the same shared key after that
+migration, and 0.17.2 cannot prevent an old writer from doing so. Mixed
+0.17.1/0.17.2 instances therefore do not guarantee that legacy note text is
+gone. Restart or upgrade every OpenCode service/plugin instance to 0.17.2
+before relying on the migration to remove old note text.
+
 ## `Ask agent` appears to do nothing
 
 It attaches the note as a composer note; it does not send the prompt. Type your
