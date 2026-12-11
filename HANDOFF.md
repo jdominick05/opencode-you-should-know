@@ -140,7 +140,7 @@
 ## In flight
 
 - Issue #74 (show which point of the session a note is based on) is on
-  branch `feat/74-note-basis`. `callSideModel` captures the transcript
+  branch `feat/74-note-basis`, PR #100. `callSideModel` captures the transcript
   snapshot's newest message timestamp as the note's optional `basedOnAt`
   (omitted when no timestamp exists); `formatNoteBasis` in `lib.js` renders
   *Based on the session up to …* in the synthetic/formatted note, the AFK
