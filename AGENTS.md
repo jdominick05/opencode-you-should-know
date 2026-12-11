@@ -8,7 +8,7 @@ an RPC (`rpc.ts`), a desktop GUI part (`gui.tsx`), and a prebuilt GUI bundle
 and are tested with plain Node.
 
 - Runtime: Node 24+ for tools; OpenCode 2.4.3 provides `@opencode/plugin`.
-- Tests: `npm test` (204 tests).
+- Tests: `npm test` (220 tests).
 - Demos: `node scripts/demo.mjs` -> `RESULT demo ok`;
   `node scripts/demo-background.mjs` -> `RESULT background ok`;
   `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`;
@@ -17,7 +17,8 @@ and are tested with plain Node.
   `node scripts/demo-note.mjs` -> `RESULT note ok`;
   `node scripts/demo-memory.mjs` -> `RESULT memory ok`;
   `node scripts/demo-tui.mjs` -> `RESULT tui ok`;
-  `node scripts/demo-transcript.mjs` -> `RESULT transcript ok`.
+  `node scripts/demo-transcript.mjs` -> `RESULT transcript ok`;
+  `node scripts/demo-stale.mjs` -> `RESULT stale ok`.
 - Build: `npm run build:gui` -> `dist/gui-experimental.cjs`.
 - Docs check: `node tools/docs-check.mjs` (also `--self-test`).
 - Privacy: `node tools/privacy-scan.mjs .` and, before visibility changes,
@@ -40,7 +41,8 @@ A worker owns exactly one issue:
    `node scripts/demo-mobile.mjs`, `node scripts/demo-settings.mjs`,
    `node scripts/demo-afk.mjs`, `node scripts/demo-note.mjs`,
    `node scripts/demo-memory.mjs`, `node scripts/demo-tui.mjs`,
-   `node scripts/demo-transcript.mjs`, `node tools/docs-check.mjs`, `npm run build:gui`, and
+   `node scripts/demo-transcript.mjs`, `node scripts/demo-stale.mjs`,
+   `node tools/docs-check.mjs`, `npm run build:gui`, and
    `node tools/privacy-scan.mjs .`.
 3. Open a PR with `Closes #N` (plain text), the evidence lines, and the
    verification. Request a review from a second read-only agent or the owner.

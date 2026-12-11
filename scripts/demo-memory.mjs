@@ -219,12 +219,13 @@ try {
   assert.match(memory.text, /^useful: 1$/m)
   assert.match(memory.text, /^dismissed: 1$/m)
   assert.match(memory.text, /^known: 1$/m)
-  assert.equal(memory.text.includes(USEFUL_LINE), false, "memory shows counts only")
+  assert.match(memory.text, /^stale dropped: 0$/m)
+  assert.equal(memory.text.includes(USEFUL_LINE), false, "memory shows counts only for feedback")
 
   const reset = await command("reset memory")
   assert.equal(
     reset.text,
-    "Memory cleared: useful and dismissed are empty; known and seen are unchanged.",
+    "Memory cleared: useful and dismissed are empty and stale dropped notes are cleared; known and seen are unchanged.",
   )
   const after = await command("memory")
   assert.match(after.text, /^useful: 0$/m)

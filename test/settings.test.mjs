@@ -553,7 +553,7 @@ test("status and help never print a path and mark overrides", () => {
     "/ysk transcript <8000-200000>",
     "/ysk projects add|remove|set <absolute path>",
     "/ysk exclude add|remove|set <absolute path>",
-    "/ysk memory — show useful, dismissed, known and seen counts",
+    "/ysk memory — show useful, dismissed, known and seen counts, plus stale dropped notes",
     "/ysk reset [key|all]",
     "/ysk reset memory",
   ]) {
@@ -574,9 +574,47 @@ test("memory status shows counts only and never a note or path", () => {
   assert.match(status, /^dismissed: 1$/m)
   assert.match(status, /^known: 2$/m)
   assert.match(status, /^seen: 1$/m)
+  assert.match(status, /^stale dropped: 0$/m)
+  assert.equal(status.includes("stale dropped notes:"), false, "no dropped notes section when empty")
   assert.match(status, /Nothing is trained or uploaded/)
   assert.equal(status.includes("/work/private"), false, "status must not print a path")
-  assert.equal(status.includes("rotating-key"), false, "status must not print a note")
+  assert.equal(status.includes("rotating-key"), false, "status must not print a feedback note")
+})
+
+test("memory status shows the stale dropped count and notes, without paths", () => {
+  const status = formatMemoryStatus({
+    useful: [],
+    dismissed: [],
+    known: [],
+    seen: [],
+    staleDropped: 3,
+    staleDroppedNotes: [
+      {
+        line: "PR #77 has not been merged before the release.",
+        tag: "Heads up",
+        reason: "already resolved in later messages",
+        at: 10,
+      },
+      {
+        line: "/work/private/lib.js redaction is best-effort.",
+        tag: "You should know",
+        reason: "caveat addressed in later messages",
+        at: 20,
+      },
+      {
+        line: "docs/how-it-works.md still describes the old flow.",
+        tag: "You should know",
+        reason: "already resolved in later messages",
+        at: 30,
+      },
+    ],
+  })
+  assert.match(status, /^stale dropped: 3$/m)
+  assert.match(status, /stale dropped notes:/)
+  assert.match(status, /- Heads up: PR #77 has not been merged before the release\./)
+  assert.match(status, /- You should know: lib\.js redaction is best-effort\./)
+  assert.match(status, /- You should know: docs\/how-it-works\.md still describes the old flow\./)
+  assert.equal(status.includes("/work/private"), false, "stale notes must not print a machine path")
 })
 
 test("the observer model normalizer accepts strings and objects with one rule set", () => {
@@ -768,7 +806,7 @@ test("legacy useful and dismissed arrays migrate into feedback entries", async (
   }
 })
 
-test("memory command shows counts and reset memory clears only feedback", async () => {
+test("memory command shows counts and reset memory clears feedback and stale drops", async () => {
   const storage = memoryStorage({
     state: {
       version: 2,
@@ -777,6 +815,15 @@ test("memory command shows counts and reset memory clears only feedback", async 
       seen: ["A previously offered note."],
       useful: [],
       dismissed: [],
+      staleDropped: 1,
+      staleDroppedNotes: [
+        {
+          line: "PR #77 has not been merged before the release.",
+          tag: "Heads up",
+          reason: "already resolved in later messages",
+          at: 10,
+        },
+      ],
     },
   })
   const context = makeContext({ storage, options: { every: 2, minMessages: 2 } })
@@ -796,20 +843,26 @@ test("memory command shows counts and reset memory clears only feedback", async 
     assert.match(before.text, /^dismissed: 1$/m)
     assert.match(before.text, /^known: 1$/m)
     assert.match(before.text, /^seen: 1$/m)
-    assert.equal(before.text.includes("A useful note"), false, "memory status is counts only")
+    assert.match(before.text, /^stale dropped: 1$/m)
+    assert.match(before.text, /- Heads up: PR #77 has not been merged before the release\./)
+    assert.equal(before.text.includes("A useful note"), false, "feedback examples stay counts only")
 
     const reset = await runCommand(context, "reset memory")
     assert.equal(
       reset.text,
-      "Memory cleared: useful and dismissed are empty; known and seen are unchanged.",
+      "Memory cleared: useful and dismissed are empty and stale dropped notes are cleared; known and seen are unchanged.",
     )
     const after = await runCommand(context, "memory")
     assert.match(after.text, /^useful: 0$/m)
     assert.match(after.text, /^dismissed: 0$/m)
     assert.match(after.text, /^known: 1$/m)
     assert.match(after.text, /^seen: 1$/m)
+    assert.match(after.text, /^stale dropped: 0$/m)
+    assert.equal(after.text.includes("PR #77 has not been merged"), false, "reset clears the stale notes")
     assert.equal(storage.values.get("state")?.known?.length, 1)
     assert.equal(storage.values.get("state")?.seen?.length, 1)
+    assert.equal(storage.values.get("state")?.staleDropped, 0)
+    assert.deepEqual(storage.values.get("state")?.staleDroppedNotes, [])
 
     // reset all keeps its settings-only meaning and does not clear memory.
     const all = await runCommand(context, "reset all")
@@ -827,6 +880,7 @@ test("memory command shows counts and reset memory clears only feedback", async 
       assert.match(afterReload.text, /^dismissed: 0$/m)
       assert.match(afterReload.text, /^known: 1$/m)
       assert.match(afterReload.text, /^seen: 1$/m)
+      assert.match(afterReload.text, /^stale dropped: 0$/m)
     } finally {
       await teardownReloaded()
     }

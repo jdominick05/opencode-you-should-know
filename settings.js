@@ -503,14 +503,64 @@ export function formatStatus(input) {
   ].join("\n")
 }
 
+function staleDroppedCount(value, notes) {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.round(value))
+  if (Array.isArray(value)) return value.length
+  return notes.length
+}
+
+function staleNoteLine(entry) {
+  let tag = "You should know"
+  let line = ""
+  if (typeof entry === "string") {
+    line = entry.trim()
+    const tagged = /^(you should know|heads up)\s*:\s*(.*)$/i.exec(line)
+    if (tagged) {
+      tag = /^heads/i.test(tagged[1]) ? "Heads up" : "You should know"
+      line = tagged[2]
+    }
+  } else if (entry && typeof entry === "object") {
+    tag = entry.tag === "Heads up" ? "Heads up" : "You should know"
+    line = typeof entry.line === "string" ? entry.line : ""
+  }
+  // Show a short, single-line label only: collapse whitespace, strip any
+  // absolute machine path down to its basename, and clip. A leading slash
+  // after whitespace or a quote marks an absolute path; a slash inside a
+  // relative path (`docs/how-it-works.md`) is kept intact.
+  let text = String(line ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[A-Za-z]:\\(?:[^\s\\]+\\)*[^\s\\]*/g, (match) => match.split("\\").at(-1) ?? match)
+    .replace(/(^|[\s"'(\[])(\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+)/g, (_match, prefix, path) =>
+      `${prefix}${String(path ?? _match).split("/").at(-1) ?? _match}`,
+    )
+  if (!text) return ""
+  const prefix = `${tag}: `
+  const budget = 120
+  if (prefix.length + [...text].length > budget) {
+    text = `${[...text].slice(0, Math.max(0, budget - prefix.length - 1)).join("")}\u2026`
+  }
+  return `${prefix}${text}`
+}
+
 /**
- * Feedback memory counts. Learning is local and in-context only, so this shows
- * counts, never the note examples or a project path.
+ * Feedback memory counts. Learning is local and in-context only, so the
+ * feedback lists show counts only, never their note examples or a project
+ * path. `staleDropped` is the number of notes dropped as already resolved
+ * by later messages; a missing or invalid value counts the retained list
+ * (or 0). Dropped notes are the exception to counts-only: they are shown as
+ * short `tag: line` entries so a drop is visible and recoverable from the
+ * transcript, never silently swallowed.
  *
- * @param {{ useful?: string[], dismissed?: string[], known?: string[], seen?: string[] }} input
+ * @param {{ useful?: string[], dismissed?: string[], known?: string[], seen?: string[], staleDropped?: number, staleDroppedNotes?: Array<{ line?: string, tag?: string } | string> }} input
  */
 export function formatMemoryStatus(input) {
   const count = (value) => (Array.isArray(value) ? value.length : 0)
+  const notes = (Array.isArray(input?.staleDroppedNotes) ? input.staleDroppedNotes : [])
+    .map(staleNoteLine)
+    .filter(Boolean)
+    .slice(-10)
+  const staleDropped = staleDroppedCount(input?.staleDropped, notes)
   return [
     "You should know memory",
     "",
@@ -518,9 +568,11 @@ export function formatMemoryStatus(input) {
     `dismissed: ${count(input?.dismissed)}`,
     `known: ${count(input?.known)}`,
     `seen: ${count(input?.seen)}`,
+    `stale dropped: ${staleDropped}`,
+    ...(notes.length ? ["", "stale dropped notes:", ...notes.map((line) => `- ${line}`)] : []),
     "",
     "The useful and dismissed examples are sent in the observer prompt. Nothing is trained or uploaded.",
-    "Use /ysk reset memory to clear useful and dismissed; known and seen are unchanged.",
+    "Use /ysk reset memory to clear useful, dismissed, the stale-dropped count and notes; known and seen are unchanged.",
   ].join("\n")
 }
 
@@ -534,7 +586,7 @@ export function formatHelp() {
     "/ysk — show effective settings and checks used",
     "/ysk status — same as /ysk",
     "/ysk help — show this list",
-    "/ysk memory — show useful, dismissed, known and seen counts",
+    "/ysk memory — show useful, dismissed, known and seen counts, plus stale dropped notes",
     "/ysk enabled on|off",
     "/ysk mobileForms on|off",
     "/ysk afk on|off",
@@ -550,7 +602,7 @@ export function formatHelp() {
     "/ysk reset memory",
     "",
     "Changes are stored in plugin storage over opencode.json; reset falls back to the config.",
-    "reset all clears settings overrides only; reset memory clears useful/dismissed learning.",
+    "reset all clears settings overrides only; reset memory clears useful/dismissed learning and stale dropped notes.",
   ].join("\n")
 }
 
@@ -617,7 +669,7 @@ export function formatChange(action, state) {
   }
   if (action.kind === "reset") {
     if (action.memory) {
-      return "Memory cleared: useful and dismissed are empty; known and seen are unchanged."
+      return "Memory cleared: useful and dismissed are empty and stale dropped notes are cleared; known and seen are unchanged."
     }
     if (action.all) return "All overrides cleared; settings come from opencode.json."
     const key = action.key

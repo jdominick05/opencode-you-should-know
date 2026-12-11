@@ -36,6 +36,7 @@ jobs:
       - run: node scripts/demo-memory.mjs
       - run: node scripts/demo-tui.mjs
       - run: node scripts/demo-transcript.mjs
+      - run: node scripts/demo-stale.mjs
       - run: node tools/docs-check.mjs
       - run: node tools/docs-check.mjs --self-test
       - run: node tools/pr-ready.mjs --self-test

@@ -2914,3 +2914,157 @@ test("AFK delivery tells the agent to record useful or not-useful feedback", asy
     await removeLease(sessionID)
   }
 })
+
+// Freshness re-check (#73): messages appended while the side call runs are
+// re-read after dedupe. A stale note is dropped before every delivery path,
+// is not added to `seen`, and is recorded in the bounded stale list.
+function staleRaw(line, tag = "Heads up") {
+  return [`learn: ${line}`, `tag: ${tag}`, "explain:", "**A title**", "- Detail."].join("\n")
+}
+
+function laterText(text) {
+  return { type: "assistant", content: [{ type: "text", text }] }
+}
+
+test("a stale plain note is dropped before synthetic delivery and kept out of seen", async () => {
+  const sessionID = "ses_stale_synthetic"
+  const line = "PR #77 has not been merged before the release branch is cut."
+  const live = assistantMessages(8)
+  let calls = 0
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    initialMessages: live,
+    generate: async () => {
+      calls += 1
+      live.push(laterText("Merged PR #77 into main."))
+      return staleRaw(line)
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const result = await state.tools.you_should_know_check.execute({}, { sessionID })
+    assert.equal(result.content, "Nothing cleared the bar right now.")
+    assert.equal(calls, 1, "the freshness check is a heuristic, not a second model call")
+    assert.equal(state.syntheticCalls, 0, "a stale note must not post a synthetic note")
+    assert.equal(state.prompts.length, 0)
+    assert.equal(desktopRecord(storage, sessionID), undefined)
+    assert.equal(storedLines(storage, "seen").includes(line), false, "a stale note must not enter seen")
+    const stored = storage.values.get("state")
+    assert.equal(stored?.staleDropped, 1)
+    assert.equal(stored?.staleDroppedNotes?.length, 1)
+    assert.equal(stored?.staleDroppedNotes?.[0]?.line, line)
+    assert.equal(stored?.staleDroppedNotes?.[0]?.tag, "Heads up")
+    assert.equal(stored?.staleDroppedNotes?.[0]?.reason, "already resolved in later messages")
+    assert.equal(typeof stored?.staleDroppedNotes?.[0]?.at, "number")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a note whose later text says still open still delivers", async () => {
+  const sessionID = "ses_stale_fresh"
+  const line = "PR #88 has not been merged before the release branch is cut."
+  const live = assistantMessages(8)
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    initialMessages: live,
+    generate: async () => {
+      live.push(laterText("PR #88 is still open."))
+      return staleRaw(line)
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const result = await state.tools.you_should_know_check.execute({}, { sessionID })
+    assert.match(result.content, /PR #88/)
+    assert.equal(state.syntheticCalls, 1, "a still-open note must deliver")
+    assert.equal(storedLines(storage, "seen").includes(line), true)
+    assert.equal(storage.values.get("state")?.staleDropped ?? 0, 0)
+    assert.deepEqual(storage.values.get("state")?.staleDroppedNotes ?? [], [])
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a merged PR does not drop a best-effort caveat note", async () => {
+  const sessionID = "ses_stale_caveat_merge"
+  const line = "Redaction in lib.js is best-effort and not a guarantee."
+  const live = assistantMessages(8)
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    initialMessages: live,
+    generate: async () => {
+      live.push(laterText("PR #88 merged. RESULT PASS, checks green for lib.js."))
+      return staleRaw(line)
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const result = await state.tools.you_should_know_check.execute({}, { sessionID })
+    assert.match(result.content, /best-effort/)
+    assert.equal(state.syntheticCalls, 1, "a merge alone must not suppress a caveat")
+    assert.equal(storedLines(storage, "seen").includes(line), true)
+    assert.equal(storage.values.get("state")?.staleDropped ?? 0, 0)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("an explicit fix drops a caveat note before the AFK prompt", async () => {
+  const sessionID = "ses_stale_caveat_fix_afk"
+  const line = "Redaction in lib.js is best-effort and not a guarantee."
+  const live = assistantMessages(8)
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    initialMessages: live,
+    generate: async () => {
+      live.push(laterText("The lib.js redaction limitation is fixed."))
+      return staleRaw(line)
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const result = await state.tools.you_should_know_check.execute({}, { sessionID })
+    assert.equal(result.content, "Nothing cleared the bar right now.")
+    assert.equal(state.prompts.length, 0, "a stale caveat must not start an AFK turn")
+    assert.equal(state.syntheticCalls, 0)
+    assert.equal(storedLines(storage, "seen").includes(line), false)
+    const stored = storage.values.get("state")
+    assert.equal(stored?.staleDropped, 1)
+    assert.equal(stored?.staleDroppedNotes?.[0]?.line, line)
+    assert.equal(stored?.staleDroppedNotes?.[0]?.reason, "caveat addressed in later messages")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a stale note is dropped before it becomes a desktop note", async () => {
+  const sessionID = "ses_stale_desktop"
+  const line = "PR #77 has not been merged before the release branch is cut."
+  const live = assistantMessages(8)
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2 },
+    initialMessages: live,
+    generate: async () => {
+      live.push(laterText("Merged PR #77 into main."))
+      return staleRaw(line)
+    },
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    const result = await state.tools.you_should_know_check.execute({}, { sessionID })
+    assert.equal(result.content, "Nothing cleared the bar right now.")
+    assert.equal(desktopRecord(storage, sessionID), undefined, "no desktop note may be stored")
+    assert.equal(state.syntheticCalls, 0)
+    assert.equal(storedLines(storage, "seen").includes(line), false)
+    assert.equal(storage.values.get("state")?.staleDropped, 1)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})

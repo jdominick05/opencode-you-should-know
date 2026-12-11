@@ -715,6 +715,182 @@ export function noteWasIgnored(messages) {
   return !messages.slice(lastNote + 1).some((message) => message?.type === "user")
 }
 
+const STALE_FILE_EXTENSIONS = new Set([
+  "js",
+  "ts",
+  "tsx",
+  "jsx",
+  "mjs",
+  "cjs",
+  "json",
+  "md",
+  "yml",
+  "yaml",
+  "toml",
+  "css",
+  "html",
+  "py",
+  "go",
+  "rs",
+  "sh",
+  "txt",
+])
+
+// Strong signals for a plain (non-caveat) note: the work the note says has
+// not happened has now happened in the later block.
+const STALE_RESOLUTION_SIGNAL =
+  /\b(?:merged|fixed|resolved|completed|succeeded|passed|green|done|already|closed|shipped|ran|started)\b|\bexit(?:\s+code)?\s+0\b|\bresult\s+pass(?:ed)?\b/i
+
+// A merged PR or a green check is not proof that a caveat is gone: best-effort
+// redaction stays best-effort after its PR merges. A caveat-like note (see
+// `noteIsCaveatLike`) therefore needs an explicit fix/acknowledgement signal.
+const STALE_CAVEAT_FIX_SIGNAL =
+  /\b(?:fixed|addressed|resolved|handled|mitigated|removed|acknowledged)\b|\bno\s+longer\b|\bdocumented\s+as\s+resolved\b/i
+
+const STALE_CAVEAT =
+  /\b(?:best[- ]effort|not\s+a\s+guarantee|risk|limitation|caveat|could|may|can\s+still|exposure|unverified|not\s+checked)\b/i
+
+const STALE_UNRESOLVED_SIGNAL =
+  /\b(?:still|failed|blocked|pending|never)\b|\b(?:not|n['\u2019]t)\s+(?:yet\s+)?(?:fixed|done|merged|resolved|completed|passed|pass|closed|shipped|succeeded|green|addressed|handled|mitigated|removed|acknowledged)\b/i
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function noteTextOf(note) {
+  if (typeof note === "string") return note
+  if (!note || typeof note !== "object") return ""
+  return [note.line, note.explanation].filter((part) => typeof part === "string").join("\n")
+}
+
+/**
+ * Concrete anchors in a note: PR/issue references (`#77`), file paths
+ * (`lib.js`, `tui.tsx`, `docs/how-it-works.md`) and backticked commands.
+ * Matching is case-insensitive; commands have their whitespace collapsed.
+ */
+function noteAnchors(note) {
+  const text = noteTextOf(note)
+  const anchors = new Set()
+  if (!text) return []
+  for (const match of text.matchAll(/#\d+/g)) anchors.add(match[0].toLowerCase())
+  for (const match of text.matchAll(/\b(?:[A-Za-z0-9_.\-]+\/)*[A-Za-z0-9_\-]+\.([A-Za-z0-9]{2,5})\b/g)) {
+    if (STALE_FILE_EXTENSIONS.has(match[1].toLowerCase())) anchors.add(match[0].toLowerCase())
+  }
+  for (const match of text.matchAll(/`([^`\n]+)`/g)) {
+    const command = collapse(match[1])
+    if (command.length >= 2) anchors.add(command.toLowerCase())
+  }
+  return [...anchors]
+}
+
+function anchorInBlock(anchor, block) {
+  const collapsedBlock = collapse(block)
+  // A file anchor may be preceded by a path separator (`src/lib.js`), and a
+  // PR anchor must not match a longer number (`#777` for `#77`).
+  const trailing =
+    anchor.startsWith("#") ? "(?!\\d)" : anchor.includes(" ") ? "(?![A-Za-z0-9_-])" : "(?![A-Za-z0-9])"
+  const pattern = new RegExp(escapeRegExp(anchor) + trailing, "i")
+  return pattern.test(block) || pattern.test(collapsedBlock)
+}
+
+function freshnessPartBlock(part) {
+  if (typeof part === "string") return part.trim() ? part : ""
+  if (!part || typeof part !== "object") return ""
+  if (part.type === "tool" && typeof part.tool === "string") {
+    const input = part.state?.input ?? part.input
+    return [part.tool, stringifyToolInput(input), toolOutputText(part)]
+      .filter((piece) => typeof piece === "string" && piece.trim())
+      .join("\n")
+  }
+  if (typeof part.text === "string" && part.text.trim()) return part.text
+  if (typeof part.content === "string" && part.content.trim()) return part.content
+  if (Array.isArray(part.content)) {
+    const nested = part.content.map((item) => freshnessPartBlock(item)).filter(Boolean)
+    if (nested.length) return nested.join("\n")
+  }
+  const pieces = []
+  if (typeof part.tool === "string") pieces.push(part.tool)
+  for (const candidate of [part.input, part.state?.input, part.output, part.state?.output, part.error, part.state?.error, part.result, part.state?.result]) {
+    const text = outputTextOf(candidate)
+    if (text) pieces.push(typeof candidate === "string" || typeof candidate === "number" ? text : stringifyToolInput(candidate))
+  }
+  return pieces.filter((piece) => piece && String(piece).trim()).join("\n")
+}
+
+function freshnessBlocks(message) {
+  if (typeof message === "string") return message.trim() ? [message] : []
+  if (!message || typeof message !== "object") return []
+  const blocks = []
+  if (typeof message.text === "string" && message.text.trim()) blocks.push(message.text)
+  if (typeof message.content === "string" && message.content.trim()) blocks.push(message.content)
+  for (const parts of [message.content, message.parts]) {
+    if (!Array.isArray(parts)) continue
+    for (const part of parts) {
+      const block = freshnessPartBlock(part)
+      if (block.trim()) blocks.push(block)
+    }
+  }
+  // Tool-shaped messages that carry their fields directly, not under content.
+  if (!blocks.length && (message.type === "tool" || message.tool)) {
+    const block = freshnessPartBlock({ ...message, type: "tool", tool: typeof message.tool === "string" ? message.tool : "tool" })
+    if (block.trim()) blocks.push(block)
+  }
+  return blocks
+}
+
+/**
+ * Whether a note reads like a caveat, limitation or risk rather than a plain
+ * "this has not happened yet" claim. Matching is over the line plus the
+ * explanation. This is intentionally broad (modals such as "could"/"may"
+ * count): classifying a plain note as a caveat only makes the freshness
+ * check stricter, never looser.
+ *
+ * @param {{ line?: string, explanation?: string } | string | null | undefined} note
+ * @returns {boolean}
+ */
+export function noteIsCaveatLike(note) {
+  return STALE_CAVEAT.test(noteTextOf(note))
+}
+
+/**
+ * Whether a note looks already resolved by the messages that arrived after
+ * the transcript snapshot was taken. This is a deterministic heuristic, not
+ * a model call, and it is deliberately conservative: a note is stale only
+ * when it has a concrete anchor (a PR/issue reference, a file path or a
+ * backticked command) and a single later block contains that anchor together
+ * with a resolution signal, with no clear unresolved signal in the same
+ * block. Notes with no anchor, no later messages, or only unrelated later
+ * text are never stale, so a false negative (delivering a resolved note) is
+ * preferred over a false positive (dropping a useful one).
+ *
+ * Caveat-like notes are stricter: a merge, a green check or `RESULT PASS`
+ * does not prove a limitation is gone (best-effort redaction is still
+ * best-effort after its PR merges), so they require an explicit
+ * fix/acknowledgement signal (`fixed`, `addressed`, `resolved`, `handled`,
+ * `mitigated`, `removed`, `no longer`, `acknowledged`, ...) in the later
+ * block. Plain notes ("PR #77 is not merged yet") keep the broader signals.
+ *
+ * @param {{ line?: string, explanation?: string } | string | null | undefined} note
+ * @param {Array<any>} [snapshotMessages] the messages used for the snapshot
+ * @param {Array<any>} [laterMessages] only the messages newer than the snapshot
+ * @returns {boolean}
+ */
+export function noteLooksResolved(note, snapshotMessages, laterMessages) {
+  void snapshotMessages
+  const anchors = noteAnchors(note)
+  if (!anchors.length) return false
+  if (!Array.isArray(laterMessages) || !laterMessages.length) return false
+  const signal = noteIsCaveatLike(note) ? STALE_CAVEAT_FIX_SIGNAL : STALE_RESOLUTION_SIGNAL
+  for (const message of laterMessages) {
+    for (const block of freshnessBlocks(message)) {
+      if (!signal.test(block)) continue
+      if (STALE_UNRESOLVED_SIGNAL.test(block)) continue
+      if (anchors.some((anchor) => anchorInBlock(anchor, block))) return true
+    }
+  }
+  return false
+}
+
 /**
  * Normalize a Windows or POSIX path for prefix comparison.
  *
