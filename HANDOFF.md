@@ -2,24 +2,38 @@
 
 ## State
 
-- Package version: `0.13.0`.
-- `0.13.0` is live on npm and `latest`, verified via
-  `npm view opencode-you-should-know version` -> `0.13.0`. The OIDC trusted
-  publisher is active.
+- Package version: `0.14.0`.
+- `0.13.0` is live on npm and `latest` before publish, verified via
+  `npm view opencode-you-should-know version` -> `0.13.0`; `0.14.0` is the
+  release in issue #101. After merge, `publish.yml` publishes it and `latest`
+  moves to `0.14.0`. The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
-  `0.11.1`, `0.12.0`, and `0.13.0` (live). The pre-scrub `0.0.0-stage`,
-  `0.1.0` and `0.1.1` are gone.
-- `main` points at `df7c81f`, the `0.13.0` release commit (issue #94,
-  PR #97); protected, no direct pushes.
-- The local plugin has the `0.13.0` server and GUI code; package metadata and
-  the README are at `0.13.0`. The desktop app needs a restart to load the
-  `0.13.0` GUI bundle.
+  `0.11.1`, `0.12.0`, `0.13.0` (live before publish), and `0.14.0` on publish.
+  The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` points at `24fe3ce`, the #74 note-basis feature commit (issue #74,
+  PR #100); protected, no direct pushes.
+- The local plugin has the `0.14.0` server and GUI code; package metadata and
+  README sync to `0.14.0` on publish. The desktop app needs a restart to load
+  the `0.14.0` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
+
+## What landed (0.14.0)
+
+- Note basis (issue #74, PR #100, released in `0.14.0`): `callSideModel`
+  captures the transcript snapshot's newest message timestamp as the note's
+  optional `basedOnAt` (omitted when no timestamp exists); `formatNoteBasis`
+  in `lib.js` renders *Based on the session up to …*.
+- The basis line shows in the synthetic/formatted note, the AFK prompt, the
+  desktop card, the CLI/TUI panel and the mobile form description. The RPC
+  note schema gained optional `basedOnAt`; older notes without it render
+  unchanged.
+- Deterministic demo: `node scripts/demo-based-on.mjs` ->
+  `RESULT based-on ok`.
 
 ## What landed (0.13.0)
 
@@ -137,24 +151,13 @@
 - Earlier 0.7.0: mobile forms, desktop presence, custom answers, `/ysk`,
   observer model, AFK, cross-instance lease, per-session/form storage.
 
-## In flight
-
-- Issue #74 (show which point of the session a note is based on) is on
-  branch `feat/74-note-basis`, PR #100. `callSideModel` captures the transcript
-  snapshot's newest message timestamp as the note's optional `basedOnAt`
-  (omitted when no timestamp exists); `formatNoteBasis` in `lib.js` renders
-  *Based on the session up to …* in the synthetic/formatted note, the AFK
-  prompt, the desktop card, the CLI/TUI panel and the mobile form
-  description. The RPC note schema gained optional `basedOnAt`; older
-  notes without it render unchanged. Demo:
-  `node scripts/demo-based-on.mjs` -> `RESULT based-on ok`. No version
-  bump; `0.14.0` is a separate release slice.
-
 ## Next step
 
-1. Land #74, then implement #75–#76, one slice and one release per slice
-   under the one-release-per-slice rule.
-2. Restart the desktop app once to load the `0.13.0` GUI bundle.
+1. Merge the `0.14.0` release PR (issue #101), run `publish.yml` on `main`,
+   then verify `npm view opencode-you-should-know version` is `0.14.0` and
+   provenance is present; then implement #75–#76, one slice and one release
+   per slice under the one-release-per-slice rule.
+2. Restart the desktop app once to load the `0.14.0` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -188,8 +191,8 @@
   suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
   bounded by `maxTranscriptChars` and the cadence.
-- Versioning: feature -> minor (`0.13.0` -> `0.14.0`), fix/docs -> patch
-  (`0.13.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- Versioning: feature -> minor (`0.14.0` -> `0.15.0`), fix/docs -> patch
+  (`0.14.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
 - npm trusted publishing via OIDC; no tokens stored; old tokens revoked.
@@ -223,7 +226,7 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.13.0` GUI bundle; the server
+- The desktop app needs a restart to load the `0.14.0` GUI bundle; the server
   plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
