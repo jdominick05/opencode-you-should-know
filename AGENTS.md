@@ -8,7 +8,7 @@ an RPC (`rpc.ts`), a desktop GUI part (`gui.tsx`), and a prebuilt GUI bundle
 and are tested with plain Node.
 
 - Runtime: Node 24+ for tools; OpenCode 2.4.3 provides `@opencode/plugin`.
-- Tests: `npm test` (239 tests).
+- Tests: `npm test` (241 tests).
 - Demos: `node scripts/demo.mjs` -> `RESULT demo ok`;
   `node scripts/demo-background.mjs` -> `RESULT background ok`;
   `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`;
