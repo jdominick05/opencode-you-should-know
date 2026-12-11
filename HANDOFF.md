@@ -2,24 +2,47 @@
 
 ## State
 
-- Package version: `0.12.0`.
-- `0.12.0` is live on npm and `latest`, verified via
-  `npm view opencode-you-should-know version` -> `0.12.0`. The OIDC trusted
-  publisher is active.
+- Package version: `0.13.0`.
+- `0.12.0` is live on npm and `latest` before publish, verified via
+  `npm view opencode-you-should-know version` -> `0.12.0`; `0.13.0` is the
+  release in issue #94. After merge, `publish.yml` publishes it and `latest`
+  moves to `0.13.0`. The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
-  `0.11.1`, and `0.12.0` (live). The pre-scrub `0.0.0-stage`, `0.1.0` and
-  `0.1.1` are gone.
-- `main` points at `2706126`, the `0.12.0` release commit (issue #89, PR #90);
-  protected, no direct pushes.
-- The local plugin has the `0.12.0` server and GUI code; package metadata and
-  the README are at `0.12.0`. The desktop app needs a restart to load the
-  `0.12.0` GUI bundle.
+  `0.11.1`, `0.12.0` (live before publish), and `0.13.0` on publish. The
+  pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` points at `52a6114`, the #95 status-only freshness fix commit
+  (issue #95, PR #96); protected, no direct pushes.
+- The local plugin has the `0.13.0` server and GUI code; package metadata and
+  README sync to `0.13.0` on publish. The desktop app needs a restart to load
+  the `0.13.0` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
+
+## What landed (0.13.0)
+
+- Note freshness (issue #73, PR #93; status-only fix issue #95, PR #96,
+  released in `0.13.0`): a deterministic freshness re-check re-reads only
+  messages newer than the transcript snapshot before any delivery path
+  (AFK, desktop, synthetic or mobile).
+- Status-only drop rule: only an explicit status note is ever dropped — one
+  that says something is not merged/started/run/missing/opened/pushed/
+  closed/shipped/pending, where a later block shares its anchor (a
+  PR/issue number, a file path, or a backticked command) with a matching
+  merge/check-pass/fix signal and no unresolved negation. Caveat and
+  limitation notes are always delivered, however they are worded and even
+  when a later block claims an explicit fix.
+- Visible stale-drop list: drops are persisted as a `staleDropped` count plus
+  the last 10 dropped status notes and shown by `/ysk memory`;
+  `/ysk reset memory` clears them while `known`/`seen` stay. The bounded
+  list only ever contains status notes.
+- Concurrency-safe counter: pending stale-drop increments are applied to the
+  stored count under the write lease and cleared only after a successful
+  write, so concurrent drops by two instances both count.
+- Deterministic demo: `node scripts/demo-stale.mjs` -> `RESULT stale ok`.
 
 ## What landed (0.12.0)
 
@@ -115,24 +138,13 @@
 - Earlier 0.7.0: mobile forms, desktop presence, custom answers, `/ysk`,
   observer model, AFK, cross-instance lease, per-session/form storage.
 
-## In flight
-
-- Issue #73 (freshness re-check before delivering a note) landed on `main`
-  (PR #93); issue #95 (`fix/95-status-only-drops`) narrows it so only explicit
-  status notes ever drop — caveat/limitation notes always deliver, even on
-  an explicit fix signal. A deterministic heuristic re-reads only messages
-  newer than the transcript snapshot before any delivery path. Drops are
-  persisted (`staleDropped` count plus the last 10 status notes, bounded
-  because only status notes drop) and shown by `/ysk memory`; `/ysk reset
-  memory` clears them while `known`/`seen` stay. Demo:
-  `node scripts/demo-stale.mjs` -> `RESULT stale ok`. No version bump;
-  `0.13.0` is a separate release slice.
-
 ## Next step
 
-1. Implement #73–#76, one slice and one release per slice under the
-   one-release-per-slice rule.
-2. Restart the desktop app once to load the `0.12.0` GUI bundle.
+1. Merge the `0.13.0` release PR (issue #94), run `publish.yml` on `main`,
+   then verify `npm view opencode-you-should-know version` is `0.13.0` and
+   provenance is present; then implement #74–#76, one slice and one release
+   per slice under the one-release-per-slice rule.
+2. Restart the desktop app once to load the `0.13.0` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -158,15 +170,16 @@
   training, embeddings or a vector store. Strict persistence; a reset cannot be
   resurrected by a stale instance.
 - Freshness drops are a deterministic heuristic, not a model call, and are
-  never silent: `/ysk memory` shows the stale-dropped count and notes. The
-  rule is caveat-safe by default, not keyword-based: a merge or green check
-  alone cannot suppress a note unless it explicitly claimed that status.
+  never silent: `/ysk memory` shows the stale-dropped count and notes. Only
+  explicit status notes are ever dropped; caveat and limitation notes are
+  always delivered, even on an explicit fix signal, so the bounded dropped
+  list only ever contains status notes.
 - Sticky desktop notes are plugin-local; one note per session; presence
   suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
   bounded by `maxTranscriptChars` and the cadence.
-- Versioning: feature -> minor (`0.12.0` -> `0.13.0`), fix/docs -> patch
-  (`0.12.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- Versioning: feature -> minor (`0.13.0` -> `0.14.0`), fix/docs -> patch
+  (`0.13.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
 - npm trusted publishing via OIDC; no tokens stored; old tokens revoked.
@@ -199,7 +212,7 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.12.0` GUI bundle; the server
+- The desktop app needs a restart to load the `0.13.0` GUI bundle; the server
   plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
