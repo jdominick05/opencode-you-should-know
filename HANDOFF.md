@@ -2,24 +2,57 @@
 
 ## State
 
-- Package version: `0.14.0`.
-- `0.14.0` is live on npm and `latest`, verified via
-  `npm view opencode-you-should-know version` -> `0.14.0`. The OIDC trusted
-  publisher is active.
+- Package version: `0.15.0`.
+- `0.14.0` is live on npm and `latest` before publish, verified via
+  `npm view opencode-you-should-know version` -> `0.14.0`; `0.15.0` is the
+  release in issue #106. After merge, `publish.yml` publishes it and `latest`
+  moves to `0.15.0`. The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
-  `0.11.1`, `0.12.0`, `0.13.0`, and `0.14.0` (live). The pre-scrub
-  `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
-- `main` points at `ea8ec1f`, the `0.14.0` release commit (issue #101,
-  PR #102); protected, no direct pushes.
-- The local plugin has the `0.14.0` server and GUI code; package metadata and
-  README are at `0.14.0`. The desktop app needs a restart to load the `0.14.0`
-  GUI bundle.
+  `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0` (live before publish), and `0.15.0`
+  on publish. The pre-scrub `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` points at `ddf3233`, the #107 failure-safe Known, good catch fix
+  commit (issue #107, PR #108); protected, no direct pushes.
+- The local plugin has the `0.15.0` server and GUI code; package metadata and
+  README sync to `0.15.0` on publish. The desktop app needs a restart to load
+  the `0.15.0` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
+
+## What landed (0.15.0)
+
+- Known, good catch (issue #75, PR #105; failure-safe ordering fix issue
+  #107, PR #108; released in `0.15.0`): a sixth action on every client
+  marks the note line known (so the topic is not offered again) and records
+  a `useful` feedback entry (so similar styles are preferred), then clears
+  the pending note without delivering it. The stored verdict stays
+  `useful` — no new storage verdict or schema.
+- Ordering is server-side in one composite (`recordKnownUseful` in
+  `index.ts`) and is failure-safe in both steps: it records `useful`
+  first, so a failed useful write leaves prior feedback and `known`
+  unchanged with the note pending for a retry; then it marks known
+  preserving that just-recorded entry (older feedback for the line is
+  still removed and `seen` is still cleared) under a strict persist, so a
+  failed known write leaves the useful entry stored, `known` unset and the
+  note pending. A retry re-records the useful entry for the same key (no
+  duplicate) and converges to known + useful, and the note is cleared only
+  after both writes succeed. The cross-instance merge keeps the
+  deliberately kept entry alongside `known` (re-pended as post-known for
+  that merge); feedback recorded before a topic otherwise became known is
+  dropped, and a later plain **Knew this** still removes it.
+- Clients: the desktop card has a **Known, good catch** button calling
+  `dismiss` with verdict `known_useful` (`dist/gui-experimental.cjs`
+  rebuilt); the CLI/TUI panel adds key `g` (known + useful, no delivery);
+  native mobile adds a sixth form choice mapping to the same composite and
+  delivering nothing; the `you_should_know_feedback` tool gains a
+  `known_useful` enum value (`useful`/`not_useful` unchanged). `/ysk memory`
+  counts the action as useful and the topic as known, and the observer
+  prompt shows the line in both the useful and known sections.
+- Deterministic demo: `node scripts/demo-good-catch.mjs` ->
+  `RESULT good-catch ok`.
 
 ## What landed (0.14.0)
 
@@ -152,9 +185,11 @@
 
 ## Next step
 
-1. Implement #75–#76, one slice and one release per slice under the
-   one-release-per-slice rule.
-2. Restart the desktop app once to load the `0.14.0` GUI bundle.
+1. Merge the `0.15.0` release PR (issue #106), run `publish.yml` on `main`,
+   then verify `npm view opencode-you-should-know version` is `0.15.0` and
+   provenance is present; then implement #76, one slice and one release per
+   slice under the one-release-per-slice rule.
+2. Restart the desktop app once to load the `0.15.0` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -175,7 +210,9 @@
 - The observer is event-driven: `session.execution.succeeded` is the primary
   trigger; idle/status and the hook are compatibility paths; no timer.
 - Dismiss and Ask/custom are neutral; Useful/Not useful are explicit verdicts;
-  Knew is known; AFK act/noise maps to useful/negative.
+  Knew is known; Known, good catch records `useful` first, then marks known
+  preserving it (failure-safe in both steps), storing a `useful` verdict
+  with no delivery; AFK act/noise maps to useful/negative.
 - Feedback memory is bounded, local, resettable in-context learning - not
   training, embeddings or a vector store. Strict persistence; a reset cannot be
   resurrected by a stale instance.
@@ -188,8 +225,8 @@
   suppresses new forms and adopts queued notes.
 - `maxChecks: 0` is unlimited; a positive value is optional; per-check cost is
   bounded by `maxTranscriptChars` and the cadence.
-- Versioning: feature -> minor (`0.14.0` -> `0.15.0`), fix/docs -> patch
-  (`0.14.x`), major -> `x.0.0`; do not ship a feature in a patch.
+- Versioning: feature -> minor (`0.15.0` -> `0.16.0`), fix/docs -> patch
+  (`0.15.x`), major -> `x.0.0`; do not ship a feature in a patch.
 - The pre-scrub npm versions were removed; the clean versions stay; revisit at
   1.0.0.
 - npm trusted publishing via OIDC; no tokens stored; old tokens revoked.
@@ -224,7 +261,7 @@ npm pack --dry-run
 
 ## Known gaps
 
-- The desktop app needs a restart to load the `0.14.0` GUI bundle; the server
+- The desktop app needs a restart to load the `0.15.0` GUI bundle; the server
   plugin is already reloaded.
 - The heartbeat pill is desktop-only; mobile has no plugin pill slot.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
