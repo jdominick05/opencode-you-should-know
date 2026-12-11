@@ -791,6 +791,41 @@ test("stale check: still-open and not-fixed later text keeps the note", () => {
   assert.equal(noteLooksResolved(caveatNote, [], [laterAssistant("lib.js was not addressed; the limitation remains.")]), false)
 })
 
+test("stale check: negated resolution phrases with contractions and auxiliaries keep the note", () => {
+  const caveatNote = {
+    line: "Redaction in lib.js is best-effort and not a guarantee.",
+    tag: "Heads up",
+  }
+  for (const text of [
+    "The lib.js redaction limitation hasn't been fixed.",
+    "The lib.js redaction limitation isn't fixed.",
+    "The lib.js redaction limitation has not been fixed.",
+    "The lib.js redaction limitation still not fixed.",
+    "The lib.js redaction limitation was never fixed.",
+    "The lib.js redaction limitation has not yet been addressed.",
+    "The lib.js redaction limitation was not addressed.",
+    "The lib.js redaction limitation won't be fixed.",
+    "The lib.js redaction limitation cannot be fixed.",
+    "The lib.js redaction limitation didn't get fixed.",
+  ]) {
+    assert.equal(noteLooksResolved(caveatNote, [], [laterAssistant(text)]), false, text)
+  }
+
+  const statusNote = { line: "PR #77 has not been merged before the release branch is cut.", tag: "Heads up" }
+  assert.equal(noteLooksResolved(statusNote, [], [laterAssistant("PR #77 hasn't been merged.")]), false)
+})
+
+test("stale check: an affirmative has-been-fixed later block still drops a caveat note", () => {
+  const caveatNote = {
+    line: "Redaction in lib.js is best-effort and not a guarantee.",
+    tag: "Heads up",
+  }
+  assert.equal(
+    noteLooksResolved(caveatNote, [], [laterAssistant("The lib.js redaction limitation has been fixed.")]),
+    true,
+  )
+})
+
 test("stale check: no anchor, no later messages, or unrelated later text delivers", () => {
   const noAnchor = { line: "Rotate the signing key before the release.", tag: "Heads up" }
   assert.equal(

@@ -759,8 +759,20 @@ const STALE_EXPLICIT_FIX_SIGNAL =
 const STALE_STATUS_NOTE =
   /\b(?:not|never)\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:merged|started|run|opened|pushed|closed|shipped)\b|n['\u2019]t\s+(?:yet\s+)?(?:been\s+|being\s+)?(?:merged|started|run|opened|pushed|closed|shipped)\b|\b(?:is|are|was|were|remains?|still)\s+(?:still\s+)?missing\b|\b(?:is|are|was|were|remains?|still)\s+(?:still\s+)?pending\b/i
 
-const STALE_UNRESOLVED_SIGNAL =
-  /\b(?:still|failed|blocked|pending|never)\b|\b(?:not|n['\u2019]t)\s+(?:yet\s+)?(?:fixed|done|merged|resolved|completed|passed|pass|closed|shipped|succeeded|green|addressed|handled|mitigated|removed|acknowledged|started|run|pushed)\b/i
+// Unresolved wording in the same later block blocks a drop. Beyond the
+// standalone words, this catches negated resolution phrases with contractions
+// and intervening auxiliaries: "hasn't been fixed", "isn't fixed",
+// "has not been fixed", "was not addressed", "won't be merged",
+// "cannot be fixed", "did not get handled", "not yet resolved", "still not
+// fixed" (via `still`), and "never fixed" (via `never`). A negation followed
+// by up to a few words and then a resolution participle counts; that can
+// only make the check deliver more often, never drop more.
+const STALE_RESOLUTION_PARTICIPLES =
+  "fixed|addressed|resolved|handled|mitigated|removed|acknowledged|merged|started|run|pushed|closed|shipped|completed|passed|pass|done|succeeded|green"
+const STALE_UNRESOLVED_SIGNAL = new RegExp(
+  `\\b(?:still|failed|blocked|pending|never)\\b|\\b(?:not|never|cannot)\\s+(?:\\w+\\s+){0,3}?(?:${STALE_RESOLUTION_PARTICIPLES})\\b|n['\u2019]t\\s+(?:\\w+\\s+){0,3}?(?:${STALE_RESOLUTION_PARTICIPLES})\\b`,
+  "i",
+)
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

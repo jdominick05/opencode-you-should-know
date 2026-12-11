@@ -3068,3 +3068,68 @@ test("a stale note is dropped before it becomes a desktop note", async () => {
     await removeLease(sessionID)
   }
 })
+
+test("two instances dropping stale notes concurrently preserve both increments", async () => {
+  // Both instances refresh a stored count of 0, then drop different notes
+  // while both side calls are in flight (the gate releases them together).
+  // Merging absolute counters with Math.max would keep 1; pending deltas
+  // applied under the write lease must produce 2 with both entries kept.
+  const storage = memoryStorage()
+  const options = { every: 2, minMessages: 2 }
+  const sessionA = "ses_stale_delta_a"
+  const sessionB = "ses_stale_delta_b"
+  const lineA = "PR #77 has not been merged before the release branch is cut."
+  const lineB = "PR #88 has not been merged before the release branch is cut."
+  const liveA = assistantMessages(8)
+  const liveB = assistantMessages(8)
+  let arrived = 0
+  const gate = deferred()
+  const gated = (live, later, raw) => async () => {
+    arrived += 1
+    if (arrived === 2) gate.resolve()
+    await gate.promise
+    live.push(laterText(later))
+    return raw
+  }
+  const first = makeContext({
+    storage,
+    options,
+    initialMessages: liveA,
+    generate: gated(liveA, "Merged PR #77 into main.", staleRaw(lineA)),
+  })
+  const second = makeContext({
+    storage,
+    options,
+    initialMessages: liveB,
+    generate: gated(liveB, "Merged PR #88 into main.", staleRaw(lineB)),
+  })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const [resultA, resultB] = await Promise.all([
+      first.state.tools.you_should_know_check.execute({}, { sessionID: sessionA }),
+      second.state.tools.you_should_know_check.execute({}, { sessionID: sessionB }),
+    ])
+    assert.equal(resultA.content, "Nothing cleared the bar right now.")
+    assert.equal(resultB.content, "Nothing cleared the bar right now.")
+    assert.equal(first.state.syntheticCalls, 0)
+    assert.equal(second.state.syntheticCalls, 0)
+    assert.equal(storedLines(storage, "seen").includes(lineA), false)
+    assert.equal(storedLines(storage, "seen").includes(lineB), false)
+
+    await until(() => storage.values.get("state")?.staleDropped === 2, "both stale increments")
+    const stored = storage.values.get("state")
+    assert.equal(stored?.staleDropped, 2, "independent drops from both instances must both count")
+    assert.deepEqual(
+      (stored?.staleDroppedNotes ?? []).map((entry) => entry.line).sort(),
+      [lineA, lineB].sort(),
+      "both dropped-note entries are preserved",
+    )
+    assert.equal(stored?.staleDroppedDelta, undefined, "the pending delta is local-only, never stored")
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
+    await removeLease(sessionA)
+    await removeLease(sessionB)
+  }
+})

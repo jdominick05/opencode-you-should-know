@@ -141,6 +141,10 @@ type GlobalState = {
   // count is the total dropped; `staleDroppedNotes` keeps the last few.
   staleDropped: number
   staleDroppedNotes: StaleDroppedEntry[]
+  // Local-only pending stale drops not yet applied to the stored count.
+  // Applied to the stored count under the write lease at persist time, then
+  // cleared; never read from storage and never merged as an absolute counter.
+  staleDroppedDelta: number
 }
 
 type State = GlobalState & {
@@ -326,6 +330,7 @@ function defaultState(): State {
     memoryResetAt: 0,
     staleDropped: 0,
     staleDroppedNotes: [],
+    staleDroppedDelta: 0,
     sessions: {},
     forms: [],
   }
@@ -590,6 +595,7 @@ function readGlobal(value: any): GlobalState {
     memoryResetAt: 0,
     staleDropped: 0,
     staleDroppedNotes: [],
+    staleDroppedDelta: 0,
   }
   if (!value || typeof value !== "object") return state
   if (typeof value.enabled === "boolean") state.enabled = value.enabled
@@ -610,6 +616,8 @@ function readGlobal(value: any): GlobalState {
       : Array.isArray(value.staleDropped)
         ? value.staleDropped.length
         : state.staleDroppedNotes.length
+  // `staleDroppedDelta` is deliberately not read: pending increments are
+  // local to the instance that dropped the notes and start at 0 on load.
   state.feedback = normalizeFeedback(readFeedback(value), state.memoryResetAt)
   return state
 }
@@ -634,6 +642,7 @@ function mergeGlobal(
   stored: GlobalState,
   local: GlobalState,
   pending: FeedbackEntry[] = [],
+  applyStaleDelta = false,
 ): GlobalState {
   const known = mergeLines(stored.known, local.known).slice(-KNOWN_MAX)
   const knownKeys = new Set(known.map((line) => noteKey(line)))
@@ -649,20 +658,25 @@ function mergeGlobal(
   const feedback = normalizeFeedback([...stored.feedback, ...pending], memoryResetAt).filter(
     (entry) => !knownKeys.has(entry.key) && !knownKeys.has(memoryEntryKey(entry.text)),
   )
-  // A stale instance loaded before a memory reset must not resurrect the
-  // pre-reset count or notes; otherwise the higher merged count wins and the
-  // notes union (deduped by timestamp and line) keeps the last few drops.
-  const staleDropped =
-    stored.memoryResetAt > local.memoryResetAt
-      ? nonNegativeInt(stored.staleDropped)
-      : Math.max(nonNegativeInt(stored.staleDropped), nonNegativeInt(local.staleDropped))
-  const staleDroppedNotes =
-    stored.memoryResetAt > local.memoryResetAt
-      ? normalizeStaleDroppedNotes(stored.staleDroppedNotes)
-      : normalizeStaleDroppedNotes([
-          ...normalizeStaleDroppedNotes(stored.staleDroppedNotes),
-          ...normalizeStaleDroppedNotes(local.staleDroppedNotes),
-        ])
+  // The stale count is never merged as an absolute counter with Math.max:
+  // two instances can each refresh 0, drop a different note, and both must
+  // count. Local pending increments (`staleDroppedDelta`) are applied to the
+  // stored count instead. A stale instance loaded before a memory reset
+  // must not resurrect the pre-reset count, notes, or pending increments.
+  // `applyStaleDelta` is true only on a persist path that writes the merged
+  // record under the lease; there the returned delta is cleared. On a
+  // refresh the merged count already includes the pending delta, and the
+  // returned delta keeps it pending until a persist applies it.
+  const resetByStored = stored.memoryResetAt > local.memoryResetAt
+  const localDelta = resetByStored ? 0 : nonNegativeInt(local.staleDroppedDelta)
+  const staleDropped = nonNegativeInt(stored.staleDropped) + localDelta
+  const staleDroppedDelta = resetByStored || applyStaleDelta ? 0 : localDelta
+  const staleDroppedNotes = resetByStored
+    ? normalizeStaleDroppedNotes(stored.staleDroppedNotes)
+    : normalizeStaleDroppedNotes([
+        ...normalizeStaleDroppedNotes(stored.staleDroppedNotes),
+        ...normalizeStaleDroppedNotes(local.staleDroppedNotes),
+      ])
 
   return {
     enabled: local.enabled,
@@ -672,6 +686,7 @@ function mergeGlobal(
     memoryResetAt,
     staleDropped,
     staleDroppedNotes,
+    staleDroppedDelta,
   }
 }
 
@@ -809,13 +824,14 @@ async function migrateLegacyState(ctx: any, state: State, stored: any): Promise<
   // Merge known/seen with the latest copy so a concurrent instance's note is
   // not dropped by the migration write.
   const latest = readGlobal(await ctx.storage.get(STATE_KEY))
-  const merged = mergeGlobal(latest, state)
+  const merged = mergeGlobal(latest, state, [], true)
   state.known = merged.known
   state.seen = merged.seen
   state.feedback = merged.feedback
   state.memoryResetAt = merged.memoryResetAt
   state.staleDropped = merged.staleDropped
   state.staleDroppedNotes = merged.staleDroppedNotes
+  state.staleDroppedDelta = merged.staleDroppedDelta
   await ctx.storage.set(STATE_KEY, {
     version: STATE_VERSION,
     enabled: state.enabled,
@@ -845,6 +861,7 @@ async function loadState(ctx: any): Promise<State> {
     state.memoryResetAt = global.memoryResetAt
     state.staleDropped = global.staleDropped
     state.staleDroppedNotes = global.staleDroppedNotes
+    state.staleDroppedDelta = global.staleDroppedDelta
   }
   try {
     if (stored && typeof stored === "object" && (stored.sessions || stored.forms)) {
@@ -895,6 +912,7 @@ function prune(state: State): void {
   state.feedback = normalizeFeedback(state.feedback, state.memoryResetAt)
   state.staleDropped = nonNegativeInt(state.staleDropped)
   state.staleDroppedNotes = normalizeStaleDroppedNotes(state.staleDroppedNotes)
+  state.staleDroppedDelta = nonNegativeInt(state.staleDroppedDelta)
   state.forms = state.forms.slice(-FORMS_MAX)
   const ids = Object.keys(state.sessions)
   if (ids.length <= SESSIONS_MAX) return
@@ -1044,7 +1062,8 @@ export default Plugin.define({
             return
           }
           const pending = [...pendingFeedback.values()]
-          const merged = mergeGlobal(stored, state, pending)
+          const appliedDelta = nonNegativeInt(state.staleDroppedDelta)
+          const merged = mergeGlobal(stored, state, pending, true)
           state.known = merged.known
           state.seen = merged.seen
           state.feedback = merged.feedback
@@ -1061,6 +1080,10 @@ export default Plugin.define({
             staleDropped: merged.staleDropped,
             staleDroppedNotes: merged.staleDroppedNotes,
           })
+          // The pending increments are applied only now that the write has
+          // succeeded; increments that arrived during the write stay pending.
+          state.staleDroppedDelta = Math.max(0, nonNegativeInt(state.staleDroppedDelta) - appliedDelta)
+          state.staleDropped = merged.staleDropped + state.staleDroppedDelta
           for (const entry of pending) {
             if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
           }
@@ -1085,7 +1108,8 @@ export default Plugin.define({
           lease = await acquireMemoryWriteLease()
           const stored = readGlobal(await ctx.storage.get(STATE_KEY))
           const pending = [...pendingFeedback.values()]
-          const merged = mergeGlobal(stored, state, pending)
+          const appliedDelta = nonNegativeInt(state.staleDroppedDelta)
+          const merged = mergeGlobal(stored, state, pending, true)
           await ctx.storage.set(STATE_KEY, {
             version: STATE_VERSION,
             enabled: state.enabled,
@@ -1096,11 +1120,12 @@ export default Plugin.define({
             staleDropped: merged.staleDropped,
             staleDroppedNotes: merged.staleDroppedNotes,
           })
+          state.staleDroppedDelta = Math.max(0, nonNegativeInt(state.staleDroppedDelta) - appliedDelta)
           state.known = merged.known
           state.seen = merged.seen
           state.feedback = merged.feedback
           state.memoryResetAt = merged.memoryResetAt
-          state.staleDropped = merged.staleDropped
+          state.staleDropped = merged.staleDropped + state.staleDroppedDelta
           state.staleDroppedNotes = merged.staleDroppedNotes
           for (const entry of pending) {
             if (pendingFeedback.get(entry.key) === entry) pendingFeedback.delete(entry.key)
@@ -1127,6 +1152,7 @@ export default Plugin.define({
         state.memoryResetAt = merged.memoryResetAt
         state.staleDropped = merged.staleDropped
         state.staleDroppedNotes = merged.staleDroppedNotes
+        state.staleDroppedDelta = merged.staleDroppedDelta
       } catch (error) {
         log(`state refresh failed: ${String(error)}`)
       }
@@ -1139,10 +1165,12 @@ export default Plugin.define({
       const previousResetAt = state.memoryResetAt
       const previousStaleDropped = state.staleDropped
       const previousStaleDroppedNotes = state.staleDroppedNotes
+      const previousStaleDroppedDelta = state.staleDroppedDelta
       const previousPending = new Map(pendingFeedback)
       state.feedback = []
       state.staleDropped = 0
       state.staleDroppedNotes = []
+      state.staleDroppedDelta = 0
       pendingFeedback.clear()
       return enqueueStrict(async () => {
         let lease: any = null
@@ -1177,11 +1205,13 @@ export default Plugin.define({
           state.memoryResetAt = memoryResetAt
           state.staleDropped = 0
           state.staleDroppedNotes = []
+          state.staleDroppedDelta = 0
         } catch (error) {
           state.feedback = previousFeedback
           state.memoryResetAt = previousResetAt
           state.staleDropped = previousStaleDropped
           state.staleDroppedNotes = previousStaleDroppedNotes
+          state.staleDroppedDelta = previousStaleDroppedDelta
           pendingFeedback.clear()
           for (const [key, entry] of previousPending) pendingFeedback.set(key, entry)
           throw error
@@ -2236,6 +2266,7 @@ export default Plugin.define({
             at: Date.now(),
           }
           state.staleDropped = nonNegativeInt(state.staleDropped) + 1
+          state.staleDroppedDelta = nonNegativeInt(state.staleDroppedDelta) + 1
           state.staleDroppedNotes = normalizeStaleDroppedNotes([...state.staleDroppedNotes, entry])
           await persistGlobal()
           log(`stale note dropped in ${sessionID}`)
