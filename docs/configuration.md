@@ -198,11 +198,15 @@ The prompt adapts to presence. With recent desktop/TUI presence (the 90-second
 presence key) or a user message in the last few minutes, it says the person is
 present and tells the agent to confirm before any destructive or irreversible
 action; with no recent presence it keeps the away wording ("do not wait for
-me"). The id mapping is in-memory only and bounded per session; ids are
-generation-tagged, so an id from a previous plugin lifetime (or from before a
-session was evicted from the bounded registry) can never alias a new note. An
-unknown id (the plugin restarted, or another instance delivered the note)
-records nothing and the agent falls back to a distinctive part of the line.
+me"). The id mapping is bounded per session in the issuing instance's memory
+and is also persisted to a bounded shared map in plugin storage (the last 200
+issued ids, each with its session, line and tag), so an id delivered by one
+instance resolves through another instance or after a restart in the same
+session. Ids are generation-tagged, so an id from a previous plugin lifetime
+(or from before a session was evicted from the bounded registry) can never
+alias a new note: resolution always uses the exact id for the exact session.
+An unknown or pruned id records nothing and the agent falls back to a
+distinctive part of the line.
 
 The main agent answers with its own model, session context and tools. The
 `observerModel` setting still applies only to the observer's separate side call;

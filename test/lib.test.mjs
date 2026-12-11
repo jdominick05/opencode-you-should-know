@@ -14,7 +14,9 @@ import {
   hasRecentUserMessage,
   inScope,
   isPersonInputTool,
+  mergeAfkNoteIdEntries,
   normalizeAfkNoteId,
+  normalizeAfkNoteIdEntries,
   memoryEntry,
   memoryEntryKey,
   noteIsStatusNote,
@@ -23,6 +25,7 @@ import {
   noteWasIgnored,
   parseNote,
   pillFor,
+  resolveAfkNoteId,
   redactSecrets,
   snapshotBasedOnAt,
   startBackground,
@@ -269,6 +272,115 @@ test("the AFK note id registry is bounded per session", () => {
   assert.equal(registry.resolve("ses_bounded", "n1-g1"), null, "the oldest id is evicted")
   assert.deepEqual(registry.resolve("ses_bounded", "n2-g1"), note("Second line."))
   assert.deepEqual(registry.resolve("ses_bounded", "n3-g1"), note("Third line."))
+})
+
+test("persisted AFK note id entries normalize, merge and resolve by exact session and id", () => {
+  const stored = {
+    entries: [
+      { id: "N1-G1", sessionID: "ses_one", line: "First kept line.", tag: "Heads up", at: 10 },
+      // A duplicate exact session+id: the newest `at` wins.
+      { id: "n1-g1", sessionID: "ses_one", line: "Stale duplicate line.", tag: "You should know", at: 5 },
+      { id: "n2-g1", sessionID: "ses_one", line: "Second kept line.", tag: "bogus tag", at: 20 },
+      { id: "n1-g2", sessionID: "ses_two", line: "Another session line.", tag: "Heads up", at: 30 },
+      // Invalid entries are dropped, never guessed at.
+      { id: "n9", sessionID: "ses_one", line: "Bare sequence has no generation.", tag: "Heads up", at: 40 },
+      { id: "n3-g1", sessionID: "ses_one", line: "  ", tag: "Heads up", at: 50 },
+      { id: "n4-g1", sessionID: "", line: "No session line.", tag: "Heads up", at: 60 },
+      { id: "n5-g1", line: "Missing session line.", tag: "Heads up", at: 70 },
+      "not an entry",
+      null,
+    ],
+  }
+
+  const normalized = normalizeAfkNoteIdEntries(stored)
+  assert.deepEqual(normalized, [
+    { id: "n1-g1", sessionID: "ses_one", line: "First kept line.", tag: "Heads up", at: 10 },
+    { id: "n2-g1", sessionID: "ses_one", line: "Second kept line.", tag: "You should know", at: 20 },
+    { id: "n1-g2", sessionID: "ses_two", line: "Another session line.", tag: "Heads up", at: 30 },
+  ])
+  // The bare array form loads the same way, and junk loads as an empty map.
+  assert.deepEqual(normalizeAfkNoteIdEntries(stored.entries), normalized)
+  assert.deepEqual(normalizeAfkNoteIdEntries(undefined), [])
+  assert.deepEqual(normalizeAfkNoteIdEntries({ entries: "nope" }), [])
+
+  const merged = mergeAfkNoteIdEntries(stored, {
+    id: "n7-g9",
+    sessionID: "ses_one",
+    line: "Newly issued line.",
+    tag: "Heads up",
+    at: 80,
+  })
+  assert.equal(merged.length, 4, "merging adds the new id without dropping the existing ones")
+  assert.deepEqual(merged.at(-1), {
+    id: "n7-g9",
+    sessionID: "ses_one",
+    line: "Newly issued line.",
+    tag: "Heads up",
+    at: 80,
+  })
+
+  assert.deepEqual(resolveAfkNoteId(merged, "ses_one", "n1-g1"), {
+    line: "First kept line.",
+    tag: "Heads up",
+  })
+  assert.deepEqual(resolveAfkNoteId(merged, "ses_one", "N7-G9"), {
+    line: "Newly issued line.",
+    tag: "Heads up",
+  })
+  // Exact session and exact id only: no cross-session or cross-note fallback.
+  assert.equal(resolveAfkNoteId(merged, "ses_two", "n1-g1"), null)
+  assert.deepEqual(resolveAfkNoteId(merged, "ses_two", "n1-g2"), {
+    line: "Another session line.",
+    tag: "Heads up",
+  })
+  assert.equal(resolveAfkNoteId(merged, "ses_one", "n999-g9"), null)
+  assert.equal(resolveAfkNoteId(merged, "ses_one", "n1"), null, "a bare sequence never resolves")
+  assert.equal(resolveAfkNoteId(merged, "", "n1-g1"), null)
+  assert.equal(resolveAfkNoteId(undefined, "ses_one", "n1-g1"), null)
+})
+
+test("the persisted AFK note id map prunes the oldest ids without aliasing across generations", () => {
+  let entries = []
+  entries = mergeAfkNoteIdEntries(
+    entries,
+    { id: "n1-ga", sessionID: "ses_one", line: "Generation A line.", tag: "Heads up", at: 1 },
+    { max: 2 },
+  )
+  entries = mergeAfkNoteIdEntries(
+    entries,
+    { id: "n1-gb", sessionID: "ses_one", line: "Generation B line.", tag: "You should know", at: 2 },
+    { max: 2 },
+  )
+  // Same sequence number, different generation: both exact ids coexist and
+  // each resolves only its own line.
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-ga"), {
+    line: "Generation A line.",
+    tag: "Heads up",
+  })
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-gb"), {
+    line: "Generation B line.",
+    tag: "You should know",
+  })
+
+  entries = mergeAfkNoteIdEntries(
+    entries,
+    { id: "n2-gb", sessionID: "ses_one", line: "Next generation B line.", tag: "Heads up", at: 3 },
+    { max: 2 },
+  )
+  assert.equal(entries.length, 2, "the persisted map stays bounded")
+  assert.equal(
+    resolveAfkNoteId(entries, "ses_one", "n1-ga"),
+    null,
+    "the pruned oldest id is refused, not aliased to a surviving note",
+  )
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-gb"), {
+    line: "Generation B line.",
+    tag: "You should know",
+  })
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n2-gb"), {
+    line: "Next generation B line.",
+    tag: "Heads up",
+  })
 })
 
 test("hasRecentUserMessage sees only timestamped user messages inside the window", () => {

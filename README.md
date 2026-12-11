@@ -380,11 +380,16 @@ the full cadence.
 With `afk` on, each new note starts one main-agent turn on the session's model.
 That turn uses the agent's own context and tools, can change files or run
 commands, and costs more than the side call. The prompt carries a short note
-id (`note id: n17-g1`, generation-tagged and kept in memory only for that
-session) so the agent can
+id (`note id: n17-g1`, generation-tagged) so the agent can
 pass `{ id }` to `you_should_know_mark_known` / `you_should_know_feedback`
 instead of reproducing the exact line; a distinctive part of the line works
-as `line` too, and typographic punctuation does not need to be exact. When
+as `line` too, and typographic punctuation does not need to be exact. The
+issuing instance keeps the id in memory and also persists it to a bounded
+shared map in plugin storage (the last 200 ids, each with its session, line
+and tag), so another plugin instance — or a restarted one — resolves the
+exact id for the exact session instead of refusing it as unknown. An id that
+is unknown or has been pruned from that bounded map still records nothing;
+retry with `line` then. When
 you appear present (recent desktop/TUI presence or a recent user message),
 the prompt drops the "do not wait for me" wording and tells the agent to
 confirm before destructive or irreversible actions; otherwise it keeps the
