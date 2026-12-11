@@ -644,6 +644,45 @@ test("the AFK prompt asks for mark-known or explicit useful/not-useful feedback"
   assert.equal(plain.includes("undefined"), false)
 })
 
+test("the AFK prompt with an id offers the id or a distinctive part of the line", () => {
+  const prompt = afkPrompt(NOTE, { id: "n17" })
+  assert.match(prompt, /^note id: n17$/m)
+  assert.match(prompt, /\{"id": "n17"\}/)
+  assert.match(prompt, /\{"id": "n17", "verdict": "useful"\}/)
+  assert.match(prompt, /\{"id": "n17", "verdict": "not_useful"\}/)
+  assert.match(prompt, /distinctive part of the line/)
+  assert.match(prompt, /do not need to reproduce typographic punctuation exactly/)
+  // No id means today's exact line/tag JSON is kept.
+  const plain = afkPrompt(NOTE)
+  assert.match(plain, /distinctive part of the line/)
+  assert.match(plain, /"line": "The build writes to the release directory before tests pass\."/)
+  assert.match(plain, /"tag": "Heads up"/)
+  assert.doesNotMatch(plain, /^note id:/m)
+})
+
+test("the AFK prompt away wording keeps do-not-wait and they-are-away guidance", () => {
+  for (const prompt of [afkPrompt(NOTE), afkPrompt(NOTE, { id: "n3" }), afkPrompt(NOTE, { present: false })]) {
+    assert.match(prompt, /while I am away/)
+    assert.match(prompt, /do not wait for me/)
+    assert.match(prompt, /Do not ask the user; they are away\./)
+  }
+})
+
+test("the AFK prompt present wording drops the away guidance and asks to confirm", () => {
+  for (const prompt of [
+    afkPrompt(NOTE, { present: true }),
+    afkPrompt(NOTE, { id: "n17", present: true }),
+  ]) {
+    assert.doesNotMatch(prompt, /do not wait for me/i)
+    assert.doesNotMatch(prompt, /they are away/i)
+    assert.doesNotMatch(prompt, /while I am away/i)
+    assert.match(prompt, /person (appears to be )?present/i)
+    assert.match(prompt, /destructive or irreversible/)
+    assert.match(prompt, /confirm/)
+  }
+  assert.match(afkPrompt(NOTE, { id: "n17", present: true }), /^note id: n17$/m)
+})
+
 test("HTTP calls create, read, cancel and check push devices", async () => {
   const fake = await startFakeApi({ formState: { status: "answered", answer: { action: "know" } } })
   try {

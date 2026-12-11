@@ -362,8 +362,15 @@ the full cadence.
 
 With `afk` on, each new note starts one main-agent turn on the session's model.
 That turn uses the agent's own context and tools, can change files or run
-commands, and costs more than the side call. Turn it off with `/ysk afk off`
-when you are back.
+commands, and costs more than the side call. The prompt carries a short note
+id (`note id: n17`, kept in memory only for that session) so the agent can
+pass `{ id }` to `you_should_know_mark_known` / `you_should_know_feedback`
+instead of reproducing the exact line; a distinctive part of the line works
+as `line` too, and typographic punctuation does not need to be exact. When
+you appear present (recent desktop/TUI presence or a recent user message),
+the prompt drops the "do not wait for me" wording and tells the agent to
+confirm before destructive or irreversible actions; otherwise it keeps the
+away wording. Turn it off with `/ysk afk off` when you are back.
 
 ## Cost
 
@@ -486,6 +493,7 @@ node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
 node scripts/demo-settings.mjs
 node scripts/demo-afk.mjs
+node scripts/demo-afk-id.mjs
 node scripts/demo-note.mjs
 node scripts/demo-memory.mjs
 node scripts/demo-tui.mjs

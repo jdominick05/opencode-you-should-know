@@ -14,7 +14,9 @@ import {
   USEFUL_MAX,
   buildTranscript,
   createChecking,
+  createNoteIdRegistry,
   formatNote,
+  hasRecentUserMessage,
   inScope,
   memoryEntry,
   memoryEntryKey,
@@ -1046,6 +1048,12 @@ export default Plugin.define({
     // were created before their topic was known and must not be restored
     // alongside `known` after a failed write held them for retry.
     const pendingPostKnown = new Map<string, object>()
+    // AFK note ids (#76) live only in this instance's memory: a note delivered
+    // in AFK mode gets a short per-session id (n17) that the prompt hands to
+    // the main agent, and the triage tools resolve it back to the mapped
+    // line/tag. Ids are never persisted; after a restart an id is unknown and
+    // the agent falls back to the line (or a distinctive part of it).
+    const afkNoteIds = createNoteIdRegistry()
 
     const enqueue = (work: () => Promise<void>, label: string): Promise<void> => {
       saveChain = saveChain
@@ -2520,7 +2528,21 @@ export default Plugin.define({
         // observer model still applies only to the side call above.
         if (options.afk) {
           try {
-            await ctx.session.prompt({ sessionID, text: afkPrompt(note) })
+            // Assign the short AFK note id before prompting so the prompt can
+            // carry it (#76). Presence adapts the wording only: recent
+            // desktop/TUI presence (the 90s presence key) or a user message
+            // in the last few minutes means the person is present, so the
+            // away wording is dropped and destructive or irreversible actions
+            // need confirmation first. With no recent presence the current
+            // away wording is kept.
+            const noteId = afkNoteIds.issue(sessionID, note)
+            const present =
+              (await desktopPresent(sessionID)) ||
+              hasRecentUserMessage([...(result.snapshotMessages ?? []), ...laterMessages])
+            await ctx.session.prompt({
+              sessionID,
+              text: afkPrompt(note, { id: noteId || undefined, present }),
+            })
             state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
             await persistGlobal()
             log(`check ${record.checks} in ${sessionID}: AFK delivery (${note.tag})`)
@@ -2733,18 +2755,42 @@ export default Plugin.define({
           editor.add({
             name: "you_should_know_mark_known",
             description:
-              "Record that the person already knows a You should know topic so the side observer does not offer it again.",
+              "Record that the person already knows a You should know topic so the side observer does not offer it again. Pass the short AFK note id (for example n17 from the AFK prompt) as `id`, or the note line (or a distinctive part of it) as `line`.",
             input: {
               type: "object",
               properties: {
-                line: { type: "string", description: "The note line, or a distinctive part of it." },
+                id: {
+                  type: "string",
+                  description:
+                    "Short AFK note id from the prompt, for example n17. Resolves to the mapped note line for this session; an unknown id records nothing.",
+                },
+                line: {
+                  type: "string",
+                  description:
+                    "The note line, or a distinctive part of it. Fallback when no id is given (for example after a plugin restart).",
+                },
               },
-              required: ["line"],
               additionalProperties: false,
             },
             execute: async (input: any, context: any) => {
+              const rawId = String(input?.id ?? "").trim()
               const line = String(input?.line ?? "").trim()
-              if (!line) return { content: "Nothing to record." }
+              if (!rawId && !line) {
+                return {
+                  content:
+                    "Nothing to record. Pass a note id (such as n17) or a distinctive part of the note line.",
+                }
+              }
+              if (rawId) {
+                const resolved = afkNoteIds.resolve(context?.sessionID, rawId)
+                if (!resolved) {
+                  return {
+                    content: `Unknown note id ${JSON.stringify(rawId)} for this session; nothing was recorded. Pass the id from the AFK prompt, or a distinctive part of the note line as "line" instead.`,
+                  }
+                }
+                await markKnownLine(resolved.line, context?.sessionID)
+                return { content: `Noted as known: ${resolved.line}` }
+              }
               await markKnownLine(line, context?.sessionID)
               return { content: `Noted as known: ${line}` }
             },
@@ -2753,11 +2799,20 @@ export default Plugin.define({
           editor.add({
             name: "you_should_know_feedback",
             description:
-              "Record whether a You should know note was useful so the side observer prefers or avoids similar notes.",
+              "Record whether a You should know note was useful so the side observer prefers or avoids similar notes. Pass the short AFK note id (for example n17 from the AFK prompt) as `id`, or the note line (or a distinctive part of it) as `line`.",
             input: {
               type: "object",
               properties: {
-                line: { type: "string", description: "The note line, or a distinctive part of it." },
+                id: {
+                  type: "string",
+                  description:
+                    "Short AFK note id from the prompt, for example n17. Resolves to the mapped note line/tag for this session; an unknown id records nothing.",
+                },
+                line: {
+                  type: "string",
+                  description:
+                    "The note line, or a distinctive part of it. Fallback when no id is given (for example after a plugin restart).",
+                },
                 verdict: {
                   type: "string",
                   enum: ["useful", "not_useful", "known_useful"],
@@ -2767,17 +2822,36 @@ export default Plugin.define({
                 tag: {
                   type: "string",
                   enum: [TAG_YOU_SHOULD_KNOW, TAG_HEADS_UP],
-                  description: "The note tag, so the example keeps its label.",
+                  description: "The note tag, so the example keeps its label. Optional when `id` is given: the mapped tag is used.",
                 },
               },
-              required: ["line", "verdict"],
+              required: ["verdict"],
               additionalProperties: false,
             },
             execute: async (input: any, context: any) => {
-              const line = String(input?.line ?? "").trim()
-              if (!line) return { content: "Nothing to record." }
+              const rawId = String(input?.id ?? "").trim()
+              let line = String(input?.line ?? "").trim()
+              let tag = input?.tag
+              if (!rawId && !line) {
+                return {
+                  content:
+                    "Nothing to record. Pass a note id (such as n17) or a distinctive part of the note line.",
+                }
+              }
+              if (rawId) {
+                const resolved = afkNoteIds.resolve(context?.sessionID, rawId)
+                if (!resolved) {
+                  return {
+                    content: `Unknown note id ${JSON.stringify(rawId)} for this session; nothing was recorded. Pass the id from the AFK prompt, or a distinctive part of the note line as "line" instead.`,
+                  }
+                }
+                // The mapped line/tag win over anything the agent passed
+                // alongside the id, so the example keeps its correct label.
+                line = resolved.line
+                tag = resolved.tag
+              }
               if (input?.verdict === "known_useful") {
-                const recorded = await recordKnownUseful(line, input?.tag, context?.sessionID)
+                const recorded = await recordKnownUseful(line, tag, context?.sessionID)
                 return {
                   content: recorded
                     ? `Recorded known_useful: ${line}`
@@ -2788,7 +2862,7 @@ export default Plugin.define({
               if (!verdict) {
                 return { content: "Verdict must be useful, not_useful or known_useful." }
               }
-              const recorded = await recordFeedback(line, verdict, input?.tag)
+              const recorded = await recordFeedback(line, verdict, tag)
               return {
                 content: recorded
                   ? `Recorded ${verdict}: ${line}`

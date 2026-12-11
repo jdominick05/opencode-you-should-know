@@ -8,9 +8,12 @@ import {
   buildTranscript,
   clipText,
   createChecking,
+  createNoteIdRegistry,
   formatNote,
   formatNoteBasis,
+  hasRecentUserMessage,
   inScope,
+  normalizeAfkNoteId,
   memoryEntry,
   memoryEntryKey,
   noteIsStatusNote,
@@ -163,6 +166,84 @@ test("snapshotBasedOnAt is undefined when no message carries a timestamp", () =>
   assert.equal(snapshotBasedOnAt([{ time: { created: Number.NaN } }]), undefined)
   assert.equal(snapshotBasedOnAt(null), undefined)
   assert.equal(snapshotBasedOnAt(undefined), undefined)
+})
+
+test("normalizeAfkNoteId canonicalizes usable ids and refuses the rest", () => {
+  assert.equal(normalizeAfkNoteId("n17"), "n17")
+  assert.equal(normalizeAfkNoteId("N17"), "n17")
+  assert.equal(normalizeAfkNoteId("  n007 "), "n7")
+  assert.equal(normalizeAfkNoteId("17"), "n17")
+  assert.equal(normalizeAfkNoteId(17), "n17")
+  assert.equal(normalizeAfkNoteId(""), "")
+  assert.equal(normalizeAfkNoteId("n"), "")
+  assert.equal(normalizeAfkNoteId("n0"), "")
+  assert.equal(normalizeAfkNoteId("note-1"), "")
+  assert.equal(normalizeAfkNoteId(null), "")
+  assert.equal(normalizeAfkNoteId(undefined), "")
+})
+
+test("the AFK note id registry issues per-session ids and resolves line/tag", () => {
+  const registry = createNoteIdRegistry()
+  const first = { line: "Rotate the signing key before the release.", tag: "Heads up" }
+  const second = { line: "The artifact is written before tests pass.", tag: "You should know" }
+
+  assert.equal(registry.issue("ses_one", first), "n1")
+  assert.equal(registry.issue("ses_one", second), "n2")
+  // Each session counts independently.
+  assert.equal(registry.issue("ses_two", second), "n1")
+
+  assert.deepEqual(registry.resolve("ses_one", "n1"), first)
+  assert.deepEqual(registry.resolve("ses_one", "N2"), second)
+  assert.deepEqual(registry.resolve("ses_one", 2), second)
+  // The same id in another session resolves to that session's note, not this one.
+  assert.deepEqual(registry.resolve("ses_two", "n1"), second)
+  assert.equal(registry.resolve("ses_two", "n2"), null)
+  assert.equal(registry.resolve("ses_one", "n999"), null)
+  assert.equal(registry.resolve("ses_one", "bogus"), null)
+  assert.equal(registry.has("ses_one", "n1"), true)
+  assert.equal(registry.has("ses_one", "n999"), false)
+
+  // Resolved entries are copies: mutating one cannot corrupt the map.
+  const resolved = registry.resolve("ses_one", "n1")
+  resolved.line = "Tampered."
+  assert.equal(registry.resolve("ses_one", "n1")?.line, first.line)
+
+  // An empty line issues no id and stores nothing.
+  assert.equal(registry.issue("ses_one", { line: "  ", tag: "Heads up" }), "")
+  assert.equal(registry.issue("ses_one", second), "n3", "the counter only advances on a stored note")
+})
+
+test("the AFK note id registry is bounded per session", () => {
+  const registry = createNoteIdRegistry({ maxPerSession: 2 })
+  const note = (line) => ({ line, tag: "You should know" })
+  assert.equal(registry.issue("ses_bounded", note("First line.")), "n1")
+  assert.equal(registry.issue("ses_bounded", note("Second line.")), "n2")
+  assert.equal(registry.issue("ses_bounded", note("Third line.")), "n3")
+  assert.equal(registry.resolve("ses_bounded", "n1"), null, "the oldest id is evicted")
+  assert.deepEqual(registry.resolve("ses_bounded", "n2"), note("Second line."))
+  assert.deepEqual(registry.resolve("ses_bounded", "n3"), note("Third line."))
+})
+
+test("hasRecentUserMessage sees only timestamped user messages inside the window", () => {
+  const now = Date.UTC(2026, 11, 11, 12, 0, 0)
+  const userAt = (ms) => ({ type: "user", text: "Continue.", time: { created: ms } })
+  const assistantAt = (ms) => ({ type: "assistant", time: { created: ms } })
+
+  assert.equal(hasRecentUserMessage([assistantAt(now - 60_000), userAt(now - 30_000)], now), true)
+  assert.equal(hasRecentUserMessage([userAt(now - 6 * 60_000)], now), false)
+  assert.equal(hasRecentUserMessage([userAt(now - 30_000), assistantAt(now)], now), true)
+  assert.equal(hasRecentUserMessage([assistantAt(now - 1_000)], now), false)
+  // Untouched shapes prove nothing: no timestamp, no usable timestamp, no array.
+  assert.equal(hasRecentUserMessage([{ type: "user", text: "Continue." }], now), false)
+  assert.equal(hasRecentUserMessage([{ type: "user", time: { created: "soon" } }], now), false)
+  assert.equal(hasRecentUserMessage([], now), false)
+  assert.equal(hasRecentUserMessage(null, now), false)
+  assert.equal(hasRecentUserMessage(undefined, now), false)
+  // The role spellings a host adapter may use count too.
+  assert.equal(hasRecentUserMessage([{ role: "user", timestamp: now - 1_000 }], now), true)
+  assert.equal(hasRecentUserMessage([{ info: { role: "user" }, createdAt: now - 1_000 }], now), true)
+  // A custom window narrows the judgement.
+  assert.equal(hasRecentUserMessage([userAt(now - 30_000)], now, 10_000), false)
 })
 
 test("transcript includes user, assistant text, and tools", () => {

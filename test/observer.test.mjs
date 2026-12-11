@@ -1817,6 +1817,206 @@ test("mark_known after an AFK prompt moves the line from seen to known", async (
   }
 })
 
+test("the AFK prompt carries a note id and mark_known resolves it without a line", async () => {
+  const sessionID = "ses_afk_id_known"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the seen line")
+
+    const text = state.prompts[0].text
+    assert.match(text, /^note id: n1$/m)
+    const id = text.match(/note id: (n\d+)/)?.[1]
+    assert.equal(id, "n1")
+
+    const result = await state.tools.you_should_know_mark_known.execute({ id }, { sessionID })
+    assert.match(result.content, new RegExp(`Noted as known: ${NOTE_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
+    await until(() => storedLines(storage, "known").includes(NOTE_LINE), "the known line")
+    assert.equal(
+      storedLines(storage, "seen").some((line) => line === NOTE_LINE),
+      false,
+      "mark_known by id must remove the mapped line from seen",
+    )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("feedback by AFK id resolves the mapped line and preserves its tag", async () => {
+  const sessionID = "ses_afk_id_feedback"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    const id = state.prompts[0].text.match(/note id: (n\d+)/)?.[1]
+    assert.ok(id, "the AFK prompt must carry a note id")
+
+    const tool = state.tools.you_should_know_feedback
+    const useful = await tool.execute({ id, verdict: "useful" }, { sessionID })
+    assert.match(useful.content, /Recorded useful:/)
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      "the useful example with the mapped tag",
+    )
+
+    await tool.execute({ id, verdict: "not_useful" }, { sessionID })
+    await until(
+      () => storedLines(storage, "dismissed").includes(`Heads up: ${NOTE_LINE}`),
+      "the dismissed example with the mapped tag",
+    )
+    assert.deepEqual(storedLines(storage, "useful"), [])
+
+    const knownUseful = await tool.execute({ id, verdict: "known_useful" }, { sessionID })
+    assert.match(knownUseful.content, /Recorded known_useful:/)
+    await until(() => storedLines(storage, "known").includes(NOTE_LINE), "the known line")
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      "the known_useful example coexisting with known",
+    )
+    assert.deepEqual(storedLines(storage, "dismissed"), [])
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("an unknown AFK note id is refused by both tools and records nothing", async () => {
+  const sessionID = "ses_afk_id_unknown"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    await until(() => storedLines(storage, "seen").includes(NOTE_LINE), "the seen line")
+    await until(
+      async () => (await state.rpc.status({ sessionID })).checking === false,
+      "the AFK check to finish",
+    )
+    const before = clone(storage.values.get("state") ?? {})
+
+    const known = await state.tools.you_should_know_mark_known.execute({ id: "n999" }, { sessionID })
+    assert.match(known.content, /Unknown note id "n999"/)
+    assert.match(known.content, /nothing was recorded/)
+    const feedback = await state.tools.you_should_know_feedback.execute(
+      { id: "n999", verdict: "useful" },
+      { sessionID },
+    )
+    assert.match(feedback.content, /Unknown note id "n999"/)
+    assert.match(feedback.content, /nothing was recorded/)
+
+    const neither = await state.tools.you_should_know_mark_known.execute({}, { sessionID })
+    assert.match(neither.content, /Nothing to record/)
+    const neitherFeedback = await state.tools.you_should_know_feedback.execute(
+      { verdict: "useful" },
+      { sessionID },
+    )
+    assert.match(neitherFeedback.content, /Nothing to record/)
+
+    const after = storage.values.get("state") ?? {}
+    assert.deepEqual(after.known ?? [], before.known ?? [])
+    assert.deepEqual(after.feedback ?? [], before.feedback ?? [])
+    assert.deepEqual(storedLines(storage, "useful"), [])
+
+    // The line fallback still records after an unknown-id refusal.
+    await state.tools.you_should_know_feedback.execute(
+      { line: NOTE_LINE, verdict: "useful", tag: "Heads up" },
+      { sessionID },
+    )
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      "the line-fallback useful example",
+    )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the AFK prompt keeps the away wording without recent presence", async () => {
+  const sessionID = "ses_afk_away_wording"
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    const text = state.prompts[0].text
+    assert.match(text, /^note id: n1$/m)
+    assert.match(text, /do not wait for me/)
+    assert.match(text, /they are away/)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the AFK prompt drops the away wording with recent desktop presence", async () => {
+  const sessionID = "ses_afk_present_desktop"
+  const { ctx, state, storage } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.rpc.presence({ sessionID })
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    const text = state.prompts[0].text
+    assert.match(text, /^note id: n1$/m)
+    assert.doesNotMatch(text, /do not wait for me/i)
+    assert.doesNotMatch(text, /they are away/i)
+    assert.match(text, /present/)
+    assert.match(text, /destructive or irreversible/)
+    assert.match(text, /confirm/)
+    assert.equal(desktopRecord(storage, sessionID), undefined, "AFK still prompts instead of storing a desktop note")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("the AFK prompt drops the away wording with a recent user message", async () => {
+  const sessionID = "ses_afk_present_user"
+  const { ctx, state } = makeContext({
+    options: { every: 2, minMessages: 2, afk: true },
+    initialMessages: [
+      ...assistantMessages(8),
+      { type: "user", text: "Please continue.", time: { created: Date.now() } },
+    ],
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    const text = state.prompts[0].text
+    assert.match(text, /^note id: n1$/m)
+    assert.doesNotMatch(text, /do not wait for me/i)
+    assert.doesNotMatch(text, /they are away/i)
+    assert.match(text, /present/)
+    assert.match(text, /destructive or irreversible/)
+    assert.match(text, /confirm/)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
 test("a desktop note is stored in plugin storage with no synthetic note or form", async () => {
   const sessionID = "ses_desktop_store"
   const { ctx, state, storage } = makeContext({

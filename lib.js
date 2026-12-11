@@ -18,6 +18,15 @@ export const USEFUL_MAX = 12
 export const DISMISSED_MAX = 12
 export const MEMORY_ENTRY_CHARS = 120
 export const SESSIONS_MAX = 200
+// AFK note ids (#76): short per-session ids (`n17`) handed to the main agent
+// in the AFK prompt so it can pass an id instead of reproducing the exact
+// note line. The id → { line, tag } map is in-memory only and bounded per
+// session; ids are never persisted, and the line/distinctive-part fallback
+// covers a plugin restart.
+export const AFK_NOTE_IDS_MAX = 50
+// A user message this recent counts as the person being present for the
+// AFK prompt wording (#76), alongside the 90-second desktop/TUI presence key.
+export const RECENT_USER_MESSAGE_MS = 5 * 60_000
 // Transcript fidelity budgets (#80). The most recent tool calls keep a larger
 // input and a short tail of their output; older calls keep the historic
 // 400-character input budget and no output. Each rendered message is capped
@@ -499,6 +508,128 @@ export function formatNoteBasis(note) {
   } catch {
     return ""
   }
+}
+
+/**
+ * Normalize an AFK note id to its canonical form (`n17`), or an empty string
+ * when the value is not a usable id. The `n` prefix and letter case are
+ * optional (`17`, `N17` and `n017` all normalize to `n17`); zero and
+ * non-numeric values are refused.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function normalizeAfkNoteId(value) {
+  const text = String(value ?? "").trim().toLowerCase()
+  const match = /^n?(\d+)$/.exec(text)
+  if (!match) return ""
+  const number = Number(match[1])
+  return Number.isSafeInteger(number) && number > 0 ? `n${number}` : ""
+}
+
+/**
+ * Bounded in-memory registry of AFK note ids, scoped per session. `issue`
+ * assigns the next short id (`n1`, `n2`, …) for a session and remembers the
+ * note's `{ line, tag }`; `resolve` maps an id handed back by the main agent
+ * (as `{ id }` to `you_should_know_mark_known` / `you_should_know_feedback`)
+ * to that line/tag, or returns null for an unknown id. Nothing is persisted:
+ * after a restart every id is unknown and the agent falls back to passing
+ * the line (or a distinctive part of it). Each session keeps at most
+ * `options.maxPerSession` ids (the oldest are evicted), and the registry
+ * keeps at most `options.maxSessions` sessions (the oldest session is
+ * evicted whole).
+ *
+ * @param {{ maxPerSession?: number, maxSessions?: number }} [options]
+ */
+export function createNoteIdRegistry(options = {}) {
+  const positiveInt = (value, fallback) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0
+      ? Math.max(1, Math.round(value))
+      : fallback
+  const maxPerSession = positiveInt(options.maxPerSession, AFK_NOTE_IDS_MAX)
+  const maxSessions = positiveInt(options.maxSessions, SESSIONS_MAX)
+  // sessionID -> { next: number, notes: Map<string, { line: string, tag: string }> }
+  const sessions = new Map()
+  const keyOf = (sessionID) => String(sessionID ?? "")
+
+  function bucketFor(sessionID) {
+    const key = keyOf(sessionID)
+    let bucket = sessions.get(key)
+    if (bucket) {
+      // Refresh recency so the bounded session eviction drops the stalest.
+      sessions.delete(key)
+      sessions.set(key, bucket)
+      return bucket
+    }
+    bucket = { next: 0, notes: new Map() }
+    sessions.set(key, bucket)
+    while (sessions.size > maxSessions) {
+      const oldest = sessions.keys().next().value
+      if (typeof oldest !== "string") break
+      sessions.delete(oldest)
+    }
+    return bucket
+  }
+
+  function resolve(sessionID, id) {
+    const normalized = normalizeAfkNoteId(id)
+    if (!normalized) return null
+    const entry = sessions.get(keyOf(sessionID))?.notes.get(normalized)
+    return entry ? { line: entry.line, tag: entry.tag } : null
+  }
+
+  return {
+    issue(sessionID, note) {
+      const line = String(note?.line ?? "").trim()
+      if (!line) return ""
+      const tag = note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
+      const bucket = bucketFor(sessionID)
+      bucket.next += 1
+      const id = `n${bucket.next}`
+      bucket.notes.set(id, { line, tag })
+      while (bucket.notes.size > maxPerSession) {
+        const oldest = bucket.notes.keys().next().value
+        if (typeof oldest !== "string") break
+        bucket.notes.delete(oldest)
+      }
+      return id
+    },
+    resolve,
+    has(sessionID, id) {
+      return resolve(sessionID, id) !== null
+    },
+  }
+}
+
+/**
+ * Whether the session shows the person present recently: a user message
+ * timestamped within `windowMs` of `now` (default `RECENT_USER_MESSAGE_MS`,
+ * a few minutes). Messages without a usable timestamp prove nothing and do
+ * not count, so an untimestamped history keeps the away wording; the
+ * desktop/TUI presence heartbeat is the other presence signal.
+ *
+ * @param {Array<any>} messages
+ * @param {number} [now]
+ * @param {number} [windowMs]
+ * @returns {boolean}
+ */
+export function hasRecentUserMessage(messages, now = Date.now(), windowMs = RECENT_USER_MESSAGE_MS) {
+  if (!Array.isArray(messages)) return false
+  const at = typeof now === "number" && Number.isFinite(now) ? now : Date.now()
+  const window =
+    typeof windowMs === "number" && Number.isFinite(windowMs) && windowMs >= 0
+      ? windowMs
+      : RECENT_USER_MESSAGE_MS
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (!message || typeof message !== "object") continue
+    const isUser =
+      message.type === "user" || message.role === "user" || message.info?.role === "user"
+    if (!isUser) continue
+    const timestamp = messageTimestamp(message)
+    if (timestamp !== undefined && timestamp >= at - window) return true
+  }
+  return false
 }
 
 /**
