@@ -36,6 +36,11 @@ export const TOOL_INPUT_CHARS = 400
 export const RECENT_TOOL_INPUT_CHARS = 3000
 export const RECENT_TOOL_COUNT = 5
 export const TOOL_OUTPUT_TAIL_CHARS = 400
+// Person-input tool answers (#121): the person's own decisions are rendered
+// even when the tool call is older than the recent window, capped at the same
+// 400-character budget as a tool output tail so the exemption cannot grow
+// the transcript without bound.
+export const PERSON_ANSWER_CHARS = 400
 export const MESSAGE_HEAD_CHARS = 1200
 export const MESSAGE_TAIL_CHARS = 800
 export const NEWEST_MESSAGE_HEAD_CHARS = 1800
@@ -856,6 +861,45 @@ function toolOutputText(part) {
   return ""
 }
 
+// Tool names whose output carries the person's own input — a question or
+// form answer, a permission reply, an approval, a confirmation (#120, grouped
+// in #121). Matching is by whole token after splitting camelCase and every
+// non-alphanumeric separator, so namespaced spellings (`opencode.question`,
+// `mcp:ask-user`, `permission_request`, `askUser`) match while look-alikes
+// (`inform`, `format`, `task`) do not.
+const PERSON_INPUT_TOOL_TOKENS = new Set([
+  "question",
+  "ask",
+  "form",
+  "permission",
+  "approval",
+  "confirm",
+  // Compact spellings with no separator to split on.
+  "askuser",
+  "askquestion",
+  "userquestion",
+])
+
+/**
+ * Whether a tool name carries the person's own input, so its output is a
+ * recorded decision rather than ordinary tool output. Pure and total: any
+ * non-string or empty value is false.
+ *
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isPersonInputTool(name) {
+  const text = String(name ?? "")
+  if (!text.trim()) return false
+  const tokens = text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  return tokens.some((token) => PERSON_INPUT_TOOL_TOKENS.has(token))
+}
+
 function stringifyToolInput(input) {
   if (input === undefined) return ""
   try {
@@ -878,7 +922,11 @@ function capMessageBody(body, headChars, tailChars) {
  *
  * Text and tool parts keep their interleaved order. The most recent
  * `RECENT_TOOL_COUNT` tool calls get the larger input budget and a tail of
- * their output; older calls keep the 400-character input budget. Tool inputs
+ * their output; older calls keep the 400-character input budget. Person-input
+ * tools (`isPersonInputTool`, #121) are the exception: their output is the
+ * person's own decision, so it renders as `[person answered] ...` at any age,
+ * capped at `PERSON_ANSWER_CHARS`, while a normal older tool's output stays
+ * omitted. Tool inputs
  * and outputs are passed through `redactSecrets` before any truncation. Every
  * rendered message is capped (head + tail, newest slightly larger) before
  * the global `maxChars` head/tail cut, whose behavior is unchanged.
@@ -936,7 +984,19 @@ export function buildTranscript(messages, options = {}) {
           parts.push(
             `[tool ${part.tool}] ${truncateWithMarker(redactSecrets(stringifyToolInput(input)), budget)}`,
           )
-          if (recent) {
+          if (isPersonInputTool(part.tool)) {
+            // The person's decision, at any age: rendering it only inside
+            // the recent window let five later tool calls erase it while
+            // the question stayed (#120). Head-capped because the chosen
+            // label comes first; redacted and marked like every other
+            // truncation, and never duplicated as an output tail.
+            const answer = toolOutputText(part).trim()
+            if (answer) {
+              parts.push(
+                `[person answered] ${truncateWithMarker(redactSecrets(answer), PERSON_ANSWER_CHARS)}`,
+              )
+            }
+          } else if (recent) {
             const tail = toolOutputTail(redactSecrets(toolOutputText(part)))
             if (tail) parts.push(`[tool ${part.tool} output, tail] ${tail}`)
           }

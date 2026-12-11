@@ -40,6 +40,7 @@ jobs:
       - run: node scripts/demo-stale.mjs
       - run: node scripts/demo-based-on.mjs
       - run: node scripts/demo-good-catch.mjs
+      - run: node scripts/demo-context.mjs
       - run: node tools/docs-check.mjs
       - run: node tools/docs-check.mjs --self-test
       - run: node tools/pr-ready.mjs --self-test

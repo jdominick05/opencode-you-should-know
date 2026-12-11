@@ -20,6 +20,7 @@
 | Stale demo | `scripts/demo-stale.mjs` | Fresh delivered → status dropped → still-open delivered → caveat delivered on merge and on fix → memory/reset |
 | Based-on demo | `scripts/demo-based-on.mjs` | Snapshot timestamp → synthetic note and metadata → AFK prompt → no-timestamp note with no basis |
 | Good-catch demo | `scripts/demo-good-catch.mjs` | Older verdict → known_useful (known + useful coexist) → plain known differs → prompt views → `/ysk memory` |
+| Context demo | `scripts/demo-context.mjs` | Person answer after 10 more tool calls → old normal output omitted → consumer pin vs dependency main keep their repos → prompt guidance |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
 The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
@@ -147,7 +148,15 @@ order within an assistant message. For the most recent five tool calls it
 also appends a short tail of the tool outcome right after the input line,
 marked `[tool <name> output, tail]` (the completed call's `state.output`, or
 `state.error` for a failed call), so status lines, exit codes and errors
-survive; older tool calls show no output. The most recent five tool inputs
+survive; older tool calls show no output. Person-input tools are the
+exception (#121, grouping #120): `isPersonInputTool` in `lib.js` recognises
+`question`, `ask`, `form`, `permission`, `approval` and `confirm` by whole
+token, including namespaced and camelCase spellings (`opencode.question`,
+`mcp:ask-user`, `askUser`), and such a call's output — the person's own
+decision — always renders as `[person answered] ...`, head-capped at 400
+characters with the usual omission marker, whatever its age. A normal older
+tool's output stays omitted, and a person answer is never duplicated as an
+output tail. The most recent five tool inputs
 get a 3000-character budget; older inputs keep the historic 400-character
 budget. Any input truncation is always marked with the exact count,
 `[... N chars omitted]`, as is a truncated output tail.
@@ -184,6 +193,30 @@ observer not to raise a risk, gap, or caveat the assistant already explicitly
 stated or planned to handle, unless the transcript shows the plan was
 dropped, contradicted, or forgotten — and to be able to quote the assistant
 line showing that before emitting such a note.
+
+Two further prompt blocks guard the observer's context fidelity (#121):
+
+- **Person decisions are authoritative.** Lines marked `[person answered]`
+  are the person's own answers through a question, form, permission,
+  approval or confirmation tool. The prompt forbids claiming the person did
+  not decide, approve or answer something the transcript shows they answered,
+  and forbids contradicting a recorded decision.
+- **Repository revisions (#119).** Before calling evidence stale, the
+  observer must verify both SHAs are from the same repository and the same
+  line of history; a consumer repository's pinned dependency revision is
+  what its build uses, so a dependency's `main` moving does not invalidate
+  the consumer's gate; and an A/B comparison is stale only if its two sides
+  differ by more than the change under test — an absolute number measured
+  at another revision is not evidence of staleness by itself.
+
+The repository guidance is prompt-only: there is no extracted
+`repo@sha` table. A bare SHA in a tool output (for example a
+`git rev-parse` result) does not reliably name its repository on its own —
+the `-C <path>`, worktree or `--repo` context lives in a separate input —
+so a guessed table could misattribute a SHA, which is worse than none. The
+transcript instead preserves the text and tool lines that name the
+repository beside each SHA, and the prompt tells the observer to keep each
+SHA attached to the repository the transcript names for it.
 
 ## Why `resume: false`
 
