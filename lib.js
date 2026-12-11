@@ -18,14 +18,16 @@ export const USEFUL_MAX = 12
 export const DISMISSED_MAX = 12
 export const MEMORY_ENTRY_CHARS = 120
 export const SESSIONS_MAX = 200
-// AFK note ids (#76, #127): short generation-tagged ids (`n17-g1`) handed to
-// the main agent in the AFK prompt so it can pass an id instead of reproducing
-// the exact note line. The issuing instance keeps its id → { line, tag } map
-// in memory (bounded per session, never aliasing across generations); the
-// server also persists each issued id to a bounded shared map (`{ id,
-// sessionID, line, tag, at }`, last 200 entries) so another instance, or a
-// restarted one, resolves an id it did not issue. The line/distinctive-part
-// fallback remains for unknown or pruned ids.
+// AFK note ids (#76, #127, #135): short generation-tagged ids (`n17-g1`)
+// handed to the main agent in the AFK prompt so it can pass an id instead of
+// reproducing the exact note line. The issuing instance keeps its
+// id → { line, tag } map in memory (bounded per session, never aliasing
+// across generations); the server also persists each issued id to a bounded
+// shared map (`{ id, sessionID, key, tag, at }`, last 200 entries) where
+// `key` is a SHA-256 hex of the normalized note line — no note text — so
+// another instance, or a restarted one, resolves an id it did not issue by
+// finding the line in the bounded `seen` list whose hash matches. The
+// line/distinctive-part fallback remains for unknown or pruned ids.
 export const AFK_NOTE_IDS_MAX = 50
 export const AFK_NOTE_IDS_PERSISTED_MAX = 200
 // A user message this recent counts as the person being present for the
@@ -656,27 +658,53 @@ export function createNoteIdRegistry(options = {}) {
 }
 
 /**
- * One persisted AFK note-id entry (`{ id, sessionID, line, tag, at }`), or
+ * One persisted AFK note-id entry (`{ id, sessionID, key, tag, at }`), or
  * null when the value cannot name an issued note. The id must normalize to a
- * generation-tagged id, the session and line must be non-empty strings, and
- * an unknown tag reads as `You should know` (the same coercion the registry
- * applies). A missing or invalid `at` reads as 0, which prunes first.
+ * generation-tagged id, the session must be a non-empty string, and `key`
+ * must be a SHA-256 hex digest (64 lowercase hex characters) of the
+ * normalized note line — the map carries no note text (#135).
+ *
+ * Legacy migration: a pre-#135 entry with a `line` and no usable `key` is
+ * sanitized when the caller supplies `keyForLine` (the server's
+ * `node:crypto` hash of the normalized line): the key is computed from the
+ * legacy line, the line is dropped, and `id`/`sessionID`/`tag`/`at` are
+ * kept — so the sanitized entry can be written back and the sensitive text
+ * leaves shared storage instead of surviving until pruned. Without a
+ * `keyForLine` a legacy entry cannot be hashed here (this pure module has
+ * no Node-only imports) and is dropped rather than kept unkeyed; a legacy
+ * entry with no usable line and no key is likewise dropped. An entry with
+ * both a valid `key` and a stray `line` keeps only the key. An unknown tag
+ * reads as `You should know` (the same coercion the registry applies). A
+ * missing or invalid `at` reads as 0, which prunes first.
  *
  * @param {unknown} value
- * @returns {{ id: string, sessionID: string, line: string, tag: string, at: number } | null}
+ * @param {((line: string) => string) | undefined} [keyForLine]
+ * @returns {{ id: string, sessionID: string, key: string, tag: string, at: number } | null}
  */
-function readAfkNoteIdEntry(value) {
+function readAfkNoteIdEntry(value, keyForLine) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const id = normalizeAfkNoteId(value.id)
   const sessionID = typeof value.sessionID === "string" ? value.sessionID.trim() : ""
-  const line = typeof value.line === "string" ? value.line.trim() : ""
-  if (!id || !sessionID || !line) return null
+  if (!id || !sessionID) return null
+  let key = typeof value.key === "string" ? value.key.trim().toLowerCase() : ""
+  if (!/^[0-9a-f]{64}$/.test(key)) {
+    const line = typeof value.line === "string" ? value.line.trim() : ""
+    if (!line || typeof keyForLine !== "function") return null
+    let candidate
+    try {
+      candidate = keyForLine(line)
+    } catch {
+      return null
+    }
+    key = typeof candidate === "string" ? candidate.trim().toLowerCase() : ""
+    if (!/^[0-9a-f]{64}$/.test(key)) return null
+  }
   const tag = value.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW
   const at =
     typeof value.at === "number" && Number.isFinite(value.at)
       ? Math.max(0, Math.round(value.at))
       : 0
-  return { id, sessionID, line, tag, at }
+  return { id, sessionID, key, tag, at }
 }
 
 function afkNoteIdList(value) {
@@ -695,17 +723,20 @@ function afkNoteIdList(value) {
  * failing. Pruned ids are simply absent: they never resolve to another note.
  *
  * @param {unknown} value
- * @param {{ max?: number }} [options]
- * @returns {Array<{ id: string, sessionID: string, line: string, tag: string, at: number }>}
+ * @param {{ max?: number, keyForLine?: (line: string) => string }} [options]
+ *   `keyForLine` migrates legacy `{ line }` entries to `{ key }` (#135);
+ *   without it legacy entries are dropped.
+ * @returns {Array<{ id: string, sessionID: string, key: string, tag: string, at: number }>}
  */
 export function normalizeAfkNoteIdEntries(value, options = {}) {
   const max =
     typeof options?.max === "number" && Number.isFinite(options.max) && options.max > 0
       ? Math.max(1, Math.round(options.max))
       : AFK_NOTE_IDS_PERSISTED_MAX
+  const keyForLine = typeof options?.keyForLine === "function" ? options.keyForLine : undefined
   const byKey = new Map()
   for (const item of afkNoteIdList(value)) {
-    const entry = readAfkNoteIdEntry(item)
+    const entry = readAfkNoteIdEntry(item, keyForLine)
     if (!entry) continue
     const key = `${entry.sessionID}\u0000${entry.id}`
     const previous = byKey.get(key)
@@ -732,8 +763,10 @@ export function normalizeAfkNoteIdEntries(value, options = {}) {
  *
  * @param {unknown} existing
  * @param {unknown} incoming one entry or an array of entries
- * @param {{ max?: number }} [options]
- * @returns {Array<{ id: string, sessionID: string, line: string, tag: string, at: number }>}
+ * @param {{ max?: number, keyForLine?: (line: string) => string }} [options]
+ *   `keyForLine` migrates legacy `{ line }` entries in `existing` (#135), so
+ *   a write that merges against an old-format map rewrites it sanitized.
+ * @returns {Array<{ id: string, sessionID: string, key: string, tag: string, at: number }>}
  */
 export function mergeAfkNoteIdEntries(existing, incoming, options = {}) {
   const additions = Array.isArray(incoming) ? incoming : [incoming]
@@ -741,26 +774,66 @@ export function mergeAfkNoteIdEntries(existing, incoming, options = {}) {
 }
 
 /**
- * Resolve a generation-tagged AFK note id against a persisted map by exact
- * session and exact (normalized) id, returning the mapped `{ line, tag }` or
- * null. There is deliberately no fallback to a different note: an unknown,
- * pruned, bare-sequence, or other-session id is null and the caller records
- * nothing. No generation check against the current registry applies here —
- * the exact id (generation included) is the key, which is what stops a
+ * The persisted AFK note-id entry for an exact session and exact
+ * (normalized) id, or null. There is deliberately no fallback to a
+ * different note: an unknown, pruned, bare-sequence, or other-session id
+ * is null. No generation check against the current registry applies here
+ * — the exact id (generation included) is the key, which is what stops a
  * restarted registry's reused sequence number from aliasing this entry.
+ * The entry carries only the hash `key`, never the note line (#135).
  *
  * @param {unknown} value the persisted map (array or `{ entries }`)
  * @param {unknown} sessionID
  * @param {unknown} id
- * @returns {{ line: string, tag: string } | null}
+ * @param {((line: string) => string) | undefined} [keyForLine] migrates a
+ *   legacy `{ line }` entry for this id to its hash key (#135)
+ * @returns {{ id: string, sessionID: string, key: string, tag: string, at: number } | null}
  */
-export function resolveAfkNoteId(value, sessionID, id) {
+export function resolveAfkNoteIdEntry(value, sessionID, id, keyForLine) {
   const normalized = normalizeAfkNoteId(id)
   const session = String(sessionID ?? "")
   if (!normalized || !session) return null
-  for (const entry of normalizeAfkNoteIdEntries(value)) {
+  for (const entry of normalizeAfkNoteIdEntries(value, { keyForLine })) {
     if (entry.sessionID === session && entry.id === normalized) {
-      return { line: entry.line, tag: entry.tag }
+      return { ...entry }
+    }
+  }
+  return null
+}
+
+/**
+ * Resolve a generation-tagged AFK note id against a persisted map by exact
+ * session and exact (normalized) id, then find the note line in `seen`
+ * whose key matches the entry's hash (#135). The caller supplies `keyForLine`,
+ * mapping a raw `seen` line to its stored key (the server computes the
+ * SHA-256 hex of the normalized line with `node:crypto`; this pure module
+ * stays free of Node-only imports so the browser GUI bundle can use it).
+ * Returns the mapped `{ line, tag }` — the line from `seen`, the tag from
+ * the persisted entry — or null. An unknown or pruned id, a missing or
+ * unusable `keyForLine`, or an entry whose line is no longer in `seen`
+ * (evicted from the bounded list, or moved to `known`) is null and the
+ * caller records nothing; there is never a fallback to a different note.
+ *
+ * @param {unknown} value the persisted map (array or `{ entries }`)
+ * @param {unknown} sessionID
+ * @param {unknown} id
+ * @param {unknown} seen candidate lines, normally the bounded `seen` list
+ * @param {(line: string) => string} keyForLine
+ * @returns {{ line: string, tag: string } | null}
+ */
+export function resolveAfkNoteId(value, sessionID, id, seen, keyForLine) {
+  const entry = resolveAfkNoteIdEntry(value, sessionID, id, keyForLine)
+  if (!entry || !Array.isArray(seen) || typeof keyForLine !== "function") return null
+  for (const candidate of seen) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue
+    let key
+    try {
+      key = keyForLine(candidate)
+    } catch {
+      return null
+    }
+    if (typeof key === "string" && key.trim().toLowerCase() === entry.key) {
+      return { line: candidate.trim(), tag: entry.tag }
     }
   }
   return null

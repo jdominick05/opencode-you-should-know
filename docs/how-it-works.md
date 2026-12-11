@@ -12,7 +12,7 @@
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
 | AFK demo | `scripts/demo-afk.mjs` | `/ysk afk on` → prompt → mark known → reset |
-| AFK id demo | `scripts/demo-afk-id.mjs` | Note id in prompt → mark-known/feedback by id → line fallback → unknown id refused → restart and cross-instance resolution from the persisted id map → present/away wording |
+| AFK id demo | `scripts/demo-afk-id.mjs` | Note id in prompt → `seen` persisted before the prompt → mark-known/feedback by id (hash-only id map, resolved via `seen`) → line fallback → unknown/pruned/seen-evicted id refused → restart and cross-instance resolution → legacy 0.17.1 map migration (line dropped, key kept) → present/away wording |
 | Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
 | CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
@@ -97,13 +97,18 @@ single GUI file. Rebuild it with `npm run build:gui`.
    `you_should_know_mark_known` / `you_should_know_feedback`, or a distinctive
    part of the line as `line` — typographic punctuation does not need to be
    exact. Resolution checks the issuing instance's in-memory registry first,
-   then a bounded persisted map in plugin storage (the last 200 issued ids,
-   written before the prompt is sent so any instance can resolve them; see
-   "Storage"). A note delivered by one instance therefore resolves by id
-   through another instance, and through a fresh registry after a restart in
-   the same session. An id that is unknown or pruned from that bounded map is
-   refused with a clear message and records nothing; the line fallback
-   covers it. The generation tag plus a registry-wide monotonic sequence
+   then a bounded persisted map in plugin storage (the last 200 issued ids;
+   see "Storage"), then — after refreshing global state — the line in the
+   bounded `seen` list whose SHA-256 hash of its normalized form matches the
+   map entry's key, using the entry's stored tag. The line is recorded in
+   `seen` and global state is persisted before the prompt is sent (and the
+   inbox fallback stays correct if the prompt fails) — so any instance can resolve
+   the id as soon as the agent can call the tools. A note delivered by one
+   instance therefore resolves by id through another instance, and through a
+   fresh registry after a restart in the same session, while its line is
+   still in `seen`. An id that is unknown or pruned from that bounded map, or
+   whose line has left `seen`, is refused with a clear message and records
+   nothing; the line fallback covers it. The generation tag plus a registry-wide monotonic sequence
    mean an id from a previous plugin lifetime — or from before a session was
    evicted from the bounded registry — can never alias the new note that
    happens to reuse its sequence number, in memory or in the persisted map:
@@ -478,19 +483,42 @@ The plugin uses OpenCode's plugin-scoped storage:
 - AFK note ids: a bounded in-memory map (per session, at most 50 ids) from a
   short generation-tagged id (`n17-g1`) to `{ line, tag }`, assigned when a
   note is delivered in AFK mode (`createNoteIdRegistry` in `lib.js`), plus —
-  since #127 — a bounded persisted map under `afk-note-ids`:
-  `{ entries: [{ id, sessionID, line, tag, at }] }` keeping the last 200
-  issued ids across all sessions. The issuing instance writes its entry
-  before the AFK prompt is sent, as a read-merge-write under the shared
-  `afk-note-ids:write` lease, so concurrent instances do not drop each
-  other's ids and the oldest entry prunes first. The write is best-effort: a
-  lease, read or write failure is logged without a session id or machine
-  path and never breaks the prompt — the issuing instance still resolves the
-  id from memory and the line fallback still works. Tool resolution checks
-  the in-memory registry first, then this persisted map for the exact session
-  and exact id; an unknown or pruned id records nothing and the agent falls
-  back to the line (or a distinctive part of it). This is an additive storage
-  key only: no storage schema version changes.
+  since #127 — a bounded persisted map under `afk-note-ids` keeping the last
+  200 issued ids across all sessions. Since #135 the persisted entries are
+  `{ entries: [{ id, sessionID, key, tag, at }] }` where `key` is the
+  SHA-256 hex of the normalized note line (computed server-side with
+  `node:crypto`; `lib.js` and the GUI bundle take no Node-only import): the
+  id map stores a hash only and contains no note text. The issuing instance
+  records the line in `seen` and persists global state, then writes its
+  entry, both before the AFK prompt is sent — as a read-merge-write under
+  the shared `afk-note-ids:write` lease, so concurrent instances do not drop
+  each other's ids and the oldest entry prunes first — so another instance
+  can resolve the id as soon as the agent can call the tools. If the prompt
+  itself fails, the check falls through to the synthetic note with the line
+  already in `seen` (the synthetic path re-adds it and the merge dedupes).
+  The writes are best-effort: a lease, read or write failure is logged
+  without a session id, note text or machine path and never breaks the
+  prompt — the issuing instance still resolves the id from memory and the
+  line fallback still works. Tool resolution checks the in-memory registry
+  first, then this persisted map for the exact session and exact id, then
+  (after `refreshGlobal`) the line in `seen` whose hash matches the entry's
+  key, with the entry's stored tag. An unknown or pruned id, or an entry
+  whose line is no longer in `seen`, records nothing and the agent falls
+  back to the line (or a distinctive part of it); there is never a fallback
+  to a different note.
+  Legacy migration (#135): a 0.17.1 map whose entries still hold
+  `{ id, sessionID, line, tag, at }` is sanitized on the first read or write
+  after upgrade — at setup, on a persisted resolution, and on a merge write —
+  under the same write lease: each legacy line is replaced by its hash
+  `key` and dropped, a legacy entry with no usable line and no key is
+  dropped, and a valid new-format entry is kept unchanged. The sanitized
+  map is rewritten to storage and logs carry no session id or note text; if
+  the rewrite fails, the in-memory sanitized snapshot still resolves and
+  the prompt/line fallback are unaffected. `seen`/`known`/feedback already
+  persist bounded note lines for dedupe and learning, so the full line
+  remains resolvable only through that existing bounded `seen` state;
+  `projects`/`exclude` remain the boundary for which sessions are read.
+  This is an additive storage key only: no storage schema version changes.
 - `form:<formID>`: the stored mobile form used to reconcile replies and cancels.
 
 There is no separate database. Removing the plugin entry stops new checks; the

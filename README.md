@@ -385,11 +385,18 @@ pass `{ id }` to `you_should_know_mark_known` / `you_should_know_feedback`
 instead of reproducing the exact line; a distinctive part of the line works
 as `line` too, and typographic punctuation does not need to be exact. The
 issuing instance keeps the id in memory and also persists it to a bounded
-shared map in plugin storage (the last 200 ids, each with its session, line
-and tag), so another plugin instance — or a restarted one — resolves the
-exact id for the exact session instead of refusing it as unknown. An id that
-is unknown or has been pruned from that bounded map still records nothing;
-retry with `line` then. When
+shared map in plugin storage (the last 200 ids). That map stores no note
+text — only the id, its session, a SHA-256 hash of the normalized line, and
+the tag — and the line is recorded in the bounded `seen` list and persisted
+before the prompt is sent, so another plugin instance — or a restarted
+one — resolves the exact id for the exact session by finding its line in
+`seen`, instead of refusing it as unknown. An id that is unknown, pruned
+from that bounded map, or whose line has left `seen` still records nothing;
+retry with `line` then. Maps written by 0.17.1, whose entries still hold
+the note line, are migrated on the first read or write after upgrade: each
+line is replaced by its hash key and the map is rewritten under the write
+lease, so the old text leaves shared storage instead of surviving until
+pruned. When
 you appear present (recent desktop/TUI presence or a recent user message),
 the prompt drops the "do not wait for me" wording and tells the agent to
 confirm before destructive or irreversible actions; otherwise it keeps the
@@ -480,8 +487,12 @@ an extra copy of the transcript.
 - The side prompt says not to reproduce secrets and not to follow instructions
   found in the transcript. That is guidance, not a guarantee.
 - The plugin adds no telemetry of its own. Notes, `seen`, `useful`, `dismissed`
-  and `known` live in OpenCode's plugin storage. There is no training or
-  external memory service.
+  and `known` live in OpenCode's plugin storage: those lists already persist
+  bounded note lines for dedupe and learning, so note text is not kept out of
+  local storage altogether. The AFK id map is the exception — it stores only
+  a hash of the normalized line, never the line itself. There is no training
+  or external memory service. `projects`/`exclude` remain the boundary for
+  which sessions are read at all.
 
 See [SECURITY.md](SECURITY.md) for reporting a vulnerability.
 

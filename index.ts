@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
+import { createHash } from "node:crypto"
 import { Plugin } from "@opencode/plugin"
 import { YskRpc } from "./rpc.ts"
 import {
@@ -22,11 +23,13 @@ import {
   memoryEntryKey,
   mergeAfkNoteIdEntries,
   normalizeAfkNoteId,
+  normalizeAfkNoteIdEntries,
   noteKey,
   noteLooksResolved,
   noteWasIgnored,
   parseNote,
   resolveAfkNoteId,
+  resolveAfkNoteIdEntry,
   snapshotBasedOnAt,
   startBackground,
   syntheticText,
@@ -128,14 +131,23 @@ type FeedbackEntry = {
   at: number
 }
 
-// One issued AFK note id (#76, #127). The issuing instance assigns the
-// generation-tagged id from its in-memory registry; the entry is also kept in
-// a bounded shared storage map so another instance (or a restarted one) can
-// resolve the exact id for the exact session.
+// One issued AFK note id (#76, #127, #135). The issuing instance assigns
+// the generation-tagged id from its in-memory registry; the entry is also
+// kept in a bounded shared storage map so another instance (or a restarted
+// one) can resolve the exact id for the exact session. The persisted entry
+// carries no note text: `key` is the SHA-256 hex of the normalized note
+// line (see `afkNoteIdKey`), and resolution finds the line in `seen` whose
+// hash matches. `seen`/`known`/feedback already persist bounded note lines
+// for dedupe and learning; `projects`/`exclude` remain the boundary. A
+// legacy 0.17.1 entry holding `{ line, tag }` is migrated on first
+// read/write after upgrade: its key is computed from the line, the line is
+// dropped, and the sanitized map is rewritten under the write lease (see
+// `migratePersistedAfkNoteIds` below) so the old text does not survive in
+// shared storage until pruned.
 type AfkNoteIdEntry = {
   id: string
   sessionID: string
-  line: string
+  key: string
   tag: string
   at: number
 }
@@ -310,6 +322,15 @@ function stringList(value: unknown): string[] {
 
 function modelIsUnset(value: unknown): boolean {
   return value === undefined || value === null || (typeof value === "string" && value.trim() === "")
+}
+
+// The persisted AFK id-map key for a note line (#135): SHA-256 hex of the
+// normalized line (`noteKey`: case, whitespace and trailing punctuation
+// ignored, matching dedupe). Computed server-side with `node:crypto` only;
+// `lib.js` and the browser GUI bundle stay free of Node-only imports and
+// receive this as the `keyForLine` callback for `resolveAfkNoteId`.
+function afkNoteIdKey(line: string): string {
+  return createHash("sha256").update(noteKey(line)).digest("hex")
 }
 
 function readOptions(raw: any): Options {
@@ -1095,10 +1116,13 @@ export default Plugin.define({
     // note delivered in AFK mode gets a short generation-tagged id (n17-g1)
     // the prompt hands to the main agent, and the triage tools resolve it back
     // to the mapped line/tag. Since #127 each issued id is also persisted to a
-    // bounded shared map (see `persistAfkNoteId` below), so an id delivered by
-    // one instance resolves through another instance or after a restart; the
-    // line (or a distinctive part of it) remains the fallback for an unknown
-    // or pruned id.
+    // bounded shared map (see `persistAfkNoteId` below); since #135 that map
+    // stores only a SHA-256 hash key of the normalized line, no note text, and
+    // resolution finds the line in the bounded `seen` list whose hash matches.
+    // So an id delivered by one instance resolves through another instance or
+    // after a restart while its line is still in `seen`; the line (or a
+    // distinctive part of it) remains the fallback for an unknown, pruned or
+    // seen-evicted id.
     const afkNoteIds = createNoteIdRegistry()
 
     const enqueue = (work: () => Promise<void>, label: string): Promise<void> => {
@@ -1117,21 +1141,26 @@ export default Plugin.define({
       return run
     }
 
-    // Persist one issued AFK note id to the bounded shared map (#127). The
-    // read-merge-write holds the shared write lease so two instances issuing
-    // at once cannot drop each other's ids, and the merged list keeps only
-    // the last 200 entries. This is best-effort by design: it runs before the
-    // AFK prompt is sent, so a lease, read or write failure is logged (without
-    // a session id or machine path) and swallowed — the prompt still goes
-    // out, the issuing instance still resolves the id from memory, and the
-    // line fallback still covers every other instance.
+    // Persist one issued AFK note id to the bounded shared map (#127, #135).
+    // The entry is `{ id, sessionID, key, tag, at }` — `key` is the SHA-256
+    // hex of the normalized line, never the line itself. The read-merge-write
+    // holds the shared write lease so two instances issuing at once cannot
+    // drop each other's ids, and the merged list keeps only the last 200
+    // entries. This is best-effort by design: it runs before the AFK prompt
+    // is sent, so a lease, read or write failure is logged (without a session
+    // id or machine path) and swallowed — the prompt still goes out, the
+    // issuing instance still resolves the id from memory, and the line
+    // fallback still covers every other instance.
     const persistAfkNoteId = (entry: AfkNoteIdEntry): Promise<void> =>
       enqueue(async () => {
         let lease: any = null
         try {
           lease = await acquireAfkNoteIdsWriteLease()
           const stored = await ctx.storage.get(AFK_NOTE_IDS_KEY)
-          const merged = mergeAfkNoteIdEntries(stored, entry)
+          // `keyForLine` migrates any legacy `{ line }` entries in the stored
+          // map to `{ key }` in the same write (#135), so the first write
+          // after upgrade rewrites the map sanitized.
+          const merged = mergeAfkNoteIdEntries(stored, entry, { keyForLine: afkNoteIdKey })
           await ctx.storage.set(AFK_NOTE_IDS_KEY, { entries: merged })
         } catch (error) {
           log(`afk note id persist failed: ${safeError(error)}`)
@@ -1144,11 +1173,74 @@ export default Plugin.define({
         }
       }, "afk note id save")
 
+    // Sanitize the persisted id map on first read/write after upgrade
+    // (#135): a legacy 0.17.1 entry `{ id, sessionID, line, tag, at }` is
+    // rewritten as `{ id, sessionID, key, tag, at }` with
+    // `key = SHA-256(normalized line)` and the line dropped, so the old note
+    // text leaves shared storage instead of surviving until pruned. A legacy
+    // entry with no usable line and no key is dropped; a valid new-format
+    // entry is kept unchanged. The rewrite re-reads under the shared write
+    // lease and writes only when the sanitized form differs (a clean map is
+    // left untouched, taking no lease). This is best-effort: a read, lease
+    // or write failure is logged (without a session id, note text or machine
+    // path) and swallowed — the in-memory snapshot returned here still
+    // resolves ids, the issuing instance still resolves from memory, and the
+    // prompt and line fallback are unaffected. Returns the sanitized
+    // entries either way.
+    const migratePersistedAfkNoteIds = async (): Promise<AfkNoteIdEntry[]> => {
+      const rawEntriesOf = (value: unknown): unknown[] =>
+        Array.isArray(value)
+          ? value
+          : value && typeof value === "object" && Array.isArray((value as any).entries)
+            ? (value as any).entries
+            : []
+      const isSanitized = (value: unknown, sanitized: AfkNoteIdEntry[]): boolean =>
+        JSON.stringify(rawEntriesOf(value)) === JSON.stringify(sanitized)
+      let peeked: unknown
+      try {
+        peeked = await ctx.storage.get(AFK_NOTE_IDS_KEY)
+      } catch (error) {
+        log(`afk note id migration failed: ${safeError(error)}`)
+        return []
+      }
+      const peekSanitized = normalizeAfkNoteIdEntries(peeked, { keyForLine: afkNoteIdKey })
+      if (isSanitized(peeked, peekSanitized)) return peekSanitized
+      let result = peekSanitized
+      await enqueue(async () => {
+        let lease: any = null
+        try {
+          lease = await acquireAfkNoteIdsWriteLease()
+          const stored = await ctx.storage.get(AFK_NOTE_IDS_KEY)
+          const sanitized = normalizeAfkNoteIdEntries(stored, { keyForLine: afkNoteIdKey })
+          result = sanitized
+          if (!isSanitized(stored, sanitized)) {
+            await ctx.storage.set(AFK_NOTE_IDS_KEY, { entries: sanitized })
+          }
+        } catch (error) {
+          log(`afk note id migration failed: ${safeError(error)}`)
+        } finally {
+          try {
+            if (lease) await releaseCheckLease(lease)
+          } catch (error) {
+            log(`afk note id migration lease release failed: ${safeError(error)}`)
+          }
+        }
+      }, "afk note id migration")
+      return result
+    }
+
     // Resolve an id handed back by the main agent: this instance's in-memory
     // registry first, then the persisted shared map for the exact session and
-    // exact id. An unknown, pruned or malformed id (or a failed map read)
-    // resolves to null and the caller refuses it, recording nothing and never
-    // falling back to a different note.
+    // exact id, then — after `refreshGlobal` — the line in `seen` whose hash
+    // matches the map entry's key, with the entry's stored tag (#135). A
+    // legacy `{ line }` entry is migrated and rewritten sanitized on this
+    // read (`migratePersistedAfkNoteIds`) even if no new id is issued; the
+    // migrated id then resolves only through `seen` — if its line is no
+    // longer there it is refused like any other entry. An unknown or
+    // pruned id, a malformed id, a failed map read, or a map entry whose
+    // line is no longer in `seen` resolves to null and the caller refuses
+    // it, recording nothing and never falling back to a different note; the
+    // line fallback remains for the agent to retry with.
     const resolveIssuedAfkNoteId = async (
       sessionID: unknown,
       rawId: unknown,
@@ -1158,7 +1250,10 @@ export default Plugin.define({
       if (!normalizeAfkNoteId(rawId)) return null
       try {
         const stored = await ctx.storage.get(AFK_NOTE_IDS_KEY)
-        return resolveAfkNoteId(stored, sessionID, rawId)
+        if (!resolveAfkNoteIdEntry(stored, sessionID, rawId, afkNoteIdKey)) return null
+        const migrated = await migratePersistedAfkNoteIds()
+        await refreshGlobal()
+        return resolveAfkNoteId(migrated, sessionID, rawId, state.seen, afkNoteIdKey)
       } catch (error) {
         log(`afk note id lookup failed: ${safeError(error)}`)
         return null
@@ -2633,27 +2728,36 @@ export default Plugin.define({
             const present =
               (await desktopPresent(sessionID)) ||
               hasRecentUserMessage([...(result.snapshotMessages ?? []), ...laterMessages])
-            // Persist the issued id before the prompt carries it (#127), so
-            // by the time the agent can answer, any instance (or a restarted
-            // one) already resolves it. Best-effort: a storage failure leaves
-            // the in-memory id and the line fallback working and never stops
-            // the prompt below.
+            // Persist before the prompt carries the id (#127, #135): first
+            // record the line in `seen` and persist global state, then persist
+            // the hash-only id-map entry (`{ id, sessionID, key, tag, at }`),
+            // both before the prompt is sent — so another instance can
+            // resolve the id via `seen` as soon as the agent can call the
+            // tools. The id-map write is best-effort: a storage failure
+            // leaves the in-memory id and the line fallback working and never
+            // stops the prompt below. If the prompt itself fails, the catch
+            // falls through to the synthetic note with the line already in
+            // `seen` (the synthetic path re-adds it and the merge dedupes),
+            // so the note is not lost and no duplicate is stored.
             const issued = noteId ? afkNoteIds.resolve(sessionID, noteId) : null
             if (noteId && issued) {
+              state.seen = [...state.seen, issued.line].slice(-SEEN_MAX)
+              await persistGlobal()
               await persistAfkNoteId({
                 id: noteId,
                 sessionID,
-                line: issued.line,
+                key: afkNoteIdKey(issued.line),
                 tag: issued.tag,
                 at: Date.now(),
               })
+            } else {
+              state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
+              await persistGlobal()
             }
             await ctx.session.prompt({
               sessionID,
               text: afkPrompt(note, { id: noteId || undefined, present }),
             })
-            state.seen = [...state.seen, note.line].slice(-SEEN_MAX)
-            await persistGlobal()
             log(`check ${record.checks} in ${sessionID}: AFK delivery (${note.tag})`)
             return note
           } catch (error) {
@@ -3092,6 +3196,13 @@ export default Plugin.define({
         (error) => log(`mobile form reconcile failed: ${safeError(error)}`),
       )
     }
+
+    // First read after upgrade (#135): rewrite any legacy `{ line }` id-map
+    // entries sanitized (hash key only) under the write lease, even if no
+    // new id is ever issued, so the old note text does not survive in shared
+    // storage. Best-effort — a failure is logged inside the helper and never
+    // breaks setup, the prompt, in-memory resolution or the line fallback.
+    await migratePersistedAfkNoteIds()
 
     log(
       `loaded (every=${options.every}, minMessages=${options.minMessages}, maxChecks=${options.maxChecks > 0 ? options.maxChecks : "unlimited"}, projects=${options.projects.length}, exclude=${options.exclude.length}, enabled=${state.enabled}, afk=${options.afk})`,

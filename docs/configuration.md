@@ -200,13 +200,19 @@ present and tells the agent to confirm before any destructive or irreversible
 action; with no recent presence it keeps the away wording ("do not wait for
 me"). The id mapping is bounded per session in the issuing instance's memory
 and is also persisted to a bounded shared map in plugin storage (the last 200
-issued ids, each with its session, line and tag), so an id delivered by one
+issued ids). That map stores no note text — only the id, its session, a
+SHA-256 hash of the normalized line, and the tag — and the line is recorded
+in `seen` and persisted before the prompt is sent, so an id delivered by one
 instance resolves through another instance or after a restart in the same
-session. Ids are generation-tagged, so an id from a previous plugin lifetime
-(or from before a session was evicted from the bounded registry) can never
-alias a new note: resolution always uses the exact id for the exact session.
-An unknown or pruned id records nothing and the agent falls back to a
-distinctive part of the line.
+session by finding its line in `seen`, while that line is still there. Maps
+written by 0.17.1, whose entries still hold the note line, are migrated on
+the first read or write after upgrade: each line is replaced by its hash
+key and the map is rewritten under the write lease, so the old text leaves
+shared storage. Ids are generation-tagged, so an id from a previous plugin
+lifetime (or from before a session was evicted from the bounded registry)
+can never alias a new note: resolution always uses the exact id for the
+exact session. An unknown or pruned id, or one whose line has left `seen`,
+records nothing and the agent falls back to a distinctive part of the line.
 
 The main agent answers with its own model, session context and tools. The
 `observerModel` setting still applies only to the observer's separate side call;

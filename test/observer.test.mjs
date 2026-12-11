@@ -2,6 +2,7 @@
 // Copyright (C) 2026 jdominick05
 
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -1949,6 +1950,12 @@ function storedAfkNoteIdEntries(storage) {
   return storage.values.get("afk-note-ids")?.entries ?? []
 }
 
+// Mirrors the server-side AFK id-map key (#135): SHA-256 hex of the
+// normalized line. Tests may use `node:crypto`; `lib.js` must not.
+function afkKey(line) {
+  return createHash("sha256").update(noteKey(line)).digest("hex")
+}
+
 test("an AFK note id issued by one instance resolves through another instance sharing storage", async () => {
   const sessionID = "ses_afk_id_cross_instance"
   const storage = memoryStorage()
@@ -1968,10 +1975,17 @@ test("an AFK note id issued by one instance resolves through another instance sh
       () => storedAfkNoteIdEntries(storage).some((entry) => entry.id === id && entry.sessionID === sessionID),
       "the persisted AFK note id",
     )
+    const persistedEntry = storedAfkNoteIdEntries(storage).find((entry) => entry.id === id)
     assert.deepEqual(
-      storedAfkNoteIdEntries(storage).find((entry) => entry.id === id),
-      { id, sessionID, line: NOTE_LINE, tag: "Heads up", at: storedAfkNoteIdEntries(storage)[0].at },
-      "the persisted entry carries the exact line and tag",
+      persistedEntry,
+      { id, sessionID, key: afkKey(NOTE_LINE), tag: "Heads up", at: storedAfkNoteIdEntries(storage)[0].at },
+      "the persisted entry carries only the hash key and tag, no note text",
+    )
+    assert.deepEqual(Object.keys(persistedEntry).sort(), ["at", "id", "key", "sessionID", "tag"])
+    assert.equal(
+      JSON.stringify(storage.values.get("afk-note-ids")).includes(NOTE_LINE),
+      false,
+      "the serialized afk-note-ids map contains no note text",
     )
     await until(
       async () => (await first.state.rpc.status({ sessionID })).checking === false,
@@ -1999,11 +2013,20 @@ test("an AFK note id issued by one instance resolves through another instance sh
       "the known_useful example with the mapped tag via the second instance",
     )
 
-    // The same persisted id also resolves for plain mark-known, which then
-    // removes the feedback example as usual.
-    const known = await second.state.tools.you_should_know_mark_known.execute({ id }, { sessionID })
-    assert.match(known.content, /Noted as known:/)
-    await until(() => storedLines(storage, "useful").length === 0, "plain known removing the example")
+    // known_useful moved the line from `seen` to `known`, so the persisted
+    // (seen-only, #135) path no longer resolves the same id through the
+    // second instance: it is refused and records nothing, leaving the
+    // useful example in place. The line fallback remains available.
+    const knownBeforeRepeat = clone(storage.values.get("state")?.known ?? [])
+    const repeatKnown = await second.state.tools.you_should_know_mark_known.execute({ id }, { sessionID })
+    assert.match(repeatKnown.content, new RegExp(`Unknown note id "${id.replace("-", "\\-")}"`))
+    assert.match(repeatKnown.content, /nothing was recorded/)
+    assert.deepEqual(storage.values.get("state")?.known ?? [], knownBeforeRepeat)
+    assert.equal(
+      storedLines(storage, "useful").includes(`Heads up: ${NOTE_LINE}`),
+      true,
+      "the refused repeat leaves the useful example intact",
+    )
 
     // The exact-session rule still applies to the persisted map.
     const knownBefore = clone(storage.values.get("state")?.known ?? [])
@@ -2159,11 +2182,15 @@ test("a pruned persisted AFK note id is refused while surviving persisted ids st
   const seeded = Array.from({ length: 200 }, (_, index) => ({
     id: `n${index + 1}-gseed`,
     sessionID,
-    line: `Seeded note number ${index + 1}.`,
+    key: afkKey(`Seeded note number ${index + 1}.`),
     tag: "Heads up",
     at: index + 1,
   }))
-  const storage = memoryStorage({ "afk-note-ids": { entries: seeded } })
+  // The surviving seeded entry resolves only while its line is in `seen`.
+  const storage = memoryStorage({
+    "afk-note-ids": { entries: seeded },
+    state: { seen: ["Seeded note number 200."] },
+  })
   const { ctx, state } = makeContext({
     storage,
     options: { every: 2, minMessages: 2, afk: true },
@@ -2206,6 +2233,261 @@ test("a pruned persisted AFK note id is refused while surviving persisted ids st
     await teardown()
     await removeLease(sessionID)
   }
+})
+
+test("the persisted AFK note id map stores only a hash key, no note text", async () => {
+  const sessionID = "ses_afk_id_hash_only"
+  const storage = memoryStorage()
+  const { ctx, state } = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    await state.hook({ sessionID })
+    await until(() => state.prompts.length === 1, "the AFK prompt")
+    const id = state.prompts[0].text.match(/note id: (n\d+-[a-z0-9]+)/)?.[1]
+    assert.ok(id, "the AFK prompt must carry a note id")
+    await until(
+      () => storedAfkNoteIdEntries(storage).some((entry) => entry.id === id),
+      "the persisted AFK note id",
+    )
+    const serialized = JSON.stringify(storage.values.get("afk-note-ids"))
+    assert.equal(serialized.includes(NOTE_LINE), false, "the serialized map contains no note text")
+    assert.equal(serialized.includes("Rotate the signing key"), false)
+    const entry = storedAfkNoteIdEntries(storage).find((item) => item.id === id)
+    assert.deepEqual(Object.keys(entry).sort(), ["at", "id", "key", "sessionID", "tag"])
+    assert.equal(entry.key, afkKey(NOTE_LINE), "key is the SHA-256 hex of the normalized line")
+    assert.match(entry.key, /^[0-9a-f]{64}$/)
+    assert.equal(entry.sessionID, sessionID)
+    assert.equal(entry.tag, "Heads up")
+    // The line itself is still in the bounded `seen` state the map resolves
+    // through (persisted before the prompt, #135).
+    assert.equal(storedLines(storage, "seen").includes(NOTE_LINE), true)
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a persisted AFK note id whose line left seen is refused and records nothing", async () => {
+  const sessionID = "ses_afk_id_seen_pruned"
+  const DISTINCTIVE = "Distinctive seen-pruned badger line must stay out of the id map."
+  const storage = memoryStorage({
+    "afk-note-ids": {
+      entries: [
+        { id: "n5-gseed", sessionID, key: afkKey(DISTINCTIVE), tag: "Heads up", at: 10 },
+      ],
+    },
+    // The map entry exists, but its line is no longer in `seen`.
+    state: { seen: ["An unrelated seen line."] },
+  })
+  const { ctx, state } = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    const knownBefore = clone(storage.values.get("state")?.known ?? [])
+    const feedbackBefore = clone(storage.values.get("state")?.feedback ?? [])
+    for (const refused of [
+      await state.tools.you_should_know_mark_known.execute({ id: "n5-gseed" }, { sessionID }),
+      await state.tools.you_should_know_feedback.execute(
+        { id: "n5-gseed", verdict: "useful" },
+        { sessionID },
+      ),
+    ]) {
+      assert.match(refused.content, /Unknown note id "n5-gseed"/)
+      assert.match(refused.content, /nothing was recorded/)
+    }
+    assert.deepEqual(storage.values.get("state")?.known ?? [], knownBefore)
+    assert.deepEqual(storage.values.get("state")?.feedback ?? [], feedbackBefore)
+
+    // The line fallback still records after the seen-pruned refusal.
+    const fallback = await state.tools.you_should_know_feedback.execute(
+      { line: DISTINCTIVE, verdict: "useful", tag: "Heads up" },
+      { sessionID },
+    )
+    assert.match(fallback.content, /Recorded useful:/)
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${DISTINCTIVE}`),
+      "the line-fallback useful example",
+    )
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a legacy AFK note id map migrates on setup: line dropped, hash kept, valid entries preserved", async () => {
+  const sessionID = "ses_afk_id_legacy_migration"
+  const LEGACY_LINE = "Legacy otter distinctive migration line."
+  const NEW_LINE = "New format badger line."
+  const newEntry = {
+    id: "n2-gnew",
+    sessionID,
+    key: afkKey(NEW_LINE),
+    tag: "You should know",
+    at: 20,
+  }
+  const storage = memoryStorage({
+    "afk-note-ids": {
+      entries: [
+        { id: "n1-gold", sessionID, line: LEGACY_LINE, tag: "Heads up", at: 10 },
+        newEntry,
+      ],
+    },
+    state: { seen: [LEGACY_LINE, NEW_LINE] },
+  })
+  const { ctx, state } = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  // Setup performs the first-read migration (#135) even though no new id
+  // is issued here.
+  const teardown = await plugin.setup(ctx)
+  try {
+    const serialized = JSON.stringify(storage.values.get("afk-note-ids"))
+    assert.equal(serialized.includes(LEGACY_LINE), false, "the legacy line left shared storage")
+    const entries = storedAfkNoteIdEntries(storage)
+    assert.equal(entries.length, 2, "migration keeps both entries")
+    const legacy = entries.find((entry) => entry.id === "n1-gold")
+    assert.deepEqual(legacy, {
+      id: "n1-gold",
+      sessionID,
+      key: afkKey(LEGACY_LINE),
+      tag: "Heads up",
+      at: 10,
+    })
+    assert.deepEqual(Object.keys(legacy).sort(), ["at", "id", "key", "sessionID", "tag"])
+    assert.deepEqual(
+      entries.find((entry) => entry.id === "n2-gnew"),
+      newEntry,
+      "a valid new-format entry survives migration unchanged",
+    )
+
+    // The migrated id resolves through `seen` with its stored tag
+    // (known_useful by id), never aliasing the other entry's line.
+    const knownUseful = await state.tools.you_should_know_feedback.execute(
+      { id: "n1-gold", verdict: "known_useful" },
+      { sessionID },
+    )
+    assert.match(knownUseful.content, /Recorded known_useful: Legacy otter distinctive migration line\./)
+    await until(() => storedLines(storage, "known").includes(LEGACY_LINE), "the migrated line marked known")
+    await until(
+      () => storedLines(storage, "useful").includes(`Heads up: ${LEGACY_LINE}`),
+      "the migrated useful example with its tag",
+    )
+    assert.equal(storedLines(storage, "known").includes(NEW_LINE), false, "no aliasing to the other line")
+
+    // The preserved new-format entry still resolves through `seen`.
+    const known = await state.tools.you_should_know_mark_known.execute({ id: "n2-gnew" }, { sessionID })
+    assert.match(known.content, /Noted as known: New format badger line\./)
+    await until(() => storedLines(storage, "known").includes(NEW_LINE), "the new-format line marked known")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a migrated legacy AFK note id whose line is not in seen is refused", async () => {
+  const sessionID = "ses_afk_id_legacy_seen_pruned"
+  const LEGACY_LINE = "Legacy pruned heron line absent from seen."
+  const storage = memoryStorage({
+    "afk-note-ids": {
+      entries: [{ id: "n7-gold", sessionID, line: LEGACY_LINE, tag: "Heads up", at: 10 }],
+    },
+    state: { seen: ["An unrelated seen line."] },
+  })
+  const { ctx, state } = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const teardown = await plugin.setup(ctx)
+  try {
+    // Migration cleaned the map even though the id cannot resolve.
+    assert.equal(
+      JSON.stringify(storage.values.get("afk-note-ids")).includes(LEGACY_LINE),
+      false,
+      "the legacy line left shared storage",
+    )
+    const knownBefore = clone(storage.values.get("state")?.known ?? [])
+    const refused = await state.tools.you_should_know_feedback.execute(
+      { id: "n7-gold", verdict: "useful" },
+      { sessionID },
+    )
+    assert.match(refused.content, /Unknown note id "n7-gold"/)
+    assert.match(refused.content, /nothing was recorded/)
+    assert.deepEqual(storage.values.get("state")?.known ?? [], knownBefore)
+
+    // The line fallback still records.
+    const fallback = await state.tools.you_should_know_mark_known.execute(
+      { line: LEGACY_LINE },
+      { sessionID },
+    )
+    assert.match(fallback.content, /Noted as known:/)
+    await until(() => storedLines(storage, "known").includes(LEGACY_LINE), "the line-fallback known line")
+  } finally {
+    await teardown()
+    await removeLease(sessionID)
+  }
+})
+
+test("a failed legacy AFK id-map migration rewrite keeps resolution and logs no note text", async () => {
+  const sessionID = "ses_afk_id_legacy_write_failure"
+  const LEGACY_LINE = "Legacy failing-write distinctive line."
+  const storage = memoryStorage({
+    "afk-note-ids": {
+      entries: [{ id: "n3-gold", sessionID, line: LEGACY_LINE, tag: "Heads up", at: 10 }],
+    },
+    state: { seen: [LEGACY_LINE] },
+  })
+  const originalSet = storage.set.bind(storage)
+  storage.set = async (key, value) => {
+    if (key === "afk-note-ids") throw new Error("afk note id map unavailable")
+    return originalSet(key, value)
+  }
+  const { ctx, state } = makeContext({
+    storage,
+    options: { every: 2, minMessages: 2, afk: true },
+    generate: async () => NOTE_RAW,
+  })
+  const logs = []
+  const originalLog = console.log
+  console.log = (...args) => logs.push(args.map(String).join(" "))
+  let teardown
+  try {
+    teardown = await plugin.setup(ctx)
+    // The sanitized snapshot still resolves the migrated id through `seen`
+    // even though the rewrite to storage failed.
+    const useful = await state.tools.you_should_know_feedback.execute(
+      { id: "n3-gold", verdict: "useful" },
+      { sessionID },
+    )
+    assert.match(useful.content, /Recorded useful: Legacy failing-write distinctive line\./)
+    // And the line fallback records as before.
+    const fallback = await state.tools.you_should_know_feedback.execute(
+      { line: LEGACY_LINE, verdict: "not_useful", tag: "Heads up" },
+      { sessionID },
+    )
+    assert.match(fallback.content, /Recorded not_useful:/)
+  } finally {
+    console.log = originalLog
+    if (teardown) await teardown()
+    await removeLease(sessionID)
+  }
+  const joined = logs.join("\n")
+  assert.match(joined, /afk note id migration failed/)
+  assert.equal(joined.includes(LEGACY_LINE), false, "migration logs carry no note text")
+  assert.equal(joined.includes(sessionID), false, "migration logs carry no session id")
+  await until(
+    () => storedLines(storage, "useful").includes(`Heads up: ${LEGACY_LINE}`) === false,
+    "the fallback verdict replaced the useful example",
+  )
 })
 
 test("the AFK prompt keeps the away wording without recent presence", async () => {
