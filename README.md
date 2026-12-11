@@ -295,6 +295,23 @@ mounted, the note is stored as plugin-local state and read by the pill/card
 through the RPC. Otherwise it is posted with
 `session.synthetic({ resume: false })` and may create a mobile form.
 
+Two context-fidelity rules keep that transcript honest. Answers the person
+gives through a question, form, permission, approval or confirmation tool
+are the person's own decisions, so they stay in the transcript as
+`[person answered] …` lines (capped at 400 characters) however many tool
+calls follow; a normal older tool output is still omitted, and the side
+prompt treats those lines as authoritative and must not claim the person
+did not decide something they answered. For repositories, the prompt says
+to verify both SHAs come from the same repository and the same line of
+history before calling evidence stale: a consumer's pinned dependency
+revision is what its build uses, so a dependency's `main` moving does not
+invalidate the consumer's gate, and an A/B comparison is stale only if its
+two sides differ by more than the change under test. That guidance is
+prompt-only — there is no extracted `repo@sha` table, because a bare SHA
+in a tool output does not reliably name its repository; the transcript
+keeps the lines that name each repository beside its SHA, and the prompt
+tells the observer to keep them attached.
+
 ## Configuration
 
 | Option | Default | What it does |
@@ -502,6 +519,7 @@ node scripts/demo-transcript.mjs
 node scripts/demo-stale.mjs
 node scripts/demo-based-on.mjs
 node scripts/demo-good-catch.mjs
+node scripts/demo-context.mjs
 node tools/docs-check.mjs
 npm run build:gui
 node scripts/cost-estimate.mjs

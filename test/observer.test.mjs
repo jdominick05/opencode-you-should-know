@@ -3354,6 +3354,22 @@ test("the side prompt warns about truncated inputs and handled caveats", async (
     )
     assert.match(prompt, /shows the plan was dropped, contradicted, or forgotten/)
     assert.match(prompt, /quote the assistant line that shows the plan was dropped/)
+    // Person decisions are authoritative (#120/#121): the observer must
+    // never claim the person did not decide something they answered.
+    assert.match(prompt, /Person decisions:/)
+    assert.match(prompt, /\[person answered\]/)
+    assert.match(prompt, /authoritative decisions by the person/)
+    assert.match(prompt, /Never claim the person did not decide, approve, or answer something/)
+    assert.match(prompt, /do not contradict a recorded decision/)
+    // Repository revisions (#119/#121): SHAs from different repositories
+    // are not one timeline, a pinned dependency is what a consumer build
+    // uses, and an A/B is stale only beyond the change under test.
+    assert.match(prompt, /Repository revisions and stale evidence:/)
+    assert.match(prompt, /verify both SHAs are from the same repository and the same line of history/)
+    assert.match(prompt, /pinned dependency revision is what its build uses/)
+    assert.match(prompt, /`main` moving does not invalidate the consumer's gate or build/)
+    assert.match(prompt, /A\/B comparison is stale only if its two sides differ by more than the change under test/)
+    assert.match(prompt, /absolute number measured at another revision is not, by itself, evidence/)
   } finally {
     await teardown()
     await removeLease(sessionID)

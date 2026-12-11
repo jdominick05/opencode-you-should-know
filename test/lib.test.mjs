@@ -13,6 +13,7 @@ import {
   formatNoteBasis,
   hasRecentUserMessage,
   inScope,
+  isPersonInputTool,
   normalizeAfkNoteId,
   memoryEntry,
   memoryEntryKey,
@@ -411,6 +412,135 @@ test("transcript omits outputs of older tool calls", () => {
 
   assert.doesNotMatch(transcript, /OLD-OUTPUT-END/)
   assert.match(transcript, /\[tool bash output, tail\] output 5/)
+})
+
+test("isPersonInputTool covers person-input names and namespaced variants", () => {
+  const personTools = [
+    "question",
+    "ask",
+    "form",
+    "permission",
+    "approval",
+    "confirm",
+    "opencode.question",
+    "mcp:ask-user",
+    "question_tool",
+    "permission_request",
+    "askUser",
+    "AskUserQuestion",
+    "confirm_dialog",
+    "QUESTION",
+    "tools/approval",
+  ]
+  for (const name of personTools) {
+    assert.equal(isPersonInputTool(name), true, `${name} is a person-input tool`)
+  }
+  const otherTools = ["bash", "task", "grep", "read", "inform", "format", "confirmed-answer", "questions", ""]
+  // `confirmed-answer` splits to `confirmed`, not `confirm`; whole tokens only.
+  for (const name of otherTools) {
+    assert.equal(isPersonInputTool(name), false, `${name} is not a person-input tool`)
+  }
+  assert.equal(isPersonInputTool(null), false)
+  assert.equal(isPersonInputTool(undefined), false)
+  assert.equal(isPersonInputTool(42), false)
+  assert.equal(isPersonInputTool({}), false)
+})
+
+test("a person answer stays in the transcript after 10 more tool calls", () => {
+  const calls = [
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "question",
+          state: {
+            input: { questions: [{ header: "Proceed?", question: "Run round 3?" }] },
+            output: '{"answers":[{"header":"Proceed?","answer":"Yes, round 3 (Recommended)"}]}',
+          },
+        },
+        {
+          type: "tool",
+          tool: "bash",
+          state: { input: { command: "step 0" }, output: "OLD-NORMAL-OUTPUT" },
+        },
+      ],
+    },
+    ...Array.from({ length: 9 }, (_, index) => ({
+      type: "assistant",
+      content: [
+        {
+          type: "tool",
+          tool: "bash",
+          state: { input: { command: `step ${index + 1}` }, output: `output ${index + 1}` },
+        },
+      ],
+    })),
+  ]
+  const transcript = buildTranscript(calls)
+
+  // The decision survives far beyond the recent-tool window, labelled as
+  // the person's answer and not duplicated as a tool output tail.
+  assert.match(transcript, /\[person answered\] \{"answers":\[\{"header":"Proceed\?","answer":"Yes, round 3 \(Recommended\)"\}\]\}/)
+  assert.doesNotMatch(transcript, /\[tool question output, tail\]/)
+  // A normal tool output of the same age is still omitted.
+  assert.doesNotMatch(transcript, /OLD-NORMAL-OUTPUT/)
+  assert.match(transcript, /\[tool bash output, tail\] output 9/)
+})
+
+test("a person answer is capped at the person-answer budget, with a marker", () => {
+  const answer = `Chosen: proceed ${"x".repeat(600)}`
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        { type: "tool", tool: "opencode.question", state: { input: {}, output: answer } },
+      ],
+    },
+  ])
+  const line = transcript.split("\n").find((item) => item.startsWith("[person answered]"))
+  assert.ok(line, "the person answer line is present")
+  assert.match(line, /Chosen: proceed/)
+  assert.match(line, /\[\.\.\. \d+ chars omitted\]/)
+  assert.ok(line.length <= "[person answered] ".length + 400, "the answer stays within its budget")
+  assert.equal(line.includes("x".repeat(600)), false)
+})
+
+test("a repo fixture keeps which SHA belongs to which repository", () => {
+  const consumerSha = "a".repeat(40)
+  const dependencySha = "b".repeat(40)
+  const transcript = buildTranscript([
+    {
+      type: "assistant",
+      content: [
+        {
+          type: "text",
+          text: `The consumer gate ran at base consumer@${consumerSha}, which pins the dependency at that revision. The dependency main has since moved to dependency@${dependencySha}, independently of the consumer.`,
+        },
+        {
+          type: "tool",
+          tool: "bash",
+          state: {
+            input: { command: `git -C consumer rev-parse HEAD # consumer@${consumerSha}` },
+            output: consumerSha,
+          },
+        },
+        {
+          type: "tool",
+          tool: "bash",
+          state: {
+            input: { command: `git -C dependency rev-parse main # dependency@${dependencySha}` },
+            output: dependencySha,
+          },
+        },
+      ],
+    },
+  ])
+
+  assert.ok(transcript.includes(`consumer@${consumerSha}`), "the consumer pin stays named")
+  assert.ok(transcript.includes(`dependency@${dependencySha}`), "the dependency main stays named")
+  assert.match(transcript, /pins the dependency at that revision/)
+  assert.match(transcript, /moved to dependency@/)
 })
 
 test("recent tool inputs get a larger budget than older ones, with markers", () => {
