@@ -3,19 +3,18 @@
 ## State
 
 - Package version: `0.12.0`.
-- `0.11.1` is live on npm and `latest` before publish, verified via
-  `npm view opencode-you-should-know version` -> `0.11.1`; `0.12.0` is the
-  release in issue #89. After merge, `publish.yml` publishes it and `latest`
-  moves to `0.12.0`. The OIDC trusted publisher is active.
+- `0.12.0` is live on npm and `latest`, verified via
+  `npm view opencode-you-should-know version` -> `0.12.0`. The OIDC trusted
+  publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
-  `0.11.1` (live), and `0.12.0` on publish. The pre-scrub `0.0.0-stage`,
-  `0.1.0` and `0.1.1` are gone.
-- `main` points at `a2d17f2`, the #80 transcript-fidelity feature commit
-  (issue #80, PR #88); protected, no direct pushes.
+  `0.11.1`, and `0.12.0` (live). The pre-scrub `0.0.0-stage`, `0.1.0` and
+  `0.1.1` are gone.
+- `main` points at `2706126`, the `0.12.0` release commit (issue #89, PR #90);
+  protected, no direct pushes.
 - The local plugin has the `0.12.0` server and GUI code; package metadata and
-  README sync to `0.12.0` after publish. The desktop app needs a restart to
-  load the `0.12.0` GUI bundle.
+  the README are at `0.12.0`. The desktop app needs a restart to load the
+  `0.12.0` GUI bundle.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
@@ -118,10 +117,8 @@
 
 ## Next step
 
-1. Merge the `0.12.0` release PR (issue #89), run `publish.yml` on `main`,
-   then verify `npm view opencode-you-should-know version` is `0.12.0` and
-   provenance is present; then implement #73–#76, one slice and one release
-   per slice under the one-release-per-slice rule.
+1. Implement #73–#76, one slice and one release per slice under the
+   one-release-per-slice rule.
 2. Restart the desktop app once to load the `0.12.0` GUI bundle.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
