@@ -1,24 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-// End-to-end AFK note-id demo (#76, #127): an AFK-delivered note gets a short
-// generation-tagged id (`n1-<generation>`, `n2-<generation>`, ...) in the
-// prompt; the triage tools resolve the id to the mapped line/tag (mark-known
-// by id, feedback by id), the line fallback still works, an unknown id
-// records nothing, and the prompt wording follows presence — away wording
-// with no recent presence, present wording (confirm before destructive or
-// irreversible actions) with a recent user message. Each issued id is also
-// persisted to a bounded shared map in plugin storage, so after a simulated
-// restart the pre-restart id resolves to its original line (never aliasing
-// the new note that reuses its sequence number), and a second live instance
-// sharing the storage resolves ids the first instance issued — and the other
-// way round.
+// End-to-end AFK note-id demo (#76, #127, #135): an AFK-delivered note gets
+// a short generation-tagged id (`n1-<generation>`, `n2-<generation>`, ...)
+// in the prompt; the triage tools resolve the id to the mapped line/tag
+// (mark-known by id, feedback by id), the line fallback still works, an
+// unknown id records nothing, and the prompt wording follows presence —
+// away wording with no recent presence, present wording (confirm before
+// destructive or irreversible actions) with a recent user message. Each
+// issued id is also persisted to a bounded shared map in plugin storage
+// holding only a SHA-256 hash key of the normalized line — no note text —
+// and the line is recorded in `seen` and persisted before the prompt, so
+// after a simulated restart a pre-restart id whose line is still in `seen`
+// resolves to its original line (never aliasing the new note that reuses
+// its sequence number), and a second live instance sharing the storage
+// resolves ids the first instance issued — and the other way round. A
+// legacy 0.17.1 map entry still holding a `line` is migrated on the first
+// read after upgrade: the line is replaced by its hash key and the map is
+// rewritten sanitized, so the old text leaves shared storage; the migrated
+// id then resolves only through `seen`.
 
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import plugin from "../index.ts"
+import { noteKey } from "../lib.js"
+
+// Mirrors the server-side AFK id-map key (#135) for assertions only; the
+// demo imports it from `node:crypto`, the browser bundle never does.
+function afkKey(line) {
+  return createHash("sha256").update(noteKey(line)).digest("hex")
+}
 
 const SESSION = "ses_afk_id_demo"
 const STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ysk-afk-id-demo-"))
@@ -410,8 +424,9 @@ try {
 
   // 5. Restart: a fresh plugin setup against the same storage starts a new
   // registry generation. The new note reuses the n1 sequence number under the
-  // new generation, while the pre-restart ids still resolve — through the
-  // persisted map — to their own original lines, never to the new note.
+  // new generation, while a pre-restart id whose line is still in `seen`
+  // still resolves — through the persisted hash map — to its own original
+  // line, never to the new note.
   await teardown()
   teardown = await plugin.setup(ctx)
   const restartedChange = await command("afk on")
@@ -423,17 +438,18 @@ try {
   const restartedId = noteIdOf(prompts[3].text)
   assert.match(restartedId, /^n1-[a-z0-9]+$/, "the sequence restarts, the generation does not")
   assert.notEqual(generationOf(restartedId), generationOf(awayId))
+  // The away id's line left `seen` when it was marked known in step 1, so
+  // after the restart the persisted (seen-only, #135) path refuses it and
+  // records nothing — the line fallback remains for that case. The present
+  // id below is still in `seen`, so it still resolves after the restart.
+  const knownBeforeOld = clone(storedState().known ?? [])
   const oldAfterRestart = await state.tools.you_should_know_feedback.execute(
     { id: awayId, verdict: "useful" },
     { sessionID: SESSION },
   )
-  assert.match(oldAfterRestart.content, /Recorded useful: Rotate the signing key/)
-  assert.ok(
-    (storedState().feedback ?? []).some(
-      (entry) => entry.verdict === "useful" && entry.text === `Heads up: ${LINES[0]}`,
-    ),
-    "the pre-restart id resolves to its original line after restart",
-  )
+  assert.match(oldAfterRestart.content, new RegExp(`Unknown note id "${awayId.replace("-", "\\-")}"`))
+  assert.match(oldAfterRestart.content, /nothing was recorded/)
+  assert.deepEqual(storedState().known ?? [], knownBeforeOld)
   const presentAfterRestart = await state.tools.you_should_know_feedback.execute(
     { id: presentId, verdict: "known_useful" },
     { sessionID: SESSION },
@@ -458,7 +474,7 @@ try {
     "the new generation's id resolves to the new line with its tag",
   )
   console.log(
-    `restart: old id ${awayId} resolves its original line; new id ${restartedId} resolves the new note, no aliasing`,
+    `restart: present id ${presentId} (still in seen) resolves its original line; away id ${awayId} (line marked known) refused, nothing recorded; new id ${restartedId} resolves the new note, no aliasing`,
   )
 
   // 6. Two live instances sharing one storage: each resolves the other's ids
@@ -490,30 +506,77 @@ try {
     `cross-instance: second instance resolved ${fromFirst}; first instance resolved ${fromSecond}`,
   )
 
+  // 7. Legacy upgrade migration (#135): seed old-format 0.17.1 entries that
+  // still hold note text, one with its line in `seen` and one without. The
+  // first read after upgrade rewrites the whole map sanitized — hash keys
+  // only, lines dropped — even though no new id is issued here. The migrated
+  // id in `seen` resolves with its stored tag; the migrated id whose line
+  // is absent from `seen` is refused and records nothing.
+  const LEGACY_LINE = "Legacy upgrade distinctive otter line must vanish."
+  const LEGACY_PRUNED_LINE = "Legacy pruned badger line absent from seen."
+  const legacyId = "n99-glegacy"
+  const legacyPrunedId = "n100-glegacy"
+  storage.values.get("afk-note-ids").entries.push(
+    { id: legacyId, sessionID: SESSION, line: LEGACY_LINE, tag: "Heads up", at: Date.now() },
+    { id: legacyPrunedId, sessionID: SESSION, line: LEGACY_PRUNED_LINE, tag: "Heads up", at: Date.now() + 1 },
+  )
+  storedState().seen = [...(storedState().seen ?? []), LEGACY_LINE]
+  const legacyResult = await state.tools.you_should_know_feedback.execute(
+    { id: legacyId, verdict: "useful" },
+    { sessionID: SESSION },
+  )
+  assert.match(legacyResult.content, /Recorded useful: Legacy upgrade distinctive otter line/)
+  assert.ok(
+    (storedState().feedback ?? []).some(
+      (entry) => entry.verdict === "useful" && entry.text === `Heads up: ${LEGACY_LINE}`,
+    ),
+    "the migrated legacy id resolves through seen with its stored tag",
+  )
+  const knownBeforeLegacyPruned = clone(storedState().known ?? [])
+  const legacyPrunedResult = await state.tools.you_should_know_mark_known.execute(
+    { id: legacyPrunedId },
+    { sessionID: SESSION },
+  )
+  assert.match(legacyPrunedResult.content, new RegExp(`Unknown note id "${legacyPrunedId.replace("-", "\\-")}"`))
+  assert.match(legacyPrunedResult.content, /nothing was recorded/)
+  assert.deepEqual(storedState().known ?? [], knownBeforeLegacyPruned)
+  console.log(
+    `legacy migration: ${legacyId} resolves via seen with tag kept; ${legacyPrunedId} (line absent from seen) refused, nothing recorded`,
+  )
+
   // Issued ids are persisted as a bounded shared map: exact entries with the
-  // session, line, tag and issue time, at most 200 of them.
+  // session, hash key, tag and issue time — and no note text anywhere in the
+  // serialized map, including the migrated legacy entries.
   const entries = storage.values.get("afk-note-ids")?.entries ?? []
   assert.ok(entries.length <= 200, "the persisted id map is bounded")
+  const serializedMap = JSON.stringify(storage.values.get("afk-note-ids"))
+  for (const line of [...LINES, LEGACY_LINE, LEGACY_PRUNED_LINE]) {
+    assert.equal(serializedMap.includes(line), false, "the serialized id map contains no note text")
+  }
   for (const [id, line] of [
     [awayId, LINES[0]],
     [presentId, LINES[1]],
     [restartedId, LINES[3]],
     [fromFirst, LINES[4]],
     [fromSecond, LINES[5]],
+    [legacyId, LEGACY_LINE],
+    [legacyPrunedId, LEGACY_PRUNED_LINE],
   ]) {
-    assert.ok(
-      entries.some(
-        (entry) =>
-          entry.id === id &&
-          entry.sessionID === SESSION &&
-          entry.line === line &&
-          entry.tag === "Heads up" &&
-          typeof entry.at === "number",
-      ),
-      `the persisted map carries ${id} for its exact session and line`,
+    const entry = entries.find((item) => item.id === id)
+    assert.ok(entry, `the persisted map carries ${id}`)
+    assert.deepEqual(
+      Object.keys(entry).sort(),
+      ["at", "id", "key", "sessionID", "tag"],
+      `the persisted entry for ${id} holds only id/sessionID/key/tag/at`,
     )
+    assert.equal(entry.sessionID, SESSION)
+    assert.equal(entry.key, afkKey(line), `the persisted key for ${id} is the hash of its normalized line`)
+    assert.equal(entry.tag, "Heads up")
+    assert.equal(typeof entry.at, "number")
   }
-  console.log(`ids persisted: shared afk-note-ids map holds ${entries.length} bounded entries`)
+  console.log(
+    `ids persisted: shared afk-note-ids map holds ${entries.length} bounded hash-only entries, no note text; legacy lines migrated out`,
+  )
 
   assert.equal(totalGenerateCalls, 6, "one side call per scenario, no extra model call")
   console.log("RESULT afk-id ok")

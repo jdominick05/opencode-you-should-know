@@ -2,6 +2,7 @@
 // Copyright (C) 2026 jdominick05
 
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import {
   PLUGIN_NAME,
@@ -26,11 +27,18 @@ import {
   parseNote,
   pillFor,
   resolveAfkNoteId,
+  resolveAfkNoteIdEntry,
   redactSecrets,
   snapshotBasedOnAt,
   startBackground,
   syntheticText,
 } from "../lib.js"
+
+// Mirrors the server-side key (#135): SHA-256 hex of the normalized line.
+// The tests may use `node:crypto`; `lib.js` itself must not.
+function afkKey(line) {
+  return createHash("sha256").update(noteKey(line)).digest("hex")
+}
 
 test("parses a complete note", () => {
   const note = parseNote(
@@ -274,19 +282,20 @@ test("the AFK note id registry is bounded per session", () => {
   assert.deepEqual(registry.resolve("ses_bounded", "n3-g1"), note("Third line."))
 })
 
-test("persisted AFK note id entries normalize, merge and resolve by exact session and id", () => {
+test("persisted AFK note id entries normalize, merge and resolve by exact session and id via seen", () => {
   const stored = {
     entries: [
-      { id: "N1-G1", sessionID: "ses_one", line: "First kept line.", tag: "Heads up", at: 10 },
+      { id: "N1-G1", sessionID: "ses_one", key: afkKey("First kept line.").toUpperCase(), tag: "Heads up", at: 10 },
       // A duplicate exact session+id: the newest `at` wins.
-      { id: "n1-g1", sessionID: "ses_one", line: "Stale duplicate line.", tag: "You should know", at: 5 },
-      { id: "n2-g1", sessionID: "ses_one", line: "Second kept line.", tag: "bogus tag", at: 20 },
-      { id: "n1-g2", sessionID: "ses_two", line: "Another session line.", tag: "Heads up", at: 30 },
-      // Invalid entries are dropped, never guessed at.
-      { id: "n9", sessionID: "ses_one", line: "Bare sequence has no generation.", tag: "Heads up", at: 40 },
-      { id: "n3-g1", sessionID: "ses_one", line: "  ", tag: "Heads up", at: 50 },
-      { id: "n4-g1", sessionID: "", line: "No session line.", tag: "Heads up", at: 60 },
-      { id: "n5-g1", line: "Missing session line.", tag: "Heads up", at: 70 },
+      { id: "n1-g1", sessionID: "ses_one", key: afkKey("Stale duplicate line."), tag: "You should know", at: 5 },
+      { id: "n2-g1", sessionID: "ses_one", key: afkKey("Second kept line."), tag: "bogus tag", at: 20 },
+      { id: "n1-g2", sessionID: "ses_two", key: afkKey("Another session line."), tag: "Heads up", at: 30 },
+      // Invalid entries are dropped, never guessed at: a bare sequence, a
+      // short/non-hex key with no line to migrate from, and missing sessions.
+      { id: "n9", sessionID: "ses_one", key: afkKey("Bare sequence has no generation."), tag: "Heads up", at: 40 },
+      { id: "n3-g1", sessionID: "ses_one", key: "not-a-hash", tag: "Heads up", at: 50 },
+      { id: "n4-g1", sessionID: "", key: afkKey("No session line."), tag: "Heads up", at: 60 },
+      { id: "n5-g1", key: afkKey("Missing session line."), tag: "Heads up", at: 70 },
       "not an entry",
       null,
     ],
@@ -294,10 +303,13 @@ test("persisted AFK note id entries normalize, merge and resolve by exact sessio
 
   const normalized = normalizeAfkNoteIdEntries(stored)
   assert.deepEqual(normalized, [
-    { id: "n1-g1", sessionID: "ses_one", line: "First kept line.", tag: "Heads up", at: 10 },
-    { id: "n2-g1", sessionID: "ses_one", line: "Second kept line.", tag: "You should know", at: 20 },
-    { id: "n1-g2", sessionID: "ses_two", line: "Another session line.", tag: "Heads up", at: 30 },
+    { id: "n1-g1", sessionID: "ses_one", key: afkKey("First kept line."), tag: "Heads up", at: 10 },
+    { id: "n2-g1", sessionID: "ses_one", key: afkKey("Second kept line."), tag: "You should know", at: 20 },
+    { id: "n1-g2", sessionID: "ses_two", key: afkKey("Another session line."), tag: "Heads up", at: 30 },
   ])
+  for (const entry of normalized) {
+    assert.deepEqual(Object.keys(entry).sort(), ["at", "id", "key", "sessionID", "tag"])
+  }
   // The bare array form loads the same way, and junk loads as an empty map.
   assert.deepEqual(normalizeAfkNoteIdEntries(stored.entries), normalized)
   assert.deepEqual(normalizeAfkNoteIdEntries(undefined), [])
@@ -306,7 +318,7 @@ test("persisted AFK note id entries normalize, merge and resolve by exact sessio
   const merged = mergeAfkNoteIdEntries(stored, {
     id: "n7-g9",
     sessionID: "ses_one",
-    line: "Newly issued line.",
+    key: afkKey("Newly issued line."),
     tag: "Heads up",
     at: 80,
   })
@@ -314,70 +326,165 @@ test("persisted AFK note id entries normalize, merge and resolve by exact sessio
   assert.deepEqual(merged.at(-1), {
     id: "n7-g9",
     sessionID: "ses_one",
-    line: "Newly issued line.",
+    key: afkKey("Newly issued line."),
     tag: "Heads up",
     at: 80,
   })
 
-  assert.deepEqual(resolveAfkNoteId(merged, "ses_one", "n1-g1"), {
+  const seen = [
+    "First kept line.",
+    "Second kept line.",
+    "Another session line.",
+    "Newly issued line.",
+  ]
+  assert.deepEqual(resolveAfkNoteIdEntry(merged, "ses_one", "n1-g1"), {
+    id: "n1-g1",
+    sessionID: "ses_one",
+    key: afkKey("First kept line."),
+    tag: "Heads up",
+    at: 10,
+  })
+  assert.deepEqual(resolveAfkNoteId(merged, "ses_one", "n1-g1", seen, afkKey), {
     line: "First kept line.",
     tag: "Heads up",
   })
-  assert.deepEqual(resolveAfkNoteId(merged, "ses_one", "N7-G9"), {
+  assert.deepEqual(resolveAfkNoteId(merged, "ses_one", "N7-G9", seen, afkKey), {
     line: "Newly issued line.",
     tag: "Heads up",
   })
   // Exact session and exact id only: no cross-session or cross-note fallback.
-  assert.equal(resolveAfkNoteId(merged, "ses_two", "n1-g1"), null)
-  assert.deepEqual(resolveAfkNoteId(merged, "ses_two", "n1-g2"), {
+  assert.equal(resolveAfkNoteId(merged, "ses_two", "n1-g1", seen, afkKey), null)
+  assert.deepEqual(resolveAfkNoteId(merged, "ses_two", "n1-g2", seen, afkKey), {
     line: "Another session line.",
     tag: "Heads up",
   })
-  assert.equal(resolveAfkNoteId(merged, "ses_one", "n999-g9"), null)
-  assert.equal(resolveAfkNoteId(merged, "ses_one", "n1"), null, "a bare sequence never resolves")
-  assert.equal(resolveAfkNoteId(merged, "", "n1-g1"), null)
-  assert.equal(resolveAfkNoteId(undefined, "ses_one", "n1-g1"), null)
+  assert.equal(resolveAfkNoteId(merged, "ses_one", "n999-g9", seen, afkKey), null)
+  assert.equal(resolveAfkNoteId(merged, "ses_one", "n1", seen, afkKey), null, "a bare sequence never resolves")
+  assert.equal(resolveAfkNoteId(merged, "", "n1-g1", seen, afkKey), null)
+  assert.equal(resolveAfkNoteId(undefined, "ses_one", "n1-g1", seen, afkKey), null)
+  // Resolution needs `seen` and a hasher: without either there is no line to
+  // return, and a map entry whose line left `seen` is refused, never aliased
+  // to a different seen line.
+  assert.equal(resolveAfkNoteId(merged, "ses_one", "n1-g1"), null)
+  assert.equal(resolveAfkNoteId(merged, "ses_one", "n1-g1", [], afkKey), null)
+  assert.equal(
+    resolveAfkNoteId(merged, "ses_one", "n1-g1", ["Second kept line."], afkKey),
+    null,
+    "an entry whose line is no longer in seen is refused, not aliased",
+  )
+})
+
+test("legacy persisted AFK note id entries migrate to a hash key and drop the line", () => {
+  const legacyLine = "Legacy distinctive line that must leave the id map."
+  const stored = {
+    entries: [
+      { id: "n1-gold", sessionID: "ses_one", line: legacyLine, tag: "Heads up", at: 10 },
+      // A stray line alongside a valid key is dropped, the key kept.
+      {
+        id: "n2-gold",
+        sessionID: "ses_one",
+        key: afkKey("Second kept line."),
+        line: "Stray text beside a valid key.",
+        tag: "You should know",
+        at: 20,
+      },
+      // No usable line and no key: dropped rather than kept unkeyed.
+      { id: "n3-gold", sessionID: "ses_one", line: "  ", tag: "Heads up", at: 30 },
+      { id: "n4-gold", sessionID: "ses_one", tag: "Heads up", at: 40 },
+    ],
+  }
+
+  // Without a hasher a legacy entry cannot be migrated and is dropped.
+  assert.deepEqual(
+    normalizeAfkNoteIdEntries(stored).map((entry) => entry.id),
+    ["n2-gold"],
+  )
+
+  const migrated = normalizeAfkNoteIdEntries(stored, { keyForLine: afkKey })
+  assert.deepEqual(migrated, [
+    { id: "n1-gold", sessionID: "ses_one", key: afkKey(legacyLine), tag: "Heads up", at: 10 },
+    { id: "n2-gold", sessionID: "ses_one", key: afkKey("Second kept line."), tag: "You should know", at: 20 },
+  ])
+  assert.equal(JSON.stringify(migrated).includes(legacyLine), false, "no legacy line survives migration")
+  assert.equal(JSON.stringify(migrated).includes("Stray text"), false)
+  for (const entry of migrated) {
+    assert.deepEqual(Object.keys(entry).sort(), ["at", "id", "key", "sessionID", "tag"])
+  }
+
+  // A merge against an old-format map rewrites it sanitized, keeping valid
+  // new-format entries untouched.
+  const merged = mergeAfkNoteIdEntries(
+    stored,
+    { id: "n9-gnew", sessionID: "ses_one", key: afkKey("Newly issued line."), tag: "Heads up", at: 90 },
+    { keyForLine: afkKey },
+  )
+  assert.deepEqual(
+    merged.map((entry) => entry.id),
+    ["n1-gold", "n2-gold", "n9-gnew"],
+  )
+  assert.equal(JSON.stringify(merged).includes(legacyLine), false)
+
+  // The migrated id resolves through `seen` (line + stored tag); once the
+  // line leaves `seen` it is refused and never aliased to another line.
+  assert.deepEqual(resolveAfkNoteId(stored, "ses_one", "n1-gold", [legacyLine], afkKey), {
+    line: legacyLine,
+    tag: "Heads up",
+  })
+  assert.equal(resolveAfkNoteId(stored, "ses_one", "n1-gold", [], afkKey), null)
+  assert.equal(
+    resolveAfkNoteId(stored, "ses_one", "n1-gold", ["Second kept line."], afkKey),
+    null,
+    "a migrated id whose line left seen is refused, not aliased",
+  )
+  assert.deepEqual(resolveAfkNoteIdEntry(stored, "ses_one", "n1-gold", afkKey), {
+    id: "n1-gold",
+    sessionID: "ses_one",
+    key: afkKey(legacyLine),
+    tag: "Heads up",
+    at: 10,
+  })
 })
 
 test("the persisted AFK note id map prunes the oldest ids without aliasing across generations", () => {
+  const seen = ["Generation A line.", "Generation B line.", "Next generation B line."]
   let entries = []
   entries = mergeAfkNoteIdEntries(
     entries,
-    { id: "n1-ga", sessionID: "ses_one", line: "Generation A line.", tag: "Heads up", at: 1 },
+    { id: "n1-ga", sessionID: "ses_one", key: afkKey("Generation A line."), tag: "Heads up", at: 1 },
     { max: 2 },
   )
   entries = mergeAfkNoteIdEntries(
     entries,
-    { id: "n1-gb", sessionID: "ses_one", line: "Generation B line.", tag: "You should know", at: 2 },
+    { id: "n1-gb", sessionID: "ses_one", key: afkKey("Generation B line."), tag: "You should know", at: 2 },
     { max: 2 },
   )
   // Same sequence number, different generation: both exact ids coexist and
   // each resolves only its own line.
-  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-ga"), {
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-ga", seen, afkKey), {
     line: "Generation A line.",
     tag: "Heads up",
   })
-  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-gb"), {
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-gb", seen, afkKey), {
     line: "Generation B line.",
     tag: "You should know",
   })
 
   entries = mergeAfkNoteIdEntries(
     entries,
-    { id: "n2-gb", sessionID: "ses_one", line: "Next generation B line.", tag: "Heads up", at: 3 },
+    { id: "n2-gb", sessionID: "ses_one", key: afkKey("Next generation B line."), tag: "Heads up", at: 3 },
     { max: 2 },
   )
   assert.equal(entries.length, 2, "the persisted map stays bounded")
   assert.equal(
-    resolveAfkNoteId(entries, "ses_one", "n1-ga"),
+    resolveAfkNoteId(entries, "ses_one", "n1-ga", seen, afkKey),
     null,
     "the pruned oldest id is refused, not aliased to a surviving note",
   )
-  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-gb"), {
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n1-gb", seen, afkKey), {
     line: "Generation B line.",
     tag: "You should know",
   })
-  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n2-gb"), {
+  assert.deepEqual(resolveAfkNoteId(entries, "ses_one", "n2-gb", seen, afkKey), {
     line: "Next generation B line.",
     tag: "Heads up",
   })
