@@ -254,12 +254,12 @@ It may have been dropped as stale: the session resolved it after the
 transcript snapshot and before delivery. Drops are visible — run
 `/ysk memory` to see the stale-dropped count and the last dropped notes with
 their `tag: line`. The check is a deterministic heuristic (no extra model
-call): a note drops only when a later block shares its anchor with an
-accepted signal and no unresolved wording. The rule is caveat-safe by
-default, not keyword-based: only a note that explicitly claimed a missing
-status (not merged, never started, is missing, and similar) may drop on a
-merge or check-pass signal; every other note — including a caveat worded
-with no caveat keywords — needs an explicit fix or acknowledgement.
+call): only an explicit status note — one that claimed a missing status
+(not merged, never started, is missing, and similar) — is ever dropped,
+and only when a later block shares its anchor with a matching signal and
+no unresolved wording. A caveat or limitation note is always delivered,
+even when a later block claims an explicit fix, however the caveat is
+worded; the bounded dropped list therefore only ever contains status notes.
 
 ## A verdict could not be recorded
 

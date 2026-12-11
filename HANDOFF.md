@@ -117,15 +117,16 @@
 
 ## In flight
 
-- Issue #73 (freshness re-check before delivering a note) is on branch
-  `feat/73-note-freshness`, PR #93. A deterministic heuristic re-reads only messages
-  newer than the transcript snapshot before any delivery path; the rule is
-  caveat-safe by default, not keyword-based — only an explicit status note
-  may drop on a merge/check-pass, every other note needs an explicit
-  fix/ack. Drops are persisted (`staleDropped` count plus the last 10
-  notes) and shown by `/ysk memory`; `/ysk reset memory` clears them while
-  `known`/`seen` stay. Demo: `node scripts/demo-stale.mjs` ->
-  `RESULT stale ok`. No version bump; `0.13.0` is a separate release slice.
+- Issue #73 (freshness re-check before delivering a note) landed on `main`
+  (PR #93); issue #95 (`fix/95-status-only-drops`) narrows it so only explicit
+  status notes ever drop — caveat/limitation notes always deliver, even on
+  an explicit fix signal. A deterministic heuristic re-reads only messages
+  newer than the transcript snapshot before any delivery path. Drops are
+  persisted (`staleDropped` count plus the last 10 status notes, bounded
+  because only status notes drop) and shown by `/ysk memory`; `/ysk reset
+  memory` clears them while `known`/`seen` stay. Demo:
+  `node scripts/demo-stale.mjs` -> `RESULT stale ok`. No version bump;
+  `0.13.0` is a separate release slice.
 
 ## Next step
 

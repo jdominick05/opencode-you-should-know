@@ -736,19 +736,17 @@ const STALE_FILE_EXTENSIONS = new Set([
   "txt",
 ])
 
-// Caveat-safe by default (#73 revision): only a narrow status allowlist may
-// drop on a merge/check-pass signal. A status note explicitly says something
-// is not merged/started/run/missing/opened/pushed/closed/shipped/pending
-// (see `noteIsStatusNote`); only those notes may use these signals, and only
-// with the note anchor in the same later block.
+// Only explicit status notes may ever drop (#95): a note that says
+// something is not merged/started/run/missing/opened/pushed/closed/shipped/
+// pending (see `noteIsStatusNote`). A caveat or limitation note is always
+// delivered, however it is worded and even when a later block claims an
+// explicit fix — a reworded caveat that drops on a mistaken "fixed" would
+// vanish from the bounded last-10 dropped list, while this rule keeps that
+// list a status-note diagnostic only.
 const STALE_STATUS_SIGNAL =
   /\b(?:merged|ran|started|completed|pushed|closed|shipped|green)\b|\bexit(?:\s+code)?\s+0\b|\bresult\s+pass(?:ed)?\b/i
 
-// Every other note — including a limitation worded without any caveat
-// keyword — needs an explicit fix/acknowledgement signal. A merged PR or a
-// green check is not proof that a caveat is gone: best-effort redaction
-// stays best-effort after its PR merges, and a reworded caveat must not lose
-// that protection just because it avoids the word "risk".
+// For a status note, an explicit fix/acknowledgement is also accepted.
 const STALE_EXPLICIT_FIX_SIGNAL =
   /\b(?:fixed|addressed|resolved|handled|mitigated|removed|acknowledged)\b|\bno\s+longer\b|\bdocumented\s+as\s+resolved\b/i
 
@@ -864,9 +862,8 @@ function freshnessBlocks(message) {
  * merged/started/run/missing/opened/pushed/closed/shipped/pending, matched
  * over the line plus the explanation ("PR #77 is not merged", "the
  * verification never started", "the file is missing", "not pushed").
- * This is the only allowlist that may drop on a merge/check-pass signal.
- * Every other note is caveat-safe by default, however it is worded: a
- * limitation written without any caveat keyword is still protected.
+ * This is the only kind of note that may ever drop. Every other note —
+ * a caveat or limitation, however it is worded — is always delivered.
  *
  * @param {{ line?: string, explanation?: string } | string | null | undefined} note
  * @returns {boolean}
@@ -878,23 +875,22 @@ export function noteIsStatusNote(note) {
 /**
  * Whether a note looks already resolved by the messages that arrived after
  * the transcript snapshot was taken. This is a deterministic heuristic, not
- * a model call, and it is caveat-safe by default rather than keyword-based:
- * a note is stale only when it has a concrete anchor (a PR/issue reference,
- * a file path or a backticked command) and a single later block contains
- * that anchor together with an accepted signal, with no clear unresolved
- * signal in the same block. Notes with no anchor, no later messages, or
- * only unrelated later text are never stale, so a false negative
- * (delivering a resolved note) is preferred over a false positive
+ * a model call. Only an explicit status note (`noteIsStatusNote`) can ever
+ * be stale: a caveat or limitation note is always delivered, even when a
+ * later block contains an explicit `fixed`/`resolved`/`addressed` signal.
+ * A status note is stale only when it has a concrete anchor (a PR/issue
+ * reference, a file path or a backticked command) and a single later block
+ * contains that anchor together with an accepted signal, with no clear
+ * unresolved signal in the same block. Notes with no anchor, no later
+ * messages, or only unrelated later text are never stale, so a false
+ * negative (delivering a resolved note) is preferred over a false positive
  * (dropping a useful one).
  *
- * Accepted signals depend on the note kind. A status note (`noteIsStatusNote`)
- * may drop on a merge/check-pass signal (`merged`, `ran`, `started`,
+ * For a status note, a merge/check-pass signal (`merged`, `ran`, `started`,
  * `completed`, `pushed`, `closed`, `shipped`, `RESULT PASS`, `exit 0`,
- * `green`) or an explicit fix. Every other note needs an explicit
- * fix/acknowledgement (`fixed`, `addressed`, `resolved`, `handled`,
+ * `green`) or an explicit fix (`fixed`, `addressed`, `resolved`, `handled`,
  * `mitigated`, `removed`, `no longer`, `acknowledged`, `documented as
- * resolved`): a merge or a green check does not prove a limitation is gone,
- * because best-effort redaction is still best-effort after its PR merges.
+ * resolved`) counts, unless the same block carries unresolved wording.
  *
  * @param {{ line?: string, explanation?: string } | string | null | undefined} note
  * @param {Array<any>} [snapshotMessages] the messages used for the snapshot
@@ -906,10 +902,11 @@ export function noteLooksResolved(note, snapshotMessages, laterMessages) {
   const anchors = noteAnchors(note)
   if (!anchors.length) return false
   if (!Array.isArray(laterMessages) || !laterMessages.length) return false
-  const status = noteIsStatusNote(note)
+  // Status notes only (#95): caveats and limitations always deliver.
+  if (!noteIsStatusNote(note)) return false
   for (const message of laterMessages) {
     for (const block of freshnessBlocks(message)) {
-      const signalApplies = STALE_EXPLICIT_FIX_SIGNAL.test(block) || (status && STALE_STATUS_SIGNAL.test(block))
+      const signalApplies = STALE_EXPLICIT_FIX_SIGNAL.test(block) || STALE_STATUS_SIGNAL.test(block)
       if (!signalApplies) continue
       if (STALE_UNRESOLVED_SIGNAL.test(block)) continue
       if (anchors.some((anchor) => anchorInBlock(anchor, block))) return true

@@ -654,10 +654,10 @@ test("the legacy feedback key strips the tag and ignores case and punctuation", 
   assert.equal(memoryEntryKey(""), "")
 })
 
-// Freshness re-check (#73): only later messages count, a concrete anchor and
-// a resolution signal must share a block, and the rule is caveat-safe by
-// default — only an explicit status note may drop on a merge/check-pass;
-// every other note needs an explicit fix/ack.
+// Freshness re-check (#73, narrowed by #95): only later messages count, a
+// concrete anchor and a resolution signal must share a block, and only an
+// explicit status note may ever drop — a caveat/limitation note always
+// delivers, even on an explicit fix/ack signal.
 function laterAssistant(text) {
   return { type: "assistant", content: [{ type: "text", text }] }
 }
@@ -676,11 +676,10 @@ test("stale check: a missing-file status note resolves when the file work comple
   assert.equal(noteLooksResolved(note, [], [laterAssistant("The lib.js guard is completed.")]), true)
 })
 
-test("stale check: a non-status file note resolves only on an explicit fix", () => {
+test("stale check: a non-status file note never resolves, even on an explicit fix", () => {
   const note = { line: "lib.js does not handle the oversized input yet.", tag: "Heads up" }
   assert.equal(noteIsStatusNote(note), false)
-  assert.equal(noteLooksResolved(note, [], [laterAssistant("The lib.js input cap is fixed and tests passed.")]), true)
-  // Completion/pass wording alone does not drop a default (caveat-safe) note.
+  assert.equal(noteLooksResolved(note, [], [laterAssistant("The lib.js input cap is fixed and tests passed.")]), false)
   assert.equal(noteLooksResolved(note, [], [laterAssistant("lib.js handling completed; checks passed and green.")]), false)
 })
 
@@ -731,8 +730,8 @@ test("stale check: a merged PR does not drop a best-effort caveat note", () => {
 
 test("stale check: a reworded caveat without caveat keywords survives a merge and check-pass", () => {
   // No risk/may/could/best-effort/limitation wording at all: keyword-based
-  // detection would call this a plain note, but the default-safe rule still
-  // protects it. Only an explicit fix/ack may drop it.
+  // detection would call this a plain note, but only a status note may ever
+  // drop, so it is protected from a merge, a check-pass and a fix alike.
   const note = {
     line: "Secret redaction in lib.js quietly lets unusual secret shapes through.",
     tag: "Heads up",
@@ -749,32 +748,26 @@ test("stale check: a reworded caveat without caveat keywords survives a merge an
   )
   assert.equal(
     noteLooksResolved(note, [], [laterAssistant("The lib.js redaction gap is fixed; unusual shapes now fail closed.")]),
-    true,
+    false,
+    "an explicit fix word must not drop a caveat note (#95)",
   )
 })
 
-test("stale check: an explicit fix or acknowledgement drops a caveat note", () => {
+test("stale check: an explicit fix or acknowledgement never drops a caveat note", () => {
   const note = {
     line: "Redaction in lib.js is best-effort and not a guarantee.",
     tag: "Heads up",
     explanation: "**Best-effort redaction**\n- Unknown secret shapes can still pass through.",
   }
-  assert.equal(
-    noteLooksResolved(note, [], [laterAssistant("The lib.js redaction limitation is fixed; unknown shapes now fail closed.")]),
-    true,
-  )
-  assert.equal(
-    noteLooksResolved(note, [], [laterAssistant("lib.js is no longer best-effort.")]),
-    true,
-  )
-  assert.equal(
-    noteLooksResolved(note, [], [laterAssistant("The lib.js caveat was acknowledged and documented as resolved.")]),
-    true,
-  )
-  assert.equal(
-    noteLooksResolved(note, [], [laterAssistant("The exposure in lib.js was mitigated.")]),
-    true,
-  )
+  for (const text of [
+    "The lib.js redaction limitation is fixed; unknown shapes now fail closed.",
+    "lib.js is no longer best-effort.",
+    "The lib.js caveat was acknowledged and documented as resolved.",
+    "The exposure in lib.js was mitigated.",
+    "The lib.js redaction limitation is resolved and handled.",
+  ]) {
+    assert.equal(noteLooksResolved(note, [], [laterAssistant(text)]), false, text)
+  }
 })
 
 test("stale check: still-open and not-fixed later text keeps the note", () => {
@@ -815,13 +808,21 @@ test("stale check: negated resolution phrases with contractions and auxiliaries 
   assert.equal(noteLooksResolved(statusNote, [], [laterAssistant("PR #77 hasn't been merged.")]), false)
 })
 
-test("stale check: an affirmative has-been-fixed later block still drops a caveat note", () => {
+test("stale check: an affirmative has-been-fixed later block still delivers a caveat note", () => {
   const caveatNote = {
     line: "Redaction in lib.js is best-effort and not a guarantee.",
     tag: "Heads up",
   }
   assert.equal(
     noteLooksResolved(caveatNote, [], [laterAssistant("The lib.js redaction limitation has been fixed.")]),
+    false,
+    "caveats always deliver (#95)",
+  )
+  // A status note with the same later wording still drops.
+  const statusNote = { line: "The guard in lib.js is missing.", tag: "Heads up" }
+  assert.equal(noteIsStatusNote(statusNote), true)
+  assert.equal(
+    noteLooksResolved(statusNote, [], [laterAssistant("The lib.js guard has been fixed.")]),
     true,
   )
 })

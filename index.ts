@@ -18,7 +18,6 @@ import {
   inScope,
   memoryEntry,
   memoryEntryKey,
-  noteIsStatusNote,
   noteKey,
   noteLooksResolved,
   noteWasIgnored,
@@ -2240,9 +2239,8 @@ export default Plugin.define({
         // call ran, and in AFK mode delivery can be later still. Re-read the
         // context and compare only the messages newer than the snapshot. No
         // second model call: `noteLooksResolved` is a deterministic,
-        // caveat-safe-by-default heuristic — only an explicit status note
-        // may drop on a merge or green check; every other note needs an
-        // explicit fix/ack. A failed re-read
+        // heuristic — only an explicit status note may ever drop; a
+        // caveat/limitation note always delivers (#95). A failed re-read
         // delivers the note. A stale note is not delivered and not added to
         // `seen`; it is recorded in the bounded stale list so the drop stays
         // visible in `/ysk memory`.
@@ -2260,9 +2258,8 @@ export default Plugin.define({
           const entry: StaleDroppedEntry = {
             line: note.line,
             tag: note.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW,
-            reason: noteIsStatusNote(note)
-              ? "already resolved in later messages"
-              : "addressed in later messages",
+            // Only status notes can drop now (#95), so the reason is fixed.
+            reason: "already resolved in later messages",
             at: Date.now(),
           }
           state.staleDropped = nonNegativeInt(state.staleDropped) + 1
