@@ -28,6 +28,20 @@ and are tested with plain Node.
   `node tools/privacy-scan.mjs --refs`.
 - License: AGPL-3.0-or-later. Do not add code under another license.
 
+## Local install sync
+
+Run `node tools/sync-local.mjs` to copy the package's published files to the
+local OpenCode plugin directory (default
+`~/.config/opencode/you-should-know`, overridable with `--dest <dir>` or
+`YSK_LOCAL_DIR`). The file set comes from `package.json` `files`, never a
+hand-written list: `package.json` is always included, directory entries expand
+recursively, and every string `exports` target must be in the copied set. Every
+copied file is verified by SHA-256. Use `--verify` to compare source and
+destination without writing, and `--self-test` to prove copy, verify, a deleted
+required file and automatic new-file pickup in a temporary destination. The
+sync never prunes or deletes destination files, and `tools/` stays out of the
+npm `files` list because it is repo tooling.
+
 ## Issues, subagents and pull requests
 
 Work is tracked as GitHub issues, one per slice. The orchestrator (the primary

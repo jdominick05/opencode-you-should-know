@@ -44,6 +44,7 @@ jobs:
       - run: node tools/docs-check.mjs --self-test
       - run: node tools/pr-ready.mjs --self-test
       - run: node tools/privacy-scan.mjs --self-test
+      - run: node tools/sync-local.mjs --self-test
       - run: npm run build:gui
 
   pr-metadata:
