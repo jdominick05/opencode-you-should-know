@@ -9,6 +9,11 @@ For the desktop app, use the global config at
 from the plugins configured there; a project-only config runs the server part
 but may not give you the pretty pill.
 
+The Psychoscript GUI (`gui/plugin.toml`, contract 1.22) requires OpenCode
+Desktop 2.6.4+ and ships in package release 0.18.0. Package 0.17.2 is the last
+release with the legacy Electron GUI: older Desktop users must pin
+`opencode-you-should-know@0.17.2` and must not update to 0.18.0.
+
 The simplest entry:
 
 ```jsonc
@@ -17,7 +22,8 @@ The simplest entry:
 }
 ```
 
-A clone or a local build uses a path instead:
+A clone or a local checkout uses a path instead (the desktop GUI is loaded from
+`gui/plugin.toml` directly; there is no GUI build step):
 
 ```jsonc
 {

@@ -327,7 +327,7 @@ function modelIsUnset(value: unknown): boolean {
 // The persisted AFK id-map key for a note line (#135): SHA-256 hex of the
 // normalized line (`noteKey`: case, whitespace and trailing punctuation
 // ignored, matching dedupe). Computed server-side with `node:crypto` only;
-// `lib.js` and the browser GUI bundle stay free of Node-only imports and
+// `lib.js` and the desktop GUI stay free of Node-only imports and
 // receive this as the `keyForLine` callback for `resolveAfkNoteId`.
 function afkNoteIdKey(line: string): string {
   return createHash("sha256").update(noteKey(line)).digest("hex")

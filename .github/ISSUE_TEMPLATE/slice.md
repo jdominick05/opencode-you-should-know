@@ -30,7 +30,7 @@ refusal cases. Merge the RFC before the code. -->
 ```text
 npm test
 node scripts/demo.mjs
-npm run build:gui
+node scripts/demo-gui.mjs
 node tools/privacy-scan.mjs .
 ```
 

@@ -3,7 +3,7 @@
 
 // Server-only bridge to the local OpenCode HTTP API. The native mobile app
 // cannot load GUI plugins, but it renders server forms and notifies for them.
-// Keep this module out of gui.tsx so the GUI bundle stays browser-safe.
+// Keep this module out of the desktop `gui/` folder so the GUI stays browser-safe.
 
 import fs from "node:fs"
 import os from "node:os"

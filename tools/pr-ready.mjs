@@ -346,7 +346,7 @@ function isBareNothing(value) {
 
 const GENERATED_PATH_PATTERNS = [/^dist\//i, /^dist\\/i]
 
-/** Size ignores generated build output (this project commits dist/). */
+/** Size ignores generated build output paths if any are present. */
 export function effectiveSize(pr) {
   const files = Array.isArray(pr.files) ? pr.files : []
   if (files.length > 0) {
