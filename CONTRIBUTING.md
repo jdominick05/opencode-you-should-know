@@ -31,8 +31,8 @@ npm test
 node scripts/demo.mjs
 node scripts/demo-background.mjs
 node scripts/demo-mobile.mjs
+node scripts/demo-gui.mjs
 node tools/docs-check.mjs
-npm run build:gui
 node tools/privacy-scan.mjs .
 node tools/pr-ready.mjs --self-test
 node tools/docs-check.mjs --self-test
@@ -58,5 +58,6 @@ Every release needs a docs pass:
 ## Scope of a slice
 
 Keep one issue, one branch, one PR. Do not widen the observer allowlist, add
-credentials, or publish to npm from a PR. The GUI bundle
-`dist/gui-experimental.cjs` is generated; rebuild and commit it with `gui.tsx`.
+credentials, or publish to npm from a PR. The desktop GUI is source-loaded from
+`gui/` (`plugin.toml`, `init.ts`, `model.ts`); there is no GUI build step and
+the legacy Electron `.cjs` bundle is gone.

@@ -7,7 +7,7 @@
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
 | RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful/known_useful verdict), `markKnown` and `presence` bridge for the desktop GUI and the CLI/TUI |
-| Desktop GUI | `gui.tsx`, `dist/gui-experimental.cjs` | Composer pill and popover card |
+| Desktop GUI | `gui/plugin.toml`, `gui/init.ts`, `gui/model.ts` | Psychoscript composer pill and popover card |
 | CLI/TUI | `tui.tsx`, `tui-model.js` | Status line, `/ysk-panel` note panel, actions and presence in the terminal |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
 | Mobile demo | `scripts/demo-mobile.mjs` | Discover → push check → form → reply → cancel |
@@ -21,10 +21,16 @@
 | Based-on demo | `scripts/demo-based-on.mjs` | Snapshot timestamp → synthetic note and metadata → AFK prompt → no-timestamp note with no basis |
 | Good-catch demo | `scripts/demo-good-catch.mjs` | Older verdict → known_useful (known + useful coexist) → plain known differs → prompt views → `/ysk memory` |
 | Context demo | `scripts/demo-context.mjs` | Person answer after 10 more tool calls → old normal output omitted → consumer pin vs dependency main keep their repos → prompt guidance |
+| GUI demo | `scripts/demo-gui.mjs` | Manifest + exports + compatibility docs → pill states → RPC response shape → note attachment → action sequences → stale poll protection |
 | Cost | `scripts/cost-estimate.mjs` | Rate table and calculator |
 
-The desktop GUI is a prebuilt CommonJS bundle because OpenCode Desktop loads a
-single GUI file. Rebuild it with `npm run build:gui`.
+The desktop GUI is a Psychoscript folder plugin (`gui/plugin.toml`,
+`gui/init.ts`, `gui/model.ts`) targeting contract 1.22. OpenCode Desktop 2.6.4+
+loads the folder directly with no build step. Package release 0.18.0 is the
+minimum release with this GUI; 0.17.2 is the last release with the legacy
+Electron `.cjs` bundle, so older Desktop users must pin
+`opencode-you-should-know@0.17.2` and must not update to 0.18.0. There is no
+dual-host mode: `exports["./gui-experimental"]` points at `gui/plugin.toml`.
 
 ## A check, step by step
 
@@ -259,30 +265,35 @@ starts one main-agent turn. That turn is the delivery and the triage.
 
 ## The composer pill
 
-The desktop GUI polls `you_should_know.status` for the mounted session. The
-response carries `checking`, `enabled`, `eligible`, `failures`, `skips`, the
-optional `lastSuccessAt`/`lastErrorAt`/`lastError`, the optional
+The desktop GUI (`gui/init.ts`) polls `status` through
+`Server.RpcAsync("you-should-know", "status", { sessionID })` for the routed
+session every 1.5 seconds and sends `presence` at session start and every 30
+seconds. `ServerResponse.json` carries `{ output }` (or `data.output`); a
+non-OK response or an invalid payload is treated as unreachable. The response
+carries `checking`, `enabled`, `eligible`, `failures`, `skips`, the optional
+`lastSuccessAt`/`lastErrorAt`/`lastError`, the optional
 `lastSkipAt`/`skipReason` and an optional pending `note`, so one poll drives
-every pill state. In priority order:
+every pill state. Per-session state is keyed by `props.sessionId`. In priority
+order:
 
 | State | Pill |
 |---|---|
-| a note is pending | the existing note pill and card, unchanged |
-| a check is in flight | `You should know · checking…` |
-| no status response yet, or the last poll failed | `You should know · connecting…`, with a static gray dot |
-| disabled globally | `You should know · paused`, never "watching" |
-| the session is a child or outside `projects`/`exclude` | `You should know · out of scope`, with a static gray dot |
-| the last completed check failed | `You should know · check failed`, with a static amber dot |
-| the last check had no usable model | `You should know · observer unavailable`, with a static amber dot |
-| the last check had an empty transcript | `You should know · waiting for context`, with a static gray dot |
-| enabled, eligible, idle and no recorded skip or failure | `You should know · watching`, with a small pulsing heartbeat dot |
+| a note is pending | the note pill and card (`warning`/`warning` for Heads up, `info` otherwise) |
+| a check is in flight | `You should know · checking…`, `info` icon with `accent` tone |
+| no status response yet, or the last poll failed | `You should know · connecting…`, neutral `info` icon |
+| disabled globally | `You should know · paused`, never "watching", neutral `info` icon |
+| the session is a child or outside `projects`/`exclude` | `You should know · out of scope`, neutral `info` icon |
+| the last completed check failed | `You should know · check failed`, `warning` icon and `warning` tone |
+| the last check had no usable model | `You should know · observer unavailable`, `warning` icon and `warning` tone |
+| the last check had an empty transcript | `You should know · waiting for context`, neutral `info` icon |
+| enabled, eligible, idle and no recorded skip or failure | `You should know · watching`, `circle-check` icon with `success` tone |
 
-The heartbeat pill is persistent, so the person can see the observer is alive
+The status pill is persistent, so the person can see the observer is alive
 between notes. A session starts unreachable: only a successful status response
-turns the heartbeat on, and a failed poll turns it back off, so a stopped or
-restarting server cannot leave a green "watching" pulse behind. A cached note is
-not cleared by a failed poll; it stays visible because it is the person's
-pending item. The status handler mirrors the check's scope guard: a child
+turns watching on, and a failed poll turns reachability and checking back off,
+so a stopped or restarting server cannot leave a green watching state behind. A
+cached note is not cleared by a failed poll; it stays visible because it is the
+person's pending item. The status handler mirrors the check's scope guard: a child
 session is not eligible, and `inScope` uses the session directory or the plugin
 directory against the in-process `projects` and `exclude` options. Adding the
 project to `projects` or removing it from `exclude` makes it eligible. A cached
@@ -304,11 +315,19 @@ while connected, eligible and not in a known failure or skip state; **watching
 requires a real attempted check outcome, and skipped/not-configured states are
 distinct**. Watching means the observer is connected and eligible, not that
 checks succeed or produce a note. The menu shows the last successful check
-time, the last skipped check time, and the last error when failed. The dot uses
-the theme's success token and a CSS animation while watching, a static gray
-token while connecting, paused, out of scope or waiting for context, and a
-static amber token for a failed check or unavailable observer; it does not
-animate under `prefers-reduced-motion: reduce`. The status handler reads the
+time, the last skipped check time, and the last error when failed.
+
+The Psychoscript contract 1.22 pill has no CSS injection or pseudo-element dot:
+it renders a `ComposerPillView` with `label`, `icon`, `tone` and `title` and a
+`renderMenu` popover. Health is still visible through the icon and tone:
+watching uses the `circle-check` icon with `success`; checking uses `accent`;
+a failed check or unavailable observer uses the `warning` icon with `warning`;
+connecting, paused, out of scope and waiting for context stay neutral; a Heads
+up note uses `warning`, and a normal note uses `info`. Watching is only green
+when the server answered, the observer is enabled, the session is eligible, no
+check is running and no failure or skip is recorded, so there is no false
+green state. The old pulsing heartbeat animation is gone because contract 1.22
+offers a static capsule icon/tone, not a style hook. The status handler reads the
 in-process
 `enabled` and scope values, while merging the stored session record on every
 1.5-second poll so a failure or recovery recorded by another plugin instance is
@@ -324,14 +343,32 @@ after the check finishes, across prompts and reloads. That poll is a local RPC;
 it is not a model call. If the host's “Working” spinner stays on while a check
 runs, the plugin is blocking the idle transition and should be updated.
 
+Clicking the pill opens the host-owned popover filled by `renderMenu`. With a
+pending note, the card shows the tag, note line, full Markdown explanation and
+optional basis line, plus **Useful**, **Ask agent**, **Knew this**, **Known,
+good catch**, **Not useful** and **Dismiss**. **Useful** and **Ask agent**
+attach the note with `Composer.AttachNote({ title, text, origin })` and call
+`Composer.Focus()`; **Useful** then calls `dismiss` with `verdict: "useful"`,
+while **Ask agent** calls `dismiss` with no verdict. **Knew this** calls
+`markKnown` (the server clears the desktop note itself), **Known, good catch**
+calls `dismiss` with `known_useful`, **Not useful** calls `dismiss` with
+`not_useful`, and **Dismiss** calls `dismiss` with no verdict. On success the
+local note clears and the action bumps a generation so an in-flight status
+response cannot put it back; on an attach or RPC failure the note stays pending
+and `Toast.Error` shows the error. Clicking an action or the close button calls
+`Popover.Close()`, which closes the host-owned pill popover: the host handles
+it as `ClosePopover`, which clears `Overlay::PillMenu` as well as ordinary
+plugin popovers. With no pending note, the popover shows the status details
+(description, last successful check, last skipped check and last error).
+
 ## The CLI/TUI part
 
 The terminal loads the package's `./tui` export when the package is listed in
 the global CLI config (`~/.config/opencode/cli.json` or
 `$XDG_CONFIG_HOME/opencode/cli.json`). The server part still comes from
-`opencode.json(c)`. The TUI part does not import `gui.tsx`, SolidJS desktop
-components or a browser; it uses `@opencode/plugin/tui` and the same `YskRpc`
-contract as the desktop GUI.
+`opencode.json(c)`. The TUI part does not import the desktop `gui/` folder,
+SolidJS desktop components or a browser; it uses `@opencode/plugin/tui` and the
+same `YskRpc` contract as the desktop GUI.
 
 `tui.tsx` registers two slots and one command:
 
@@ -487,7 +524,7 @@ The plugin uses OpenCode's plugin-scoped storage:
   200 issued ids across all sessions. Since #135 the persisted entries are
   `{ entries: [{ id, sessionID, key, tag, at }] }` where `key` is the
   SHA-256 hex of the normalized note line (computed server-side with
-  `node:crypto`; `lib.js` and the GUI bundle take no Node-only import): the
+  `node:crypto`; `lib.js` and the `gui/` folder take no Node-only import): the
   id map stores a hash only and contains no note text. The issuing instance
   records the line in `seen` and persists global state, then writes its
   entry, both before the AFK prompt is sent — as a read-merge-write under

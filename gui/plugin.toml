@@ -1,0 +1,10 @@
+id = "you-should-know"
+name = "You should know"
+version = "0.17.2"
+contract = "1.22"
+entry = "init.ts"
+description = "A side observer pill and note card above the session composer"
+capabilities = ["server-rpc"]
+authors = ["jdominick05"]
+license = "AGPL-3.0-or-later"
+homepage = "https://github.com/jdominick05/opencode-you-should-know#readme"

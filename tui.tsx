@@ -3,7 +3,7 @@
 
 // CLI/TUI part. The server owns the observer, checks and storage; this part
 // only reads YskRpc status, sends presence and calls the existing actions.
-// It intentionally does not import gui.tsx or any desktop/browser code.
+// It intentionally does not import the desktop `gui/` folder or any desktop/browser code.
 
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { For, Show, createSignal, onCleanup } from "solid-js"

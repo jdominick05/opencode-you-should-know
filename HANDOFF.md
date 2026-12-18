@@ -15,13 +15,67 @@
   PR #138), which includes the hash-only AFK id map fix (#135, PR #136);
   protected, no direct pushes.
 - The local plugin has the `0.16.0` server code; package metadata and
-  README are at `0.17.2`. The desktop app needs a restart to load the
-  `0.17.2` GUI bundle.
+  README are at `0.17.2`. #141 is not synced to the real local install; the
+  running desktop app still has the legacy GUI until the `0.18.0` release is
+  installed and the app is restarted.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone; the Opus issue list (#68–#76) is complete.
+
+## In flight (#141, Psychoscript GUI)
+
+- Issue #141, branch `fix/141-psychoscript-gui`, PR #142
+  (https://github.com/jdominick05/opencode-you-should-know/pull/142).
+- Migrated only the desktop GUI from the legacy Electron `.cjs` bundle to a
+  Psychoscript folder plugin: `gui/plugin.toml` (contract 1.22, version
+  matching `package.json` 0.17.2 for now), `gui/init.ts` (`plugin.defineWindow`,
+  `ctx.AddComposerPill`, `renderMenu`, `Composer.AttachNote`/`Focus`,
+  `Server.RpcAsync`, `Toast.Error`, `Popover.Close`) and pure `gui/model.ts`.
+  The pill keeps the note/checking/connecting/paused/out-of-scope/check-failed/
+  waiting-for-context/observer-unavailable/watching priority and health
+  semantics; health is shown through the capsule icon and tone (watching gets
+  `circle-check`/`success` only when reachable, enabled, eligible, not checking
+  and with no failure/skip). The old CSS pulsing dot is gone because contract
+  1.22 has no CSS injection/pseudo-element style hook.
+- `renderMenu` keeps the note card and actions **Useful**, **Ask agent**,
+  **Knew this**, **Known, good catch**, **Not useful**, **Dismiss** (the five
+  requested plus the existing #75 good-catch action). Useful/Ask attach via
+  `Composer.AttachNote({ title, text, origin })` + `Composer.Focus()`; Useful
+  then records `dismiss` verdict `useful`, Ask records no verdict; Knew calls
+  `markKnown` (the server already clears the desktop note); Not useful records
+  `not_useful`; Dismiss records no verdict; Known, good catch records
+  `known_useful`. On success the local note clears and bumps a generation so an
+  in-flight status response cannot restore it; on attach/RPC failure the note
+  stays and `Toast.Error("You should know", error)` shows.
+- `Popover.Close()` closes the host-owned pill popover too: the host maps
+  `Request::ClosePopover` to `close_popover`, which takes `plugins.overlay`
+  (including `Overlay::PillMenu`). Actions call `Popover.Close()` on press.
+  `ServerResponse.json` is the RPC body `{ output }` (the host also accepts
+  `data.output`); a non-OK response, non-JSON error, or invalid status payload
+  is treated as unreachable/connecting and clears `checking`. Poll is 1.5s;
+  presence is immediate at session start and every 30s. State is keyed by
+  `props.sessionId`; the routed session is watched like the old mounted-session
+  `createKeyed`, and empty draft session ids get no pill.
+- Packaging: `exports["./gui-experimental"] = "./gui/plugin.toml"`, `files`
+  includes `gui`; removed `gui.tsx`, `vite.config.ts`,
+  `dist/gui-experimental.cjs`, `build:gui`, vite devDependencies, publish/CI
+  build references. Added `test/gui.test.mjs`, `scripts/demo-gui.mjs` (CI),
+  and `sync-local` self-test checks for `gui/` and the new export target.
+- Compatibility decision (do not relitigate): declare **OpenCode Desktop
+  2.6.4+ (GUI contract 1.22)** as the minimum; no dual-host mode. The eventual
+  release is **0.18.0** (pre-1.0 breaking minor), **not** 0.17.3; do not bump
+  `package.json` or `gui/plugin.toml` versions in this PR — the 0.18.0 release
+  docs pass bumps both plus the README badge. **0.17.2 is the last legacy
+  Electron GUI release**; older Desktop users must pin
+  `opencode-you-should-know@0.17.2` (a `^0.17.2` range will not pull 0.18.0)
+  and must not update to 0.18.0. Documented in README (Compatibility),
+  `docs/troubleshooting.md`, `docs/how-it-works.md`,
+  `docs/configuration.md`, and asserted by `scripts/demo-gui.mjs`.
+- Next step: review/fix on #141; stop before merge. After merge, 0.18.0 release
+  docs pass bumps `package.json`, `gui/plugin.toml` and README badge to 0.18.0
+  and updates this handoff.
 
 ## What landed (0.17.2)
 
@@ -285,11 +339,13 @@
 
 ## Next step
 
-1. `1.0.0` is next. `0.17.2` is live on npm and `latest` (verified by
-   `npm view opencode-you-should-know version` -> `0.17.2`); `0.16.0`
-   completed the Opus issue list (#68–#76), with #76 AFK note ids as the
-   final slice.
-2. Restart the desktop app once to load the `0.17.2` GUI bundle.
+1. Merge #141 after review, then run the **0.18.0** release docs pass (bump
+   `package.json`, `gui/plugin.toml` and the README badge to 0.18.0; 0.17.2
+   remains the legacy Electron GUI pin for older Desktop). `1.0.0` follows;
+   `0.17.2` is live on npm and `latest`, and `0.16.0` completed the Opus issue
+   list (#68–#76), with #76 AFK note ids as the final slice.
+2. Do not restart the running desktop app or sync the real local install from
+   a PR; use `gui/` source and manual/plugin-index checks instead.
 3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
@@ -367,9 +423,10 @@ node scripts/demo-stale.mjs
 node scripts/demo-based-on.mjs
 node scripts/demo-good-catch.mjs
 node scripts/demo-context.mjs
+node scripts/demo-gui.mjs
 node tools/docs-check.mjs
 node tools/docs-check.mjs --self-test
-npm run build:gui
+node tools/sync-local.mjs --self-test
 node tools/pr-ready.mjs --self-test
 node tools/privacy-scan.mjs --self-test
 node tools/privacy-scan.mjs .
@@ -385,9 +442,13 @@ npm pack --dry-run
   from doing so. Mixed `0.17.1`/`0.17.2` instances do not guarantee legacy
   note text is gone; restart or upgrade every OpenCode service/plugin
   instance to `0.17.2` before relying on the migration.
-- The desktop app needs a restart to load the `0.17.2` GUI bundle;
-  the server plugin is already reloaded.
-- The heartbeat pill is desktop-only; mobile has no plugin pill slot.
+- The running desktop app and the real local install were not touched from
+  #141; the Psychoscript GUI ships in `0.18.0` and needs the app's normal
+  plugin reload/restart then. Older Desktop users stay on the `0.17.2` legacy
+  Electron GUI pin.
+- The desktop status pill is desktop-only; mobile has no plugin pill slot.
+  Contract 1.22 has no CSS style hook, so the old pulsing heartbeat dot is a
+  static icon/tone now.
 - The docs-check early-access marker flips to stable wording at 1.0.0.
 - The feedback memory is global, not per project, and capped at 12 useful /
   12 dismissed examples.

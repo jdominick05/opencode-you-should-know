@@ -4,8 +4,9 @@
 
 - Check the shape of the `plugins` entry. A package uses a string; a local path
   or options use an object with `package` and optional `options`.
-- The desktop GUI loads from the global `opencode.json(c)`. A project-only
-  config may run the server part without the GUI part.
+- The desktop GUI loads from the global `opencode.json(c)` on OpenCode Desktop
+  2.6.4+ (GUI contract 1.22, `gui/plugin.toml`). A project-only config may run
+  the server part without the GUI part.
 - The CLI/TUI part loads from the global `cli.json` (`$XDG_CONFIG_HOME/opencode/cli.json`).
   The server part still loads from `opencode.json(c)`; a package with both parts
   needs both entries.
@@ -14,7 +15,17 @@
   renderer log under its application data. The CLI logs `stage=read` and
   `stage=setup` for the `tui.tsx` entry when the TUI part activates.
 - Confirm the package is installed and the OpenCode version is 2.4.x or
-  compatible.
+  compatible. The desktop GUI specifically requires OpenCode Desktop 2.6.4+
+  (GUI contract 1.22).
+
+## Older OpenCode Desktop (legacy Electron GUI)
+
+The Psychoscript desktop GUI (`gui/plugin.toml`, contract 1.22) requires
+OpenCode Desktop 2.6.4+ and ships in package release 0.18.0. If you are still
+on an older Desktop that expects the legacy Electron `.cjs` bundle, pin
+`opencode-you-should-know@0.17.2`: 0.17.2 is the last release with the legacy
+Electron GUI. Do not update an older Desktop to 0.18.0. A `^0.17.2` range will
+not pull 0.18.0.
 
 ## The CLI/TUI panel or `/ysk-panel` is missing
 
@@ -87,7 +98,8 @@ stored under a shared `desktop-note:<sessionID>` key and read through the RPC,
 not queued as a synthetic session message, so a normal prompt cannot deliver or
 clear it. Update the plugin and reload the desktop GUI. If the note still
 disappears, check the server and renderer logs for `desktop note` and confirm
-the GUI bundle is the current `dist/gui-experimental.cjs`.
+OpenCode Desktop is 2.6.4+ and loaded `gui/plugin.toml` (contract 1.22) from the
+current package.
 
 ## A note was queued before I opened the desktop
 
@@ -310,8 +322,8 @@ npm view opencode-you-should-know version
 ```
 
 If the registry does not have the version, install from a clone and point
-`plugins` at the absolute directory. The repository includes the prebuilt GUI
-bundle, so no build is needed to use it.
+`plugins` at the absolute directory. The desktop GUI is a Psychoscript folder
+plugin loaded directly from `gui/plugin.toml`, so no build is needed to use it.
 
 ## A token or private path was exposed
 

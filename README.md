@@ -42,6 +42,19 @@ checkout needs its absolute path in both files.
 See [Not available until 1.0.0](#not-available-until-100) for what is
 deliberately deferred.
 
+## Compatibility
+
+- **OpenCode Desktop GUI:** requires **OpenCode Desktop 2.6.4+** (GUI contract
+  **1.22**, a Psychoscript folder plugin with `gui/plugin.toml`). The legacy
+  Electron `.cjs` GUI bundle is no longer supported.
+- **Minimum package release:** the Psychoscript GUI ships in **0.18.0** (a
+  pre-1.0 breaking minor). **0.17.2 is the last release with the legacy
+  Electron GUI.**
+- **Older Desktop:** pin `opencode-you-should-know@0.17.2` and do not update
+  an older Desktop to `0.18.0`. A `^0.17.2` range will not pull `0.18.0`.
+- **Server and CLI/TUI:** unchanged; they still load from the same package on
+  OpenCode 2.4.x and compatible servers.
+
 ## Quick start
 
 Add the plugin to your global `opencode.json(c)`:
@@ -234,8 +247,9 @@ are deliberately deferred:
   migration path.
 - **A SemVer compatibility guarantee.** 0.x may break in a patch or minor
   release.
-- **A supported OpenCode version matrix.** Development tracks OpenCode 2.4.3;
-  other versions are untested.
+- **A supported OpenCode version matrix.** Development tracks OpenCode 2.4.3
+  for the server and CLI/TUI parts; the desktop GUI requires OpenCode Desktop
+  2.6.4+ (GUI contract 1.22). Other versions are untested.
 - **A dedicated docs site or searchable reference.** Documentation is the
   README plus [`docs/`](docs/).
 - **Localization.** English only.
@@ -541,13 +555,14 @@ node scripts/demo-stale.mjs
 node scripts/demo-based-on.mjs
 node scripts/demo-good-catch.mjs
 node scripts/demo-context.mjs
+node scripts/demo-gui.mjs
 node tools/docs-check.mjs
-npm run build:gui
 node scripts/cost-estimate.mjs
 ```
 
-The GUI bundle `dist/gui-experimental.cjs` is committed; rebuild it when
-`gui.tsx` changes. The contribution workflow, the head-bound PR gate and the
+The desktop GUI is a Psychoscript folder plugin (`gui/plugin.toml`,
+`gui/init.ts`, `gui/model.ts`) loaded directly by OpenCode Desktop 2.6.4+ with
+no build step. The contribution workflow, the head-bound PR gate and the
 slice-worker agent are documented in `AGENTS.md` and `CONTRIBUTING.md`.
 
 ## License

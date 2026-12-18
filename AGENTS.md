@@ -3,12 +3,21 @@
 ## Project
 
 `opencode-you-should-know` is an OpenCode plugin: a server part (`index.ts`),
-an RPC (`rpc.ts`), a desktop GUI part (`gui.tsx`), and a prebuilt GUI bundle
-(`dist/gui-experimental.cjs`). The pure parser/scope helpers live in `lib.js`
-and are tested with plain Node.
+an RPC (`rpc.ts`), a desktop GUI part (`gui/plugin.toml`, `gui/init.ts`,
+`gui/model.ts`) and a CLI/TUI part (`tui.tsx`, `tui-model.js`). The pure
+parser/scope helpers live in `lib.js`; the pure desktop GUI model lives in
+`gui/model.ts`; both are tested with plain Node. The desktop GUI is a
+Psychoscript folder plugin targeting GUI contract 1.22: it requires OpenCode
+Desktop 2.6.4+. Package release 0.18.0 is the minimum release with the new GUI;
+0.17.2 is the last release with the legacy Electron `.cjs` GUI, so older
+Desktop users must pin `opencode-you-should-know@0.17.2` and must not update to
+0.18.0. There is no dual-host mode; `exports["./gui-experimental"]` points at
+`./gui/plugin.toml`.
 
-- Runtime: Node 24+ for tools; OpenCode 2.4.3 provides `@opencode/plugin`.
-- Tests: `npm test` (268 tests).
+- Runtime: Node 24+ for tools; OpenCode 2.4.3 provides the server/TUI
+  `@opencode/plugin` modules; OpenCode Desktop 2.6.4+ loads the GUI contract
+  1.22.
+- Tests: `npm test` (285 tests).
 - Demos: `node scripts/demo.mjs` -> `RESULT demo ok`;
   `node scripts/demo-background.mjs` -> `RESULT background ok`;
   `node scripts/demo-mobile.mjs` -> `RESULT mobile ok`;
@@ -22,8 +31,11 @@ and are tested with plain Node.
   `node scripts/demo-stale.mjs` -> `RESULT stale ok`;
   `node scripts/demo-based-on.mjs` -> `RESULT based-on ok`;
   `node scripts/demo-good-catch.mjs` -> `RESULT good-catch ok`;
-  `node scripts/demo-context.mjs` -> `RESULT context ok`.
-- Build: `npm run build:gui` -> `dist/gui-experimental.cjs`.
+  `node scripts/demo-context.mjs` -> `RESULT context ok`;
+  `node scripts/demo-gui.mjs` -> `RESULT gui ok`.
+- GUI packaging: no build step. `gui/plugin.toml` must keep `version` equal to
+  `package.json` and `contract = "1.22"`; `package.json` `files` includes `gui`
+  and `exports["./gui-experimental"]` resolves to `./gui/plugin.toml`.
 - Docs check: `node tools/docs-check.mjs` (also `--self-test`).
 - Privacy: `node tools/privacy-scan.mjs .` and, before visibility changes,
   `node tools/privacy-scan.mjs --refs`.
@@ -36,7 +48,8 @@ local OpenCode plugin directory (default
 `~/.config/opencode/you-should-know`, overridable with `--dest <dir>` or
 `YSK_LOCAL_DIR`). The file set comes from `package.json` `files`, never a
 hand-written list: `package.json` is always included, directory entries expand
-recursively, and every string `exports` target must be in the copied set. Every
+recursively, and every string `exports` target must be in the copied set (including the `gui/`
+directory and the `./gui-experimental` -> `./gui/plugin.toml` target). Every
 copied file is verified by SHA-256. Use `--verify` to compare source and
 destination without writing, and `--self-test` to prove copy, verify, a deleted
 required file and automatic new-file pickup in a temporary destination. The
@@ -62,9 +75,9 @@ A worker owns exactly one issue:
    `node scripts/demo-memory.mjs`, `node scripts/demo-tui.mjs`,
    `node scripts/demo-transcript.mjs`, `node scripts/demo-stale.mjs`,
    `node scripts/demo-based-on.mjs`, `node scripts/demo-good-catch.mjs`,
-   `node scripts/demo-context.mjs`,
-   `node tools/docs-check.mjs`, `npm run build:gui`, and
-   `node tools/privacy-scan.mjs .`.
+   `node scripts/demo-context.mjs`, `node scripts/demo-gui.mjs`,
+   `node tools/docs-check.mjs`, `node tools/sync-local.mjs --self-test`,
+   and `node tools/privacy-scan.mjs .`.
 3. Open a PR with `Closes #N` (plain text), the evidence lines, and the
    verification. Request a review from a second read-only agent or the owner.
 4. Report back (“PR up, review requested”) and stop. The orchestrator
@@ -166,7 +179,10 @@ known gaps, and the verification commands.
   secrets.
 - The observer is allowlisted to the owner's configured project(s) for now. Do
   not widen it without the owner's explicit instruction.
-- `dist/gui-experimental.cjs` is generated. Rebuild it when `gui.tsx` changes and
-  commit the bundle with the source.
+- The desktop GUI is loaded from source in `gui/` (`plugin.toml`, `init.ts`,
+  `model.ts`). Never reintroduce the legacy Electron `.cjs` bundle, `gui.tsx`,
+  `vite.config.ts`, or a GUI build step. Keep `gui/plugin.toml` `version` equal
+  to `package.json` and `contract = "1.22"`; the 0.18.0 release docs pass bumps
+  both `package.json` and `gui/plugin.toml`.
 - Do not publish to npm from a PR; publishing is a release action with its own
   credentials.

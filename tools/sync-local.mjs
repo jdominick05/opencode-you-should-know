@@ -295,6 +295,19 @@ export function runSelfTest(write = console.log) {
     const copy = copyPackage({ root: ROOT, dest })
     check("package file set includes tui.tsx", copy.files.includes("tui.tsx"))
     check(
+      "package file set includes gui manifest and source",
+      copy.files.includes("gui/plugin.toml") &&
+        copy.files.includes("gui/init.ts") &&
+        copy.files.includes("gui/model.ts"),
+    )
+    check(
+      "gui manifest export is copied and verified",
+      copy.ok &&
+        copy.targets.includes("gui/plugin.toml") &&
+        fs.existsSync(destinationPath(dest, "gui/plugin.toml")) &&
+        fs.existsSync(destinationPath(dest, "gui/init.ts")),
+    )
+    check(
       "copy writes every package file",
       copy.ok && copy.copied.length === copy.files.length,
     )

@@ -21,10 +21,10 @@ measure coverage.
 
 ## Verification
 
-- [ ] `npm test` passes (26 tests)
+- [ ] `npm test` passes
 - [ ] `node scripts/demo.mjs` prints `RESULT demo ok`
 - [ ] `node scripts/demo-background.mjs` prints `RESULT background ok`
-- [ ] `npm run build:gui` produces `dist/gui-experimental.cjs`
+- [ ] `node scripts/demo-gui.mjs` prints `RESULT gui ok`
 - [ ] `node tools/privacy-scan.mjs .` is clean
 - [ ] `node tools/pr-ready.mjs --self-test` prints `RESULT PASS`
 - [ ] Every new end-to-end demo is in CI

@@ -807,7 +807,7 @@ export function resolveAfkNoteIdEntry(value, sessionID, id, keyForLine) {
  * whose key matches the entry's hash (#135). The caller supplies `keyForLine`,
  * mapping a raw `seen` line to its stored key (the server computes the
  * SHA-256 hex of the normalized line with `node:crypto`; this pure module
- * stays free of Node-only imports so the browser GUI bundle can use it).
+ * stays free of Node-only imports so GUI code can reuse it).
  * Returns the mapped `{ line, tag }` — the line from `seen`, the tag from
  * the persisted entry — or null. An unknown or pruned id, a missing or
  * unusable `keyForLine`, or an entry whose line is no longer in `seen`
