@@ -26,7 +26,8 @@
 
 ## In flight (#141, Psychoscript GUI)
 
-- Issue #141, branch `fix/141-psychoscript-gui`, PR pending.
+- Issue #141, branch `fix/141-psychoscript-gui`, PR #142
+  (https://github.com/jdominick05/opencode-you-should-know/pull/142).
 - Migrated only the desktop GUI from the legacy Electron `.cjs` bundle to a
   Psychoscript folder plugin: `gui/plugin.toml` (contract 1.22, version
   matching `package.json` 0.17.2 for now), `gui/init.ts` (`plugin.defineWindow`,
