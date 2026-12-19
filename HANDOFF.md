@@ -3,20 +3,19 @@
 ## State
 
 - Package version: `0.18.0`.
-- `0.17.2` is live on npm and `latest`; `0.18.0` is the release in issue #143.
-  After merge, `publish.yml` publishes it and `latest` moves to `0.18.0`. The
-  OIDC trusted publisher is active.
+- `0.18.0` is live on npm and `latest`; the published artifact's SLSA provenance
+  is verified (2026-12-18). The OIDC trusted publisher is active.
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
   `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, `0.16.0`, `0.17.0`,
-  `0.17.1`, `0.17.2`, and `0.18.0` on publish. The pre-scrub `0.0.0-stage`,
+  `0.17.1`, `0.17.2`, and `0.18.0` (live). The pre-scrub `0.0.0-stage`,
   `0.1.0` and `0.1.1` are gone.
-- `main` is at `44e7c30` (Psychoscript desktop GUI, #141/#142); protected, no
-  direct pushes.
-- The local plugin has the Psychoscript GUI code (`gui/plugin.toml`,
-  `gui/init.ts`, `gui/model.ts`); the release pass syncs package, README and
-  `gui/plugin.toml` to `0.18.0`. The running desktop app still needs a
-  reload/enable of the new GUI plugin and a restart.
+- `main` is at `14d441a` (Release 0.18.0); protected, no direct pushes.
+- The local plugin is `0.18.0`; server code, package, README and
+  `gui/plugin.toml` are synced. OpenCode Desktop was restarted, the Psychoscript
+  GUI plugin enabled/approved, and the composer pill/card are working. Stale
+  local legacy files (`dist/gui-experimental.cjs`, `gui.tsx`, `vite.config.ts`)
+  were moved out of the active local install.
 - Compatibility: the Psychoscript GUI requires OpenCode Desktop 2.6.4+
   (contract 1.22). `0.17.2` is the last legacy Electron GUI release; older
   Desktop users must pin `opencode-you-should-know@0.17.2` and not update to
@@ -315,17 +314,10 @@
 
 ## Next step
 
-1. Merge the `0.18.0` release PR (issue #143), run `publish.yml` on `main`, then
-   verify `npm view opencode-you-should-know version` is `0.18.0` and provenance
-   is present.
-2. Sync the local install with `node tools/sync-local.mjs`; reload the desktop
-   app and enable/approve the new GUI plugin in Settings > Extensions > Plugins
-   (capability `server-rpc`). Confirm the pill/card and that the legacy warning
-   is gone.
-3. 1.0.0: set the release criteria, flip the docs-check early-access marker to
+1. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
-4. Keep the release docs pass; the handoff is tracked; no direct pushes.
+2. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
@@ -426,10 +418,9 @@ npm pack --dry-run
   from doing so. Mixed `0.17.1`/`0.17.2` instances do not guarantee legacy
   note text is gone; restart or upgrade every OpenCode service/plugin
   instance to `0.17.2` before relying on the migration.
-- After `0.18.0` is synced, the desktop app needs a reload and the new GUI
-  plugin enabled/approved (capability `server-rpc`); older Desktop users stay
-  on the `0.17.2` legacy Electron GUI pin. `sync-local` does not prune stale
-  legacy files in the local install (the new export points at `gui/plugin.toml`).
+- Older Desktop users stay on the `0.17.2` legacy Electron GUI pin.
+  `sync-local` does not prune stale files in the local install; the stale
+  legacy files were moved out of the active local install on 2026-12-18.
 - The desktop status pill is desktop-only; mobile has no plugin pill slot.
   Contract 1.22 has no CSS style hook, so the old pulsing heartbeat dot is a
   static icon/tone now.
