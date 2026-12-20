@@ -59,8 +59,11 @@ import {
   SETTING_LIMITS,
   applyListChange,
   applyOverrides,
+  commandNoticeKind,
   commandText,
   formatChange,
+  formatCommandDescription,
+  formatCommandSummary,
   formatHelp,
   formatMemoryStatus,
   formatStatus,
@@ -116,6 +119,14 @@ type StoredForm = {
 
 type DesktopPending = {
   note: Note
+  at: number
+}
+
+type CommandNotice = {
+  id: string
+  summary: string
+  body: string
+  kind: "ok" | "error" | "info"
   at: number
 }
 
@@ -197,6 +208,8 @@ const SESSION_PREFIX = "session:"
 const FORM_PREFIX = "form:"
 const PRESENCE_PREFIX = "presence:"
 const DESKTOP_NOTE_PREFIX = "desktop-note:"
+const COMMAND_NOTICE_PREFIX = "command-notice:"
+const COMMAND_NOTICE_TTL_MS = 10 * 60_000
 const SETTINGS_WRITE_TTL_MS = 5_000
 const SETTINGS_WRITE_ATTEMPTS = 8
 const SETTINGS_WRITE_RETRY_MS = 25
@@ -407,6 +420,22 @@ function presenceStorageKey(sessionID: string): string {
 
 function desktopNoteStorageKey(sessionID: string): string {
   return `${DESKTOP_NOTE_PREFIX}${encodeURIComponent(sessionID)}`
+}
+
+function commandNoticeStorageKey(sessionID: string): string {
+  return `${COMMAND_NOTICE_PREFIX}${encodeURIComponent(sessionID)}`
+}
+
+function readStoredCommandNotice(value: any, now = Date.now()): CommandNotice | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const id = typeof value.id === "string" ? value.id.trim() : ""
+  const summary = typeof value.summary === "string" ? value.summary.trim() : ""
+  const body = typeof value.body === "string" ? value.body.trim() : ""
+  const kind = value.kind === "ok" || value.kind === "error" || value.kind === "info" ? value.kind : ""
+  const at = typeof value.at === "number" && Number.isFinite(value.at) && value.at > 0 ? value.at : 0
+  if (!id || !summary || !body || !kind || !at) return null
+  if (now - at > COMMAND_NOTICE_TTL_MS) return null
+  return { id, summary, body, kind, at }
 }
 
 function readBasedOnAt(value: unknown): number | undefined {
@@ -1762,6 +1791,28 @@ export default Plugin.define({
     // `/ysk` is registered by every loaded instance because the host keys
     // commands by name: three registrations collapse to one command, and the
     // command survives one registration being disposed. A short per-invocation
+    let commandNoticeSeq = 0
+    let lastRefreshedCommandId = ""
+
+    async function readCommandNotice(sessionID: string): Promise<CommandNotice | null> {
+      try {
+        return readStoredCommandNotice(await ctx.storage.get(commandNoticeStorageKey(sessionID)))
+      } catch (error) {
+        log(`command notice read failed in ${sessionID}: ${safeError(error)}`)
+        return null
+      }
+    }
+
+    async function storeCommandNotice(sessionID: string, notice: CommandNotice): Promise<boolean> {
+      try {
+        await ctx.storage.set(commandNoticeStorageKey(sessionID), notice)
+        return true
+      } catch (error) {
+        log(`command notice write failed in ${sessionID}: ${safeError(error)}`)
+        return false
+      }
+    }
+
     // lease, keyed by the session and prompt text, makes duplicate handlers for
     // the same invocation harmless if a host ever keeps more than one.
     async function runSettingsCommand(input: any): Promise<void> {
@@ -1774,23 +1825,28 @@ export default Plugin.define({
 
         const action = parseCommand(commandText(input?.prompt?.text ?? ""))
         let body = ""
+        let commandFailed = false
+        let summaryMeta: any = {}
 
         if (action.kind === "status") {
           await refreshSettings()
           const record = await loadSessionRecord(sessionID)
           body = formatStatus({ options, overrides: settings.overrides, checks: record.checks })
+          summaryMeta = { options, checks: record.checks }
         } else if (action.kind === "help") {
           body = formatHelp()
         } else if (action.kind === "memory") {
           await refreshGlobal()
-          body = formatMemoryStatus({
+          const memory = {
             useful: feedbackTexts(state, "useful"),
             dismissed: feedbackTexts(state, "not_useful"),
             known: state.known,
             seen: state.seen,
             staleDropped: state.staleDropped,
             staleDroppedNotes: state.staleDroppedNotes,
-          })
+          }
+          body = formatMemoryStatus(memory)
+          summaryMeta = { memory }
         } else if (action.kind === "error") {
           body = formatChange(action, { options, overrides: settings.overrides })
         } else if (action.kind === "reset" && action.memory) {
@@ -1801,6 +1857,7 @@ export default Plugin.define({
           } catch (error) {
             log(`memory reset failed: ${String(error)}`)
             body = "Memory could not be cleared; nothing changed."
+            commandFailed = true
           }
         } else {
           await refreshSettings()
@@ -1837,16 +1894,39 @@ export default Plugin.define({
           } catch (error) {
             log(`settings write failed: ${String(error)}`)
             body = "Settings could not be saved; nothing changed."
+            commandFailed = true
           }
         }
 
-        await ctx.session.synthetic({
-          sessionID,
-          text: body,
-          description: "You should know",
-          metadata: { source: PLUGIN_NAME, kind: "settings" },
-          resume: false,
+        const summary = formatCommandSummary(action, body, summaryMeta)
+        const description = formatCommandDescription(action, body, summaryMeta)
+        const kind = commandNoticeKind(action, commandFailed)
+        const at = Date.now()
+        commandNoticeSeq += 1
+        const noticeId = `cmd-${at}-${commandNoticeSeq}`
+        lastRefreshedCommandId = noticeId
+        const noticeStored = await storeCommandNotice(sessionID, {
+          id: noticeId,
+          summary: summary || body,
+          body,
+          kind,
+          at,
         })
+
+        // Keep `/ysk` command output out of the session inbox and LLM context
+        // when Desktop or CLI/TUI presence is active; those clients surface
+        // `lastCommand` via toast and the status popover / `/ysk-panel`. Keep
+        // the synthetic fallback when no Desktop/TUI client is present or if
+        // storing the notice failed.
+        if (!noticeStored || !(await desktopPresent(sessionID))) {
+          await ctx.session.synthetic({
+            sessionID,
+            text: body,
+            description,
+            metadata: { source: PLUGIN_NAME, kind: "settings" },
+            resume: false,
+          })
+        }
       } catch (error) {
         log(`settings command failed: ${String(error)}`)
       } finally {
@@ -3113,10 +3193,20 @@ export default Plugin.define({
           },
           status: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
-            // `state.enabled` and `options` are refreshed at setup, before
-            // every check and after a local `/ysk` change, so the 1.5s poll
-            // does not need a settings storage read. A change made by another
-            // instance is picked up on this instance's next check.
+            const [note, lastCommand] = sessionID
+              ? await Promise.all([readDesktopNote(sessionID), readCommandNotice(sessionID)])
+              : [null, null]
+            // `state.enabled` and `options` stay cached across idle 1.5s polls
+            // so polling does not repeatedly read `SETTINGS_KEY`. When another
+            // instance ran `/ysk` in this session more recently than our last
+            // settings load, refresh once so `enabled`, `afk` and scope update
+            // immediately across instances.
+            if (lastCommand && lastCommand.id !== lastRefreshedCommandId) {
+              lastRefreshedCommandId = lastCommand.id
+              if (lastCommand.at > settings.updatedAt) {
+                await refreshSettings()
+              }
+            }
             const session = sessionID ? unwrap(await ctx.session.get({ sessionID })) : null
             const eligible =
               Boolean(sessionID) &&
@@ -3135,6 +3225,7 @@ export default Plugin.define({
               ...checking.status(sessionID),
               enabled: state.enabled,
               eligible,
+              afk: options.afk,
               failures: record?.failures ?? 0,
               skips: record?.skips ?? 0,
               ...(record?.lastSuccessAt !== undefined
@@ -3145,8 +3236,11 @@ export default Plugin.define({
               ...(record?.lastSkipAt !== undefined ? { lastSkipAt: record.lastSkipAt } : {}),
               ...(record?.skipReason ? { skipReason: record.skipReason } : {}),
             }
-            const note = sessionID ? await readDesktopNote(sessionID) : null
-            return note ? { ...result, note } : result
+            return {
+              ...result,
+              ...(lastCommand ? { lastCommand } : {}),
+              ...(note ? { note } : {}),
+            }
           },
           dismiss: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
@@ -3178,6 +3272,7 @@ export default Plugin.define({
           },
           presence: async (input: any) => {
             const sessionID = String(input?.sessionID ?? "").trim()
+            await refreshSettings()
             if (sessionID) {
               await rememberDesktopPresence(sessionID)
               await adoptQueuedInboxNote(sessionID)

@@ -74,9 +74,12 @@ Heads up · The backup restore was never verifi…
 - Feedback memory is small and local: 12 useful and 12 not-useful examples,
   with no training or external service; clear it with `/ysk reset memory`.
   `/ysk memory` shows counts and notes dropped as stale.
-- AFK mode is off by default. When on, each new note goes to the main agent,
-  which can edit files or run commands on its own model and costs a main-agent
-  turn per note. Turn it off with `/ysk afk off` when you are back.
+- AFK mode is off by default. When on, active sessions show `watching · AFK`
+  on the pill and status line, and each new note goes to the main agent, which
+  can edit files or run commands on its own model and costs a main-agent turn
+  per note. Toggling `/ysk afk on|off` pops a confirmation toast and shows the
+  current AFK state and latest `/ysk` output in the status menu. Turn it off
+  with `/ysk afk off` when you are back.
 
 ### Actions
 

@@ -351,12 +351,12 @@ test("an idle check runs in the background and status reports it", async () => {
   })
   const teardown = await plugin.setup(ctx)
   try {
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: false, enabled: true, eligible: true, failures: 0, skips: 0 })
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: false, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
 
     const hooked = state.hook({ sessionID: SESSION })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: false, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
 
     const outcome = await Promise.race([
       hooked.then(() => "returned"),
@@ -397,6 +397,7 @@ test("status reports enabled or paused from the cached setting without polling s
       checking: false,
       enabled: false,
       eligible: true,
+      afk: false,
       failures: 0,
       skips: 0,
     })
@@ -410,24 +411,58 @@ test("status reports enabled or paused from the cached setting without polling s
     const command = state.commands.get("ysk")
     assert.ok(command, "the /ysk command must be registered")
     await command.execute({ sessionID: SESSION, prompt: { text: "enabled on" } })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), {
-      checking: false,
-      enabled: true,
-      eligible: true,
-      failures: 0,
-      skips: 0,
-    })
+    const afterOn = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(afterOn.checking, false)
+    assert.equal(afterOn.enabled, true)
+    assert.equal(afterOn.eligible, true)
+    assert.equal(afterOn.afk, false)
+    assert.equal(afterOn.failures, 0)
+    assert.equal(afterOn.skips, 0)
+    assert.equal(afterOn.lastCommand?.summary, "enabled on (override).")
+    assert.equal(afterOn.lastCommand?.kind, "ok")
 
     await command.execute({ sessionID: SESSION, prompt: { text: "enabled off" } })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), {
-      checking: false,
-      enabled: false,
-      eligible: true,
-      failures: 0,
-      skips: 0,
-    })
+    const afterOff = await state.rpc.status({ sessionID: SESSION })
+    assert.equal(afterOff.checking, false)
+    assert.equal(afterOff.enabled, false)
+    assert.equal(afterOff.eligible, true)
+    assert.equal(afterOff.afk, false)
+    assert.equal(afterOff.lastCommand?.summary, "enabled off (override).")
+    assert.equal(afterOff.lastCommand?.kind, "ok")
   } finally {
     await teardown()
+  }
+})
+
+test("a second instance status picks up /ysk afk on once without polling settings storage", async () => {
+  const storage = memoryStorage()
+  let settingsReads = 0
+  const baseGet = storage.get.bind(storage)
+  storage.get = async (key) => {
+    if (key === SETTINGS_KEY) settingsReads += 1
+    return baseGet(key)
+  }
+
+  const first = makeContext({ storage })
+  const second = makeContext({ storage })
+  const teardownFirst = await plugin.setup(first.ctx)
+  const teardownSecond = await plugin.setup(second.ctx)
+  try {
+    const command = first.state.commands.get("ysk")
+    await command.execute({ sessionID: SESSION, prompt: { text: "afk on" } })
+
+    const readsBefore = settingsReads
+    const status1 = await second.state.rpc.status({ sessionID: SESSION })
+    assert.equal(status1.afk, true)
+    assert.equal(status1.lastCommand?.summary, "afk on (override).")
+    assert.equal(settingsReads, readsBefore + 1, "second instance refreshes settings once for the unseen command")
+
+    const status2 = await second.state.rpc.status({ sessionID: SESSION })
+    assert.equal(status2.afk, true)
+    assert.equal(settingsReads, readsBefore + 1, "subsequent polls must not re-read settings storage")
+  } finally {
+    await teardownSecond()
+    await teardownFirst()
   }
 })
 
@@ -465,6 +500,7 @@ test("status reports in-scope and child sessions as eligible or not eligible", a
       checking: false,
       enabled: true,
       eligible: true,
+      afk: false,
       failures: 0,
       skips: 0,
     })
@@ -758,7 +794,7 @@ test("a failed check still clears checking", async () => {
   const teardown = await plugin.setup(ctx)
   try {
     const hooked = state.hook({ sessionID: SESSION })
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
     await hooked
     await until(
       async () => (await state.rpc.status({ sessionID: SESSION })).checking === false,
@@ -1170,13 +1206,13 @@ test("the event fallback schedules checks without awaiting them", async () => {
 
     state.idle.push({ type: "session.idle", data: { sessionID: SESSION } })
     await until(() => pending.length === 1, "the first side call")
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
 
     // If the subscription awaited the first check, this event could not start
     // a second one while the first side call is still pending.
     state.idle.push({ type: "session.idle", data: { sessionID: OTHER } })
     await until(() => pending.length === 2, "the second side call")
-    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: OTHER }), { checking: true, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
 
     pending[0].resolve("learn: none")
     pending[1].resolve("learn: none")
@@ -1324,7 +1360,7 @@ test("the idle hook and a public idle event share one check", async () => {
 
     assert.equal(pending.length, 1, "the hook and event must not make two side calls")
     assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
 
     pending[0].resolve("learn: none")
     await hooked
@@ -1364,7 +1400,7 @@ test("the idle hook and session.execution.succeeded share one check", async () =
 
     assert.equal(pending.length, 1, "the hook and execution event must not make two side calls")
     assert.equal(sessionRecord(storage, SESSION)?.checks, 1)
-    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, failures: 0, skips: 0 })
+    assert.deepEqual(await state.rpc.status({ sessionID: SESSION }), { checking: true, enabled: true, eligible: true, afk: false, failures: 0, skips: 0 })
 
     pending[0].resolve("learn: none")
     await hooked

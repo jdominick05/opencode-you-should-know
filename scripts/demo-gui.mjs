@@ -138,6 +138,7 @@ const states = [
     "waiting-for-context",
     { ...BASE, outcome: { failures: 0, skips: 1, skipReason: "no-context" } },
   ],
+  ["watching-afk", { ...BASE, afk: true }],
   ["watching", BASE],
 ]
 for (const [expected, state] of states) {

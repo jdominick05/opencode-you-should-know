@@ -16,6 +16,7 @@ import {
   notePrompt,
   noteView,
   runAction,
+  shouldToastCommand,
   statusView,
 } from "./tui-model.js"
 
@@ -63,6 +64,8 @@ async function heartbeat(context, sessionID, force = false) {
 function createSessionStatus(context, sessionID) {
   const [status, setStatus] = createSignal(undefined)
   const [reachable, setReachable] = createSignal(false)
+  const mountedAt = Date.now()
+  let seenCommandId = ""
   let stopped = false
   let inFlight = false
 
@@ -75,6 +78,16 @@ function createSessionStatus(context, sessionID) {
         rpcOptions(context, sessionID),
       )
       if (stopped) return
+      const cmd = result?.lastCommand
+      if (cmd?.id) {
+        if (shouldToastCommand(cmd, seenCommandId, mountedAt)) {
+          seenCommandId = cmd.id
+          const variant = cmd.kind === "error" ? "error" : cmd.kind === "ok" ? "success" : "info"
+          toast(context, cmd.summary || cmd.body, variant)
+        } else if (!seenCommandId) {
+          seenCommandId = cmd.id
+        }
+      }
       setStatus(result)
       setReachable(true)
     } catch {
@@ -215,6 +228,19 @@ function NotePanel(props: { panel: any }) {
       <text fg={context.theme.text.base}>You should know</text>
       <text fg={context.theme.text.base}>{view().label}</text>
       <text fg={context.theme.text.base}>{view().title}</text>
+      <Show when={session.status()?.afk === true}>
+        <text fg={context.theme.text.base}>
+          AFK mode: on (notes go straight to the main agent; run /ysk afk off when back)
+        </text>
+      </Show>
+      <Show when={session.status()?.lastCommand}>
+        {(cmd) => (
+          <>
+            <text fg={context.theme.text.base}>Last /ysk command</text>
+            <text fg={context.theme.text.base}>{cmd().body}</text>
+          </>
+        )}
+      </Show>
 
       <Show
         when={note()}

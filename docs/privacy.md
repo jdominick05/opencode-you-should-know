@@ -78,7 +78,9 @@ OpenCode's plugin-scoped storage:
   by the freshness re-check. Only explicit status notes are ever dropped, and
   drops are visible in `/ysk memory`.
 - Per-session counters and the shared `desktop-note:<sessionID>` pending note,
-  plus short-lived presence keys and stored mobile forms.
+  short-lived presence keys, stored mobile forms, and a short-lived
+  `command-notice:<sessionID>` (10-minute TTL) holding the latest `/ysk`
+  confirmation/status output (never storing project paths or secrets).
 - The AFK id map is the exception for note text: it stores only the id, its
   session, a SHA-256 hash of the normalized line, and the tag — never the line
   itself.

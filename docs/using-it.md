@@ -24,7 +24,8 @@ The desktop pill and the CLI/TUI status line share the same states.
 
 | State | What it means |
 |---|---|
-| `You should know · watching` | Enabled, eligible, no pending note, no failure or skip. Desktop shows the green `circle-check` / success tone. Watching means connected and eligible, not proof that a check will succeed. |
+| `You should know · watching` | Enabled, eligible, AFK off, no pending note, no failure or skip. Desktop shows the green `circle-check` / success tone. Watching means connected and eligible, not proof that a check will succeed. |
+| `You should know · watching · AFK` | Enabled, eligible, AFK mode on, no pending note, no failure or skip. Desktop shows a warning icon/tone and `AFK` badge because new notes go straight to the main agent instead of waiting here. |
 | `You should know · checking…` | The background check is running; a pending note replaces it. |
 | `You should know · connecting…` | The server has not answered a status poll yet; shown with a neutral icon, not as watching. |
 | `You should know · paused` | The observer is disabled (`enabled: false` or `/ysk enabled off`). Tools and `/ysk` still work. |
@@ -164,7 +165,13 @@ presence and reconciliation rules.
 ## AFK mode
 
 `afk` is a global setting, off by default. Turn it on with `/ysk afk on` or
-`"afk": true` when you are stepping away.
+`"afk": true` when you are stepping away. Toggling AFK with `/ysk afk on|off`
+pops a confirmation toast in OpenCode Desktop and CLI/TUI, updates the active
+pill/status line to `You should know · watching · AFK` while on, and shows the
+AFK state and latest `/ysk` command output in the Desktop status popover and
+`/ysk-panel`.
+
+![OpenCode Desktop showing the warning pill "You should know · watching · AFK" above the composer and the status popover with the AFK badge, AFK mode set to "On · main agent", and the "Last /ysk command" confirmation showing "afk on (override)."](assets/desktop-afk-status.png)
 
 While it is on, each new note is handed to the main agent of that session
 instead of leaving a card or mobile form to answer. The main agent gets one
