@@ -10,7 +10,8 @@
   `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, `0.16.0`, `0.17.0`,
   `0.17.1`, `0.17.2`, and `0.18.0` (live). The pre-scrub `0.0.0-stage`,
   `0.1.0` and `0.1.1` are gone.
-- `main` is at `14d441a` (Release 0.18.0); protected, no direct pushes.
+- `main` is at `4556f26` (README hero and amber pixel-YSK social preview,
+  PR #148); protected, no direct pushes.
 - The local plugin is `0.18.0`; server code, package, README and
   `gui/plugin.toml` are synced. OpenCode Desktop was restarted, the Psychoscript
   GUI plugin enabled/approved, and the composer pill/card are working. Stale
@@ -25,22 +26,17 @@
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
-- Docs PR #148 (issue #147, branch `docs/147-terminal-cozy-readme`) is pending
-  review: GitHub-dark README hero (`docs/assets/hero.svg`) and amber pixel-YSK
-  social preview (`docs/assets/ysk-pixel.svg`, `docs/assets/social-preview.png`),
-  replacing the unused `docs/assets/card.svg`; version stays `0.18.0`.
+- PR #148 (issue #147) is merged as `4556f26`: README top uses
+  `docs/assets/hero.svg`; `docs/assets/ysk-pixel.svg` and
+  `docs/assets/social-preview.png` are in the repo; `docs/assets/card.svg` is
+  removed; version stays `0.18.0`.
 
 ## README and social preview redesign (issue #147, PR #148)
 
-- README top now uses the approved GitHub-dark + white + amber look:
-  `docs/assets/hero.svg` (980×276, rounded `#30363D` border on `#0D1117`,
-  white/gray text, a single amber `#F2B36B` accent) above a one-line install,
-  the 3-step "How it feels" table and the compatibility line.
+- Merged as `4556f26`: the README hero is 980×276 GitHub dark with white text
+  and amber `#F2B36B` only; `docs/assets/ysk-pixel.svg` is 378×150 sharp amber
+  pixels; `docs/assets/social-preview.png` is 1280×640 (128,805 bytes);
   `## Early access (pre-1.0)` and all sections below it are unchanged.
-- Adds `docs/assets/ysk-pixel.svg` (378×150, sharp 18px square pixels, amber
-  `#F2B36B` only) and `docs/assets/social-preview.png` (1280×640, 128,805
-  bytes, rendered from the approved social-v2-pixel mock); removes the unused
-  `docs/assets/card.svg`.
 - Proved by `node tools/docs-check.mjs` -> `RESULT PASS`; `npm test` -> 285
   passed; `node scripts/demo-gui.mjs` -> `RESULT gui ok`;
   `node scripts/demo.mjs` -> `RESULT demo ok`; `node tools/privacy-scan.mjs .`
@@ -334,13 +330,11 @@
 
 ## Next step
 
-1. Review and merge PR #148 (issue #147): GitHub-dark README hero and amber
-   pixel-YSK social preview. After merge, upload `docs/assets/social-preview.png`
-   in GitHub Settings → Social preview (owner action, before/around 1.0.0).
-2. 1.0.0: set the release criteria, flip the docs-check early-access marker to
-   stable wording, publish `1.0.0`, and decide what to do with the old clean npm
-   versions.
-3. Keep the release docs pass; the handoff is tracked; no direct pushes.
+1. Owner uploads `docs/assets/social-preview.png` in GitHub Settings → Social
+   preview, then 1.0.0: set the release criteria, flip the docs-check
+   early-access marker to stable wording, publish `1.0.0`, and decide what to do
+   with the old clean npm versions.
+2. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
