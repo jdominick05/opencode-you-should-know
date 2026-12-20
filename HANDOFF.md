@@ -37,6 +37,10 @@
   and amber `#F2B36B` only; `docs/assets/ysk-pixel.svg` is 378×150 sharp amber
   pixels; `docs/assets/social-preview.png` is 1280×640 (128,805 bytes);
   `## Early access (pre-1.0)` and all sections below it are unchanged.
+- Issue #151: the `docs/assets/hero.svg` text is outlined to paths
+  (`data-text` preserves the copy in source; `<title>`/`<desc>` and the README
+  alt text preserve accessibility), so the hero no longer depends on viewer
+  fonts; version stays `0.18.0`.
 - Proved by `node tools/docs-check.mjs` -> `RESULT PASS`; `npm test` -> 285
   passed; `node scripts/demo-gui.mjs` -> `RESULT gui ok`;
   `node scripts/demo.mjs` -> `RESULT demo ok`; `node tools/privacy-scan.mjs .`
