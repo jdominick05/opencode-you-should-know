@@ -26,7 +26,7 @@ the same entry to `cli.json` for the CLI/TUI panel — see
 
 ## What it looks like
 
-Terminal-style examples of the same note in both modes.
+The same note in CLI/TUI and in OpenCode Desktop.
 
 ### CLI/TUI
 
@@ -55,27 +55,7 @@ Heads up · The backup restore was never verifi…
 
 ### OpenCode Desktop
 
-```text
-OpenCode Desktop — above the composer
-
-  [ Heads up · The backup restore was never verifi… ]
-  +--------------------------------------------------------------------+
-  |  Ask OpenCode anything…                                        ↑   |
-  +--------------------------------------------------------------------+
-
-  Click the pill — the note card opens:
-
-  +-- ! HEADS UP ------------------------------------------------------+
-  |  The backup restore was never verified.                            |
-  |  Based on the session up to 2026-12-20T17:02:00.000Z               |
-  |                                                                    |
-  |  The runbook deletes the old volume before confirming a restore    |
-  |  works. Verify a restore on a copy first, or add a rollback step.  |
-  |                                                                    |
-  |  [ Useful ] [ Ask agent ] [ Knew this ] [ Known, good catch ]      |
-  |  [ Not useful ] [ Dismiss ]                                        |
-  +--------------------------------------------------------------------+
-```
+![OpenCode Desktop showing the You should know pill ("Heads up · The backup restore was never verified.") above the composer and the open note card with its explanation, session timestamp, and six actions: Useful, Ask agent, Knew this, Known, good catch, Not useful, and Dismiss](docs/assets/desktop-example.png)
 
 ## What you get
 
