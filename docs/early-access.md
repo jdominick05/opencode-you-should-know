@@ -3,7 +3,7 @@
 > **Early access (pre-1.0).** This is pre-release software: options, persisted
 > state and behavior may change without notice between 0.x releases. There is
 > no compatibility, support or response-time guarantee. The package is public
-> on npm for convenience, but it is not promoted until 1.0.0.
+> on npm, but it is still pre-1.0 software.
 
 The plugin works today, but some things you may expect from a stable package
 are deliberately deferred until 1.0.0:

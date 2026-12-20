@@ -26,45 +26,40 @@ the same entry to `cli.json` for the CLI/TUI panel — see
 
 ## What you get
 
-- A quiet side observer: one note at a time, at the end of a turn, after 8
-  assistant messages and then every 6. It never runs mid-turn, never interrupts
-  the agent, and the session stays idle and keeps accepting steers while a check
-  runs.
-- On OpenCode Desktop, a composer pill and card (`You should know · …` or
-  `Heads up · …`). In the CLI/TUI, the same status line and a `/ysk-panel` note
-  panel. The native mobile app uses a server question form when a push device
-  is registered.
-- Each note has the line, a plain-language explanation, its basis when the
-  snapshot had a timestamp (*Based on the session up to …*), and the six
-  actions below with explicit feedback semantics.
-- Honest status: `watching` only when the observer is reachable, enabled,
-  eligible, not checking and has no failure or skip; `observer unavailable`
-  and `waiting for context` are visible skips, not green states. A failed or
-  timed-out side call retries once (each attempt gets the full timeout), with
-  `observerFallbackModel` when set; it never falls back to the session model.
-- On desktop the note is plugin-local and stays pending across prompts, image
-  pastes and reloads until you act; only **Useful** and **Ask agent** attach it
-  to the composer, and the agent sees it when you send. Desktop presence
-  suppresses new mobile forms for that session; without a registered push
-  device, mobile keeps the host's synthetic session-update card.
-- Feedback memory is bounded (12 useful + 12 not-useful examples, in-context,
-  no training or external service) and resettable with `/ysk reset memory`.
-  `/ysk memory` shows counts plus notes dropped as stale; drops are never
-  silent, and only explicit status notes are ever dropped.
-- AFK mode is off by default: when on, each new note is handed to the main
-  agent, which can edit files or run commands on its own model and costs a
-  main-agent turn per note. Turn it off with `/ysk afk off` when you are back.
+- A quiet side observer: one note at a time. It checks after a turn — never
+  mid-turn — starting after 8 assistant messages, then every 6. The session
+  stays idle and keeps accepting prompts while it checks.
+- On OpenCode Desktop, a small pill and card above the composer
+  (`You should know · …` or `Heads up · …`). In the CLI/TUI, a status line and
+  `/ysk-panel`. On native mobile, a question form when push is set up.
+- Each note carries the line, a plain-language explanation, its basis when
+  known (*Based on the session up to …*), and six ways to answer below.
+- Status is honest: `watching` means connected and eligible — not that a check
+  will find something. Paused, out of scope, failed, observer unavailable and
+  waiting for context each show their own state. A failed check retries once
+  with the fallback model when set; it never silently falls back to the
+  session model.
+- On desktop, a note waits until you choose an action; prompts, image pastes
+  and reloads do not clear it. Only **Useful** and **Ask agent** put it in your
+  prompt, and the agent sees it when you send. When the desktop app has a
+  session open, new mobile forms for it are suppressed.
+- Feedback memory is small and local: 12 useful and 12 not-useful examples,
+  with no training or external service; clear it with `/ysk reset memory`.
+  `/ysk memory` shows counts and notes dropped as stale.
+- AFK mode is off by default. When on, each new note goes to the main agent,
+  which can edit files or run commands on its own model and costs a main-agent
+  turn per note. Turn it off with `/ysk afk off` when you are back.
 
 ### Actions
 
 | Action | What it does |
 |---|---|
 | **Useful** | Attaches the note to your prompt and records a positive example. |
-| **Ask agent** | Attaches the note to your prompt and is neutral (records no feedback). |
-| **Knew this** | Records only `known` so the topic is not offered again, and removes earlier feedback for the topic. |
-| **Known, good catch** | Records `known` plus a positive example without attaching the note; the topic is not offered again and similar styles are preferred. |
+| **Ask agent** | Attaches the note to your prompt; neutral, records no feedback. |
+| **Knew this** | Marks the topic as known so it is not offered again, and removes earlier feedback for it. |
+| **Known, good catch** | Marks the topic as known and keeps a positive example, without attaching the note. |
 | **Not useful** | Removes the note and records a negative example. |
-| **Dismiss** | Removes the note neutrally without marking it bad. |
+| **Dismiss** | Removes the note neutrally; records no feedback. |
 
 See [Using it](docs/using-it.md) for the card, status states, persistence,
 mobile forms, feedback memory and AFK, and [How it works](docs/how-it-works.md)
@@ -88,7 +83,7 @@ for the check pipeline.
 > **Early access (pre-1.0).** This is pre-release software: options, persisted
 > state and behavior may change without notice between 0.x releases. There is
 > no compatibility, support or response-time guarantee. The package is public
-> on npm for convenience, but it is not promoted until 1.0.0.
+> on npm, but it is still pre-1.0 software.
 
 See [Early access](docs/early-access.md) for what is deliberately deferred
 until 1.0.0.

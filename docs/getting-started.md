@@ -49,13 +49,12 @@ OpenCode reloads config live; no restart is needed.
 
 ## First check
 
-Checks run only at the end of a turn, triggered by OpenCode's public
-`session.execution.succeeded`, `session.idle` or idle `session.status` events
-(the `experimental.idle` hook remains for compatibility), never on a timer. A
-normal session gets its first check after 8 assistant messages and then one
-every 6 new assistant messages. No check runs for a subagent/child session, an
-out-of-scope session, a disabled plugin, or while a note is waiting in the
-inbox or pending as a desktop note.
+Checks run only at the end of a turn — never on a timer or mid-turn. A normal
+session gets its first check after 8 assistant messages, then one every 6 new
+assistant messages. No check runs for a subagent/child session, an out-of-scope
+session, a disabled plugin, or while a note is waiting. See
+[How it works](how-it-works.md) and [Configuration](configuration.md#cadence)
+for the pipeline and cadence.
 
 ## Recommended setup
 

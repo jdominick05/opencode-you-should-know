@@ -50,8 +50,8 @@ one, its basis line (*Based on the session up to …*).
 | `d` | **Dismiss** | Clears the note neutrally without a verdict. |
 
 The semantics match the desktop and mobile actions; see [Actions](using-it.md#actions)
-for the full details, including the failure-safe ordering of **Known, good
-catch**. A failed delivery or storage write leaves the note pending for retry.
+for the full action details. A failed delivery or storage write leaves the note
+pending for retry.
 
 The terminal has no composer-attachment API, so TUI **Useful** and **Ask
 agent** send the note as a prompt immediately and the agent starts a turn.
@@ -62,12 +62,11 @@ to send.
 
 While a session is open, the TUI sends a presence heartbeat about every 30
 seconds. That keeps a note produced during the session in the shared
-`desktop-note:<sessionID>` state instead of the synthetic inbox, adopts a note
-that was queued before the TUI opened, and suppresses new mobile forms for
-that session.
+pending-note state instead of the synthetic inbox, adopts a note that was queued
+before the TUI opened, and suppresses new mobile forms for that session.
 
-The TUI never runs a check or a model call; the server owns both. It only polls
-`status` and calls `presence`, `dismiss` or `markKnown`.
+The terminal part does not run checks or model calls itself; the server owns
+both.
 
 The `/ysk` commands (`/ysk status`, `/ysk memory`, `/ysk reset memory`,
 `/ysk afk on|off` and the other settings forms) are server commands; their
