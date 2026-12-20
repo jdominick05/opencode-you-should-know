@@ -63,26 +63,29 @@ automatic checks stop.
 
 `/ysk` is a plugin command that reads and writes overrides in OpenCode's plugin
 storage. It never edits `opencode.json`, so the file stays user-owned and the
-config remains the default.
+config remains the default. Every form is also registered directly as a
+namespaced `/ysk:<name>` slash command for autocomplete in the slash picker.
 
-| Form | Effect |
-|---|---|
-| `/ysk` or `/ysk status` | Status: enabled, checks used (with the cap when one is set), cadence, transcript cap, mobile forms, AFK mode, observer model, observer fallback model, allowlist/exclude counts, and which keys are overrides. |
-| `/ysk help` | The accepted forms. |
-| `/ysk memory` | Counts for useful, dismissed, known, seen and stale dropped, plus short `tag: line` entries for the last 10 stale-dropped notes. Feedback examples themselves are not printed. |
-| `/ysk enabled on\|off` | Turn automatic checks on or off. |
-| `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
-| `/ysk afk on\|off` | Hand new notes to the main agent instead of waiting for a card. |
-| `/ysk observerModel <provider/model>` | Use this model for the side call. Add `#variant` for a precise variant. |
-| `/ysk observerFallbackModel <provider/model>` | Use this model for the fallback attempt. Unset retries the primary model. |
-| `/ysk every <2-100>` | New assistant messages between checks. |
-| `/ysk minMessages <2-100>` | Assistant messages before the first check. |
-| `/ysk maxChecks <0-200>` | Optional safety cap per session; `0` means unlimited. Lowering a positive cap below the current count stops new checks. |
-| `/ysk transcript <8000-200000>` | Transcript characters sent to the side model. |
-| `/ysk projects add\|remove\|set <absolute path>` | Change the allowlist. `add` and `remove` keep the other entries; `set` replaces the list with one path. |
-| `/ysk exclude add\|remove\|set <absolute path>` | Change the exclusion list the same way. |
-| `/ysk reset [key\|all]` | Remove one settings override, or all of them, and fall back to the config. This does not clear feedback memory. |
-| `/ysk reset memory` | Clear the useful and dismissed feedback examples and the stale-dropped count and notes; known and seen stay. |
+![OpenCode Desktop slash picker filtered to /ysk: showing the namespaced /ysk:* commands with descriptions](assets/desktop-slash-commands.png)
+
+| Form | Namespaced slash command | Effect |
+|---|---|---|
+| `/ysk` or `/ysk status` | `/ysk:status` | Status: enabled, checks used (with the cap when one is set), cadence, transcript cap, mobile forms, AFK mode, observer model, observer fallback model, allowlist/exclude counts, and which keys are overrides. |
+| `/ysk help` | `/ysk:help` | The accepted forms. |
+| `/ysk memory` | `/ysk:memory` | Counts for useful, dismissed, known, seen and stale dropped, plus short `tag: line` entries for the last 10 stale-dropped notes. Feedback examples themselves are not printed. |
+| `/ysk enabled on\|off` | `/ysk:enabled on\|off` | Turn automatic checks on or off. |
+| `/ysk mobileForms on\|off` | `/ysk:mobileForms on\|off` | Send or skip mobile question forms. |
+| `/ysk afk on\|off` | `/ysk:afk on\|off` | Hand new notes to the main agent instead of waiting for a card. |
+| `/ysk observerModel <provider/model>` | `/ysk:observerModel <provider/model>` | Use this model for the side call. Add `#variant` for a precise variant. |
+| `/ysk observerFallbackModel <provider/model>` | `/ysk:observerFallbackModel <provider/model>` | Use this model for the fallback attempt. Unset retries the primary model. |
+| `/ysk every <2-100>` | `/ysk:every <2-100>` | New assistant messages between checks. |
+| `/ysk minMessages <2-100>` | `/ysk:minMessages <2-100>` | Assistant messages before the first check. |
+| `/ysk maxChecks <0-200>` | `/ysk:maxChecks <0-200>` | Optional safety cap per session; `0` means unlimited. Lowering a positive cap below the current count stops new checks. |
+| `/ysk transcript <8000-200000>` | `/ysk:transcript <8000-200000>` | Transcript characters sent to the side model. |
+| `/ysk projects add\|remove\|set <absolute path>` | `/ysk:projects add\|remove\|set <absolute path>` | Change the allowlist. `add` and `remove` keep the other entries; `set` replaces the list with one path. |
+| `/ysk exclude add\|remove\|set <absolute path>` | `/ysk:exclude add\|remove\|set <absolute path>` | Change the exclusion list the same way. |
+| `/ysk reset [key\|all]` | `/ysk:reset [key\|all]` | Remove one settings override, or all of them, and fall back to the config. This does not clear feedback memory. |
+| `/ysk reset memory` | `/ysk:reset-memory` | Clear the useful and dismissed feedback examples and the stale-dropped count and notes; known and seen stay. |
 
 Overrides are versioned under one storage key with an `updatedAt`. Every loaded
 plugin instance re-reads them before a check, so a change applies without a

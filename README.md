@@ -139,11 +139,12 @@ model, and cap the transcript. `maxChecks` is omitted (unlimited).
 }
 ```
 
-`/ysk` shows status and changes settings live without editing the config:
-`/ysk enabled on|off`, `/ysk afk on|off`, `/ysk memory`, and
-`/ysk reset memory`. See [Configuration](docs/configuration.md) for every option
-and command, [Cost](docs/cost.md) for estimates and the calculator, and
-[Privacy](docs/privacy.md) for what each check sends.
+`/ysk` shows status and changes settings live without editing the config — every
+subcommand is also registered as a `/ysk:<name>` slash command for picker
+autocomplete (`/ysk:status`, `/ysk:enabled`, `/ysk:afk`, `/ysk:memory`,
+`/ysk:reset-memory`, and more). See [Configuration](docs/configuration.md) for
+every option and command, [Cost](docs/cost.md) for estimates and the calculator,
+and [Privacy](docs/privacy.md) for what each check sends.
 
 ## Documentation
 

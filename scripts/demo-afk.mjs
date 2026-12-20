@@ -187,7 +187,7 @@ const ctx = {
     async transform(callback) {
       callback({
         add(definition) {
-          state.command = definition
+          if (definition.name === "ysk") state.command = definition
         },
       })
       return { async dispose() {} }

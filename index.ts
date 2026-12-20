@@ -57,10 +57,10 @@ import {
   SETTINGS_KEY,
   SETTINGS_WRITE_KEY,
   SETTING_LIMITS,
+  YSK_COMMANDS,
   applyListChange,
   applyOverrides,
   commandNoticeKind,
-  commandText,
   formatChange,
   formatCommandDescription,
   formatCommandSummary,
@@ -71,6 +71,7 @@ import {
   normalizeModelRef,
   parseCommand,
   readSettings,
+  subcommandText,
 } from "./settings.js"
 
 /**
@@ -1813,17 +1814,22 @@ export default Plugin.define({
       }
     }
 
-    // lease, keyed by the session and prompt text, makes duplicate handlers for
-    // the same invocation harmless if a host ever keeps more than one.
-    async function runSettingsCommand(input: any): Promise<void> {
+    // lease, keyed by the session and normalized command text, makes duplicate
+    // handlers for the same invocation harmless if a host ever keeps more than
+    // one.
+    async function runSettingsCommand(
+      input: any,
+      command: (typeof YSK_COMMANDS)[number] = YSK_COMMANDS[0],
+    ): Promise<void> {
       const sessionID = typeof input?.sessionID === "string" ? input.sessionID : ""
       if (!sessionID) return
+      const normalizedText = subcommandText(command.name, command.prefix, input?.prompt?.text ?? "")
       let lease: any = null
       try {
-        lease = await acquireCommandLease(sessionID, input?.prompt?.text ?? "")
+        lease = await acquireCommandLease(sessionID, normalizedText)
         if (!lease) return
 
-        const action = parseCommand(commandText(input?.prompt?.text ?? ""))
+        const action = parseCommand(normalizedText)
         let body = ""
         let commandFailed = false
         let summaryMeta: any = {}
@@ -3172,11 +3178,13 @@ export default Plugin.define({
     try {
       registrations.push(
         await ctx.command.transform((editor: any) => {
-          editor.add({
-            name: "ysk",
-            description: "View or change You should know observer settings",
-            execute: runSettingsCommand,
-          })
+          for (const command of YSK_COMMANDS) {
+            editor.add({
+              name: command.name,
+              description: command.description,
+              execute: (input: any) => runSettingsCommand(input, command),
+            })
+          }
         }),
       )
     } catch (error) {
