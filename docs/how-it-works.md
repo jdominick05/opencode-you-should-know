@@ -359,10 +359,14 @@ response cannot put it back; on an attach or RPC failure the note stays pending
 and `Toast.Error` shows the error. Clicking an action or the close button calls
 `Popover.Close()`, which closes the host-owned pill popover: the host handles
 it as `ClosePopover`, which clears `Overlay::PillMenu` as well as ordinary
-plugin popovers. With no pending note, the popover shows the status badge,
-description, AFK mode indicator, check outcome timestamps/error, and the most
-recent `/ysk` command output when present; new `/ysk` command confirmations also
-pop a Desktop toast (`Toast.Success`, `Toast.Error`, or `Toast.Info`).
+plugin popovers. With a pending note, the card shows the tag, note line, full Markdown
+explanation, optional basis line, and the six actions (plus an AFK badge when
+AFK is on and the latest `/ysk` command output when present so `/ysk status`,
+`/ysk memory` and `/ysk help` stay readable without dismissing the note). With
+no pending note, the popover shows the status badge, description, AFK mode
+indicator, check outcome timestamps/error, and the most recent `/ysk` command
+output when present; new `/ysk` command confirmations also pop a Desktop toast
+(`Toast.Success`, `Toast.Error`, or `Toast.Info`).
 
 ## The CLI/TUI part
 

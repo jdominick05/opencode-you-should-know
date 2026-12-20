@@ -289,6 +289,50 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  function renderCommandNoticeFrame(cmd, keyPrefix) {
+    const cmdVariant =
+      cmd.kind === "error" ? "warning" : cmd.kind === "ok" ? "success" : "subtle"
+    const cmdLabel =
+      cmd.kind === "error" ? "Error" : cmd.kind === "ok" ? "Updated" : "Info"
+    return ui.frame(
+      {
+        key: `${keyPrefix}-command`,
+        direction: "col",
+        w: "full",
+        px: 10,
+        py: 8,
+        gap: 4,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+        radius: 8,
+      },
+      [
+        ui.row({ key: `${keyPrefix}-command-head`, w: "full", gap: 8, align: "center" }, [
+          ui.text("Last /ysk command", {
+            key: `${keyPrefix}-command-title`,
+            size: 11,
+            weight: "semibold",
+            color: "text-weak",
+          }),
+          ui.spacer({ key: `${keyPrefix}-command-spacer` }),
+          ui.badge({
+            key: `${keyPrefix}-command-badge`,
+            text: cmdLabel,
+            variant: cmdVariant,
+          }),
+        ]),
+        ui.text(cmd.body, {
+          key: `${keyPrefix}-command-body`,
+          size: 12,
+          color: cmd.kind === "error" ? "status-warning" : "text-base",
+          wrap: true,
+          selectable: true,
+        }),
+      ],
+    )
+  }
+
   function renderNoteMenu(view, state, info) {
     const note = state.note
     const tag =
@@ -310,24 +354,37 @@ export default plugin.defineWindow((ctx) => {
         }),
       })
 
-    const children = [
-      ui.row({ key: "ysk-note-head", w: "full", gap: 8, align: "center" }, [
+    const headChildren = [
+      ui.badge({
+        key: "ysk-note-badge",
+        text: tag,
+        variant: headsUp ? "warning" : "accent",
+        icon: headsUp ? "warning" : "info",
+      }),
+    ]
+    if (state.afk) {
+      headChildren.push(
         ui.badge({
-          key: "ysk-note-badge",
-          text: tag,
-          variant: headsUp ? "warning" : "accent",
-          icon: headsUp ? "warning" : "info",
+          key: "ysk-note-afk-badge",
+          text: "AFK",
+          variant: "warning",
         }),
-        ui.spacer({ key: "ysk-note-head-spacer" }),
-        ui.iconButton({
-          key: "ysk-note-close",
-          icon: "close",
-          label: "Close",
-          variant: "ghost",
-          size: "small",
-          onPress: view.Handler(() => Popover.Close()),
-        }),
-      ]),
+      )
+    }
+    headChildren.push(
+      ui.spacer({ key: "ysk-note-head-spacer" }),
+      ui.iconButton({
+        key: "ysk-note-close",
+        icon: "close",
+        label: "Close",
+        variant: "ghost",
+        size: "small",
+        onPress: view.Handler(() => Popover.Close()),
+      }),
+    )
+
+    const children = [
+      ui.row({ key: "ysk-note-head", w: "full", gap: 6, align: "center" }, headChildren),
       ui.text(note.line, {
         key: "ysk-note-line",
         size: 14,
@@ -378,6 +435,9 @@ export default plugin.defineWindow((ctx) => {
         ),
       ]),
     )
+    if (state.lastCommand) {
+      children.push(renderCommandNoticeFrame(state.lastCommand, "ysk-note"))
+    }
     return ui.col({ key: "ysk-note", w: "full", gap: 10, py: 2 }, children)
   }
 
@@ -484,50 +544,7 @@ export default plugin.defineWindow((ctx) => {
     ]
 
     if (state.lastCommand) {
-      const cmd = state.lastCommand
-      const cmdVariant =
-        cmd.kind === "error" ? "warning" : cmd.kind === "ok" ? "success" : "subtle"
-      const cmdLabel =
-        cmd.kind === "error" ? "Error" : cmd.kind === "ok" ? "Updated" : "Info"
-      children.push(
-        ui.frame(
-          {
-            key: "ysk-status-command",
-            direction: "col",
-            w: "full",
-            px: 10,
-            py: 8,
-            gap: 4,
-            fill: "surface-1",
-            border: "border-weak",
-            borderWidth: 1,
-            radius: 8,
-          },
-          [
-            ui.row({ key: "ysk-status-command-head", w: "full", gap: 8, align: "center" }, [
-              ui.text("Last /ysk command", {
-                key: "ysk-status-command-title",
-                size: 11,
-                weight: "semibold",
-                color: "text-weak",
-              }),
-              ui.spacer({ key: "ysk-status-command-spacer" }),
-              ui.badge({
-                key: "ysk-status-command-badge",
-                text: cmdLabel,
-                variant: cmdVariant,
-              }),
-            ]),
-            ui.text(cmd.body, {
-              key: "ysk-status-command-body",
-              size: 12,
-              color: cmd.kind === "error" ? "status-warning" : "text-base",
-              wrap: true,
-              selectable: true,
-            }),
-          ],
-        ),
-      )
+      children.push(renderCommandNoticeFrame(state.lastCommand, "ysk-status"))
     }
 
     children.push(

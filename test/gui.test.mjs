@@ -519,4 +519,12 @@ test("AFK watching state and /ysk command notices drive pill, badge and toast vi
   const sigCmd = sessionSignature(stateWith({ afk: true, lastCommand: cmd }))
   assert.notEqual(sigOff, sigOn)
   assert.notEqual(sigOn, sigCmd)
+
+  // Both the note menu and the status menu must surface the latest `/ysk`
+  // command output so `/ysk status`, `/ysk memory` and `/ysk help` stay
+  // readable even while a note is pending.
+  const initSource = fs.readFileSync(path.join(ROOT, "gui", "init.ts"), "utf8")
+  assert.match(initSource, /renderCommandNoticeFrame\(state\.lastCommand,\s*"ysk-note"\)/)
+  assert.match(initSource, /renderCommandNoticeFrame\(state\.lastCommand,\s*"ysk-status"\)/)
+  assert.match(initSource, /ysk-note-afk-badge/)
 })
