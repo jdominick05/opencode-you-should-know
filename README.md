@@ -131,13 +131,16 @@ model, and cap the transcript. `maxChecks` is omitted (unlimited).
       "package": "opencode-you-should-know",
       "options": {
         "projects": ["/absolute/path/to/your/repo"],
-        "observerModel": "opencode-go/deepseek-v4.1-flash",
+        "observerModel": "opencode-go/deepseek-v4.1-flash#low",
         "maxTranscriptChars": 20000
       }
     }
   ]
 }
 ```
+
+Append `#<variant>` to pick an effort level (for example `#low` or `#medium`
+in config or via `/ysk:observerModel <provider/model>#<variant>`).
 
 `/ysk` shows status and changes settings live without editing the config — every
 subcommand is also registered as a `/ysk:<name>` slash command for picker
