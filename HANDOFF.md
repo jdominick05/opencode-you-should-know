@@ -30,6 +30,9 @@
   `docs/assets/hero.svg`; `docs/assets/ysk-pixel.svg` and
   `docs/assets/social-preview.png` are in the repo; `docs/assets/card.svg` is
   removed; version stays `0.18.0`.
+- Issue #153 (docs-only): README compacted into a user-facing overview; task
+  guides added under `docs/` with `docs/README.md` as the index and the
+  existing reference docs unchanged. Version stays `0.18.0`.
 
 ## README and social preview redesign (issue #147, PR #148)
 
