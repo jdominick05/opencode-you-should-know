@@ -24,16 +24,64 @@ the same entry to `cli.json` for the CLI/TUI panel — see
 |---|---|---|
 | Paste the line into your OpenCode config. That's the whole setup. | It checks quietly after a turn and stays out of the way while you work. | **Useful**, **Ask agent**, **Knew this**, **Known, good catch**, **Not useful**, or **Dismiss**. It learns from your answers. |
 
+## What it looks like
+
+Terminal-style examples of the same note in both modes.
+
+### CLI/TUI
+
+```text
+Heads up · The backup restore was never verifi…
+❯ Ask OpenCode anything…
+
+/ysk-panel
+  You should know
+  Heads up
+  The backup restore was never verified.
+  Based on the session up to 2026-12-20T17:02:00.000Z
+
+  The runbook deletes the old volume before confirming a restore works.
+  Verify a restore on a copy first, or add a rollback step.
+
+  Actions
+  u  Useful             Deliver the note to the agent and record useful feedback.
+  a  Ask agent          Deliver the note to the agent. Asking is neutral.
+  k  Knew this          Record the topic as known so it is not offered again.
+  g  Known, good catch  Record the topic as known and keep a useful example: not offered again, but similar styles are preferred.
+  n  Not useful         Clear the note and record not-useful feedback.
+  d  Dismiss            Clear the note without recording a verdict.
+  Esc closes the panel; /ysk-panel opens it again.
+```
+
+### OpenCode Desktop
+
+```text
+OpenCode Desktop — above the composer
+
+  [ Heads up · The backup restore was never verifi… ]
+  +--------------------------------------------------------------------+
+  |  Ask OpenCode anything…                                        ↑   |
+  +--------------------------------------------------------------------+
+
+  Click the pill — the note card opens:
+
+  +-- ! HEADS UP ------------------------------------------------------+
+  |  The backup restore was never verified.                            |
+  |  Based on the session up to 2026-12-20T17:02:00.000Z               |
+  |                                                                    |
+  |  The runbook deletes the old volume before confirming a restore    |
+  |  works. Verify a restore on a copy first, or add a rollback step.  |
+  |                                                                    |
+  |  [ Useful ] [ Ask agent ] [ Knew this ] [ Known, good catch ]      |
+  |  [ Not useful ] [ Dismiss ]                                        |
+  +--------------------------------------------------------------------+
+```
+
 ## What you get
 
 - A quiet side observer: one note at a time. It checks after a turn — never
   mid-turn — starting after 8 assistant messages, then every 6. The session
   stays idle and keeps accepting prompts while it checks.
-- On OpenCode Desktop, a small pill and card above the composer
-  (`You should know · …` or `Heads up · …`). In the CLI/TUI, a status line and
-  `/ysk-panel`. On native mobile, a question form when push is set up.
-- Each note carries the line, a plain-language explanation, its basis when
-  known (*Based on the session up to …*), and six ways to answer below.
 - Status is honest: `watching` means connected and eligible — not that a check
   will find something. Paused, out of scope, failed, observer unavailable and
   waiting for context each show their own state. A failed check retries once
