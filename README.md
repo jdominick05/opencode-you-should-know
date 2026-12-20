@@ -4,33 +4,29 @@
 [![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 [![CI](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml/badge.svg)](https://github.com/jdominick05/opencode-you-should-know/actions/workflows/ci.yml)
 
-A side observer for OpenCode. While you work, it watches the session and
-occasionally surfaces **one thing you might have missed**: a quiet tradeoff, a
-result that looks right but isn't, or a consequence that is easy to lose in a
-long run.
+![A quiet observer that mentions the one thing: a GitHub-dark panel with the prompt ❯ opencode · watching, the white headline, a supporting paragraph, and sharp amber pixel-art YSK beside the caption one note at a time](docs/assets/hero.svg)
 
-On OpenCode Desktop it shows up as a native composer pill. In the CLI/TUI it
-shows a `You should know · …` status line above the composer and a
-`/ysk-panel` panel with the note and its actions.
-
-> **Illustration** — the desktop pill and its popover card:
->
-> ![The You should know pill and card](docs/assets/card.svg)
-
-Add `"plugins": ["opencode-you-should-know"]` to your `opencode.json(c)`; OpenCode fetches it from [npm](https://www.npmjs.com/package/opencode-you-should-know). There is no separate npm install step.
-
-For the CLI/TUI panel, add the same package to the CLI config as well:
+### Add it in one line
 
 ```jsonc
-// ~/.config/opencode/cli.json (or $XDG_CONFIG_HOME/opencode/cli.json)
-{
-  "plugins": ["opencode-you-should-know"]
-}
+// opencode.json(c)
+{ "plugins": ["opencode-you-should-know"] }
 ```
 
-The server part still loads from `opencode.json(c)`; `cli.json` is the CLI-only
-surface that lets the terminal load the package's `./tui` export. A local
-checkout needs its absolute path in both files.
+**No separate install.** Paste it into `opencode.json(c)`; OpenCode fetches the
+package from [npm](https://www.npmjs.com/package/opencode-you-should-know). Add
+the same entry to `cli.json` for the CLI/TUI panel — see
+[Quick start](#quick-start).
+
+### How it feels
+
+| 01 · Add it | 02 · Keep working | 03 · Get one note |
+|---|---|---|
+| Paste the line into your OpenCode config. That's the whole setup. | It checks quietly after a turn and stays out of the way while you work. | **Useful**, **Ask agent**, **Knew this**, **Known, good catch**, **Not useful**, or **Dismiss**. It learns from your answers. |
+
+**Compatibility:** works with **OpenCode Desktop 2.6.4+** and **CLI/TUI**.
+Older Desktop: pin `opencode-you-should-know@0.17.2` — see
+[Compatibility](#compatibility).
 
 ## Early access (pre-1.0)
 
