@@ -2,61 +2,63 @@
 
 ## State
 
-- Package version: `0.18.0`.
-- `0.18.0` is live on npm and `latest`; the published artifact's SLSA provenance
-  is verified (2026-12-18). The OIDC trusted publisher is active.
+- Package version: `0.19.0`.
+- `0.18.0` is live on npm (`0.19.0` ready to publish through `.github/workflows/publish.yml` via OIDC trusted publishing after this release PR merges).
 - Clean npm versions: `0.1.2`, `0.1.3`, `0.1.4`, `0.4.0`, `0.5.0`, `0.6.0`,
   `0.7.0`, `0.8.0`, `0.8.1`, `0.9.0`, `0.10.0`, `0.10.1`, `0.10.2`, `0.11.0`,
   `0.11.1`, `0.12.0`, `0.13.0`, `0.14.0`, `0.15.0`, `0.16.0`, `0.17.0`,
-  `0.17.1`, `0.17.2`, and `0.18.0` (live). The pre-scrub `0.0.0-stage`,
-  `0.1.0` and `0.1.1` are gone.
-- `main` is at `4556f26` (README hero and amber pixel-YSK social preview,
-  PR #148); protected, no direct pushes.
-- The local plugin is `0.18.0`; server code, package, README and
-  `gui/plugin.toml` are synced. OpenCode Desktop was restarted, the Psychoscript
-  GUI plugin enabled/approved, and the composer pill/card are working. Stale
-  local legacy files (`dist/gui-experimental.cjs`, `gui.tsx`, `vite.config.ts`)
-  were moved out of the active local install.
+  `0.17.1`, `0.17.2`, `0.18.0` (live), and `0.19.0` (releasing). The pre-scrub
+  `0.0.0-stage`, `0.1.0` and `0.1.1` are gone.
+- `main` is at `b60424e` (namespaced `/ysk:*` slash commands, PR #158);
+  protected, no direct pushes.
+- The local plugin is synced to `0.19.0` (34 files verified by SHA-256); the
+  Psychoscript GUI plugin is enabled and verified live in OpenCode Desktop.
 - Compatibility: the Psychoscript GUI requires OpenCode Desktop 2.6.4+
-  (contract 1.22). `0.17.2` is the last legacy Electron GUI release; older
-  Desktop users must pin `opencode-you-should-know@0.17.2` and not update to
-  `0.18.0`. There is no dual-host mode.
+  (contract 1.22) and shipped starting in `0.18.0`. `0.17.2` is the last legacy
+  Electron GUI release; older Desktop users must pin
+  `opencode-you-should-know@0.17.2` and not update to `0.18.0` or later. There
+  is no dual-host mode.
 - Global config: `maxTranscriptChars: 20000`; `maxChecks` removed (unlimited);
   `observerModel` is DeepSeek V4.1 Flash `#low`; `observerFallbackModel` is
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
-- PR #148 (issue #147) is merged as `4556f26`: README top uses
-  `docs/assets/hero.svg`; `docs/assets/ysk-pixel.svg` and
-  `docs/assets/social-preview.png` are in the repo; `docs/assets/card.svg` is
-  removed; version stays `0.18.0`.
-- Issue #153 (PR #154, merged as `68b33e3`): README compacted into a
-  user-facing overview with a real OpenCode Desktop screenshot
-  (`docs/assets/desktop-example.png`); task guides added under `docs/` with
-  `docs/README.md` as the index.
-- Issue #155 (PR #156, merged as `4b35e9b`): `/ysk` command feedback made
-  visible across Desktop and CLI/TUI without polluting session context when
-  Desktop/TUI presence is active, `watching · AFK` state, polished Desktop note
-  card and status popover, and 0.18.0 docs-correctness fixes.
-- Issue #157 (`feat/157-ysk-slash-commands`): registered namespaced `/ysk:*`
-  slash commands for all 16 subcommands/settings (`YSK_COMMANDS` in
-  `settings.js`) for slash-picker discoverability while keeping `/ysk ...`
-  backward-compatible. Version stays `0.18.0`.
 
-## README and social preview redesign (issue #147, PR #148)
+## What landed (0.19.0)
 
-- Merged as `4556f26`: the README hero is 980×276 GitHub dark with white text
-  and amber `#F2B36B` only; `docs/assets/ysk-pixel.svg` is 378×150 sharp amber
-  pixels; `docs/assets/social-preview.png` is 1280×640 (128,805 bytes);
-  `## Early access (pre-1.0)` and all sections below it are unchanged.
-- Issue #151: the `docs/assets/hero.svg` text is outlined to paths
-  (`data-text` preserves the copy in source; `<title>`/`<desc>` and the README
-  alt text preserve accessibility), so the hero no longer depends on viewer
-  fonts; version stays `0.18.0`.
-- Proved by `node tools/docs-check.mjs` -> `RESULT PASS`; `npm test` -> 285
-  passed; `node scripts/demo-gui.mjs` -> `RESULT gui ok`;
-  `node scripts/demo.mjs` -> `RESULT demo ok`; `node tools/privacy-scan.mjs .`
-  -> `RESULT PASS`.
+- **README, social preview and docs overhaul (#147/#148, #151/#152, #153/#154):**
+  - GitHub-dark README hero (`docs/assets/hero.svg`, all text outlined to
+    vector paths), sharp amber pixel YSK (`docs/assets/ysk-pixel.svg`), and
+    1280×640 social preview (`docs/assets/social-preview.png`).
+  - Compacted `README.md` into a user-facing overview with real OpenCode
+    Desktop screenshots (`docs/assets/desktop-example.png`,
+    `docs/assets/desktop-afk-status.png`,
+    `docs/assets/desktop-slash-commands.png`) and split deep material into task
+    guides under `docs/` indexed by `docs/README.md`.
+- **Visible `/ysk` command feedback, AFK visibility and Desktop popover polish (#155/#156):**
+  - `settings.js` adds `formatCommandSummary`, `formatCommandDescription`, and
+    `commandNoticeKind`; `index.ts` records a short-lived (10-minute TTL)
+    per-session `command-notice:<sessionID>` and skips `ctx.session.synthetic`
+    when Desktop/TUI presence is active (keeping `/ysk` output out of the
+    session inbox and LLM context, with synthetic fallback for headless/mobile
+    clients or storage failures).
+  - `YskRpc.status` exposes optional `afk` and `lastCommand` with one-shot
+    cross-instance settings refresh when an unseen command notice arrives (zero
+    `SETTINGS_KEY` reads during idle status polls) and refresh on `presence`.
+  - Desktop (`gui/model.ts`, `gui/init.ts`) and CLI/TUI (`tui-model.js`,
+    `tui.tsx`) show `You should know · watching · AFK` (Desktop `warning`
+    icon/tone) when AFK is on, pop command confirmation/error/info toasts, and
+    display AFK status plus the latest `/ysk` command output in both the status
+    popover and the pending-note card (and `/ysk-panel`).
+  - Polished Desktop note card and status popover under Psychoscript contract
+    1.22 (`ui.badge`, framed `surface-1` containers, single-line basis
+    timestamp, aligned two-row actions) and fixed 0.18.0 doc inaccuracies.
+- **Namespaced `/ysk:*` slash commands (#157/#158):**
+  - Registered all 16 subcommands/settings directly as `/ysk:*` slash commands
+    from one declarative `YSK_COMMANDS` table in `settings.js` while keeping
+    `/ysk ...` backward-compatible.
+- 290 plain Node tests, 15 deterministic demos, `docs-check`, `sync-local`, and
+  `privacy-scan` all pass.
 
 ## What landed (0.18.0)
 

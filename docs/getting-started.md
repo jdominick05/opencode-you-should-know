@@ -6,7 +6,7 @@ you might have missed: a quiet tradeoff, a result that looks right but isn't,
 or a consequence that is easy to lose in a long run. It never runs mid-turn or
 interrupts the running agent.
 
-Version 0.18.0 is pre-release software; see [Early access](early-access.md).
+Version 0.19.0 is pre-release software; see [Early access](early-access.md).
 
 ## Install on Desktop
 

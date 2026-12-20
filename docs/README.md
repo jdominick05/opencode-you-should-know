@@ -1,6 +1,6 @@
 # Documentation
 
-Guides for `opencode-you-should-know` 0.18.0. The package is pre-1.0 early
+Guides for `opencode-you-should-know` 0.19.0. The package is pre-1.0 early
 access: options, persisted state and behavior may change between 0.x releases.
 See [Early access](early-access.md).
 

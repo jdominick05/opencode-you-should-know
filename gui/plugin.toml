@@ -1,6 +1,6 @@
 id = "you-should-know"
 name = "You should know"
-version = "0.18.0"
+version = "0.19.0"
 contract = "1.22"
 entry = "init.ts"
 description = "A side observer pill and note card above the session composer"
