@@ -15,7 +15,7 @@ the current release state.
 | CLI/TUI | `tui.tsx`, `tui-model.js` | Terminal status line, `/ysk-panel` note panel, actions and presence. |
 | Mobile bridge | `mobile.js` | Service discovery, push-device check and server forms. |
 | Settings | `settings.js` | Config validation, `/ysk` parsing and persisted overrides. |
-| Tests | `test/*.test.mjs` | 285 plain Node tests. |
+| Tests | `test/*.test.mjs` | 290 plain Node tests. |
 | Demos and tools | `scripts/`, `tools/` | Deterministic demos and repository tooling; `tools/` is not published. |
 
 The desktop GUI is loaded from source in `gui/`; keep `gui/plugin.toml`
