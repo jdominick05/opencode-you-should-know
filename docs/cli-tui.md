@@ -69,8 +69,8 @@ before the TUI opened, and suppresses new mobile forms for that session.
 The terminal part does not run checks or model calls itself; the server owns
 both.
 
-The `/ysk` commands (`/ysk status`, `/ysk memory`, `/ysk reset memory`,
-`/ysk afk on|off` and the other settings forms) are server commands; while TUI
+The `/ysk` commands (`/ysk:status`, `/ysk:memory`, `/ysk:reset-memory`,
+`/ysk:afk on|off`, and the root `/ysk ...` forms) are server commands; while TUI
 presence is active their output is shown through a TUI confirmation toast and
 inside `/ysk-panel` (beside AFK mode state) without queuing a synthetic message
 into the session context. Without Desktop/TUI presence they fall back to a

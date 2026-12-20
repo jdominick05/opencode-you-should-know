@@ -372,6 +372,124 @@ function parseList(key, action, path) {
 }
 
 /**
+ * All slash commands registered by the plugin: the root `/ysk` command plus
+ * one namespaced `/ysk:*` command for every setting and action so users can
+ * discover and autocomplete every form directly in OpenCode's slash picker.
+ */
+export const YSK_COMMANDS = Object.freeze([
+  Object.freeze({
+    name: "ysk",
+    prefix: "",
+    description: "View or change You should know observer settings",
+  }),
+  Object.freeze({
+    name: "ysk:status",
+    prefix: "status",
+    description: "Show effective You should know settings and checks used",
+  }),
+  Object.freeze({
+    name: "ysk:help",
+    prefix: "help",
+    description: "Show all You should know /ysk command forms",
+  }),
+  Object.freeze({
+    name: "ysk:memory",
+    prefix: "memory",
+    description: "Show feedback memory counts and stale-dropped notes",
+  }),
+  Object.freeze({
+    name: "ysk:enabled",
+    prefix: "enabled",
+    description: "Turn automatic observer checks on or off (on|off)",
+  }),
+  Object.freeze({
+    name: "ysk:mobileForms",
+    prefix: "mobileForms",
+    description: "Turn mobile server question forms on or off (on|off)",
+  }),
+  Object.freeze({
+    name: "ysk:afk",
+    prefix: "afk",
+    description: "Turn AFK mode on or off (on|off; routes notes to the main agent)",
+  }),
+  Object.freeze({
+    name: "ysk:observerModel",
+    prefix: "observerModel",
+    description: "Set the observer side-call model (<provider/model>)",
+  }),
+  Object.freeze({
+    name: "ysk:observerFallbackModel",
+    prefix: "observerFallbackModel",
+    description: "Set the fallback observer model (<provider/model>)",
+  }),
+  Object.freeze({
+    name: "ysk:every",
+    prefix: "every",
+    description: "Set new assistant messages between checks (<2-100>)",
+  }),
+  Object.freeze({
+    name: "ysk:minMessages",
+    prefix: "minMessages",
+    description: "Set assistant messages before the first check (<2-100>)",
+  }),
+  Object.freeze({
+    name: "ysk:maxChecks",
+    prefix: "maxChecks",
+    description: "Set per-session check cap (<0-200>; 0 = unlimited)",
+  }),
+  Object.freeze({
+    name: "ysk:transcript",
+    prefix: "transcript",
+    description: "Set transcript character cap (<8000-200000>)",
+  }),
+  Object.freeze({
+    name: "ysk:projects",
+    prefix: "projects",
+    description: "Edit project allowlist (add|remove|set <absolute path>)",
+  }),
+  Object.freeze({
+    name: "ysk:exclude",
+    prefix: "exclude",
+    description: "Edit project exclusion list (add|remove|set <absolute path>)",
+  }),
+  Object.freeze({
+    name: "ysk:reset",
+    prefix: "reset",
+    description: "Reset one setting or all overrides to opencode.json ([key|all])",
+  }),
+  Object.freeze({
+    name: "ysk:reset-memory",
+    prefix: "reset memory",
+    description: "Clear useful/dismissed feedback examples and stale-dropped notes",
+  }),
+])
+
+function escapeRegex(value) {
+  return String(value ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/**
+ * Normalize the text a host passes to `/ysk` or a namespaced `/ysk:*` command
+ * into the canonical argument string `parseCommand` expects. Desktop hosts pass
+ * arguments only; some TUI hosts include the leading `/<name>` prefix.
+ *
+ * @param {string} commandName
+ * @param {string} prefix
+ * @param {string} text
+ */
+export function subcommandText(commandName, prefix, text) {
+  const name = String(commandName ?? "ysk").trim() || "ysk"
+  const pattern = new RegExp(`^\\s*\\/${escapeRegex(name)}(?:\\s+|$)`, "i")
+  let args = String(text ?? "").replace(pattern, "").trim()
+  if (name.toLowerCase() === "ysk") {
+    args = commandText(args)
+  }
+  const head = String(prefix ?? "").trim()
+  if (!head) return args
+  return args ? `${head} ${args}` : head
+}
+
+/**
  * Normalize the text a host passes to the `/ysk` command. Desktop hosts pass
  * the arguments only; some TUI hosts include the command prefix. Both forms
  * must reach the same parser.
@@ -601,6 +719,7 @@ export function formatHelp() {
     "/ysk reset [key|all]",
     "/ysk reset memory",
     "",
+    "Every subcommand is also available directly as /ysk:<name> (for example /ysk:afk on, /ysk:status, /ysk:memory, /ysk:reset-memory).",
     "Changes are stored in plugin storage over opencode.json; reset falls back to the config.",
     "reset all clears settings overrides only; reset memory clears useful/dismissed learning and stale dropped notes.",
   ].join("\n")

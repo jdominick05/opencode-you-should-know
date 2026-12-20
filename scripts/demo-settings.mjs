@@ -6,6 +6,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import plugin from "../index.ts"
+import { YSK_COMMANDS } from "../settings.js"
 
 const SESSION = "ses_settings_demo"
 const STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ysk-settings-demo-"))
@@ -167,8 +168,17 @@ try {
   process.env.XDG_STATE_HOME = STATE_HOME
   teardown = await plugin.setup(ctx)
 
-  assert.equal(commands.size, 1)
-  assert.equal([...commands.keys()][0], "ysk")
+  assert.equal(commands.size, YSK_COMMANDS.length)
+  assert.deepEqual(
+    [...commands.keys()],
+    YSK_COMMANDS.map((item) => item.name),
+  )
+
+  // Namespaced `/ysk:*` command routes through the same parser and lease.
+  await commands.get("ysk:afk").execute({ sessionID: SESSION, prompt: { text: "on" }, delivery: "queue" })
+  assert.equal(cards.at(-1).text, "afk on (override).")
+  await commands.get("ysk:reset").execute({ sessionID: SESSION, prompt: { text: "afk" }, delivery: "queue" })
+  assert.equal(cards.at(-1).text, "afk reset to config: off.")
 
   const before = await command("")
   assert.match(before.text, /^checks: 0$/m)

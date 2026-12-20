@@ -14,6 +14,7 @@ import {
   SETTINGS_KEY,
   SETTINGS_VERSION,
   SETTINGS_WRITE_KEY,
+  YSK_COMMANDS,
   applyListChange,
   applyOverrides,
   commandNoticeKind,
@@ -29,6 +30,7 @@ import {
   normalizeModelRef,
   parseCommand,
   readSettings,
+  subcommandText,
 } from "../settings.js"
 
 // Keep the mobile bridge away from a real local OpenCode service.
@@ -1697,11 +1699,12 @@ test("three instances expose one command, post one card and write once", async (
   }
 
   try {
-    assert.equal(commands.added.length, 3, "each loaded instance registers the command")
-    assert.equal(commands.definitions.size, 1, "the host keys the command by name")
+    const expectedNames = YSK_COMMANDS.map((item) => item.name)
+    assert.equal(commands.added.length, 3 * expectedNames.length, "each loaded instance registers every command")
+    assert.equal(commands.definitions.size, expectedNames.length, "the host keys each command by name")
     assert.deepEqual(
       (await commands.list()).data.map((item) => item.name),
-      ["ysk"],
+      expectedNames,
     )
 
     await runShared("maxChecks 7")
@@ -1713,7 +1716,7 @@ test("three instances expose one command, post one card and write once", async (
     )
 
     // Simulate a host that does not collapse duplicate registrations: all three
-    // definitions run together. The short command lease must let one through.
+    // definitions for `ysk` run together. The short command lease must let one through.
     const gate = deferred()
     let syntheticCalls = 0
     for (const context of contexts.slice(0, 2)) {
@@ -1733,7 +1736,8 @@ test("three instances expose one command, post one card and write once", async (
     }
 
     let settled = 0
-    const runs = commands.added.map((definition) =>
+    const yskDefinitions = commands.added.filter((definition) => definition.name === "ysk")
+    const runs = yskDefinitions.map((definition) =>
       definition
         .execute({ sessionID: SESSION, prompt: { text: "every 7" }, delivery: "queue" })
         .then(() => {
@@ -1751,9 +1755,9 @@ test("three instances expose one command, post one card and write once", async (
     assert.equal(settingsWrites(storage), writesBefore, "only the winner writes settings")
     assert.equal(storage.values.get(SETTINGS_KEY).overrides.every, 7)
 
-    // The command survives the instance whose registration is current leaving.
+    // The commands survive the instance whose registration is current leaving.
     await teardowns[2]()
-    assert.equal(commands.definitions.size, 1, "another registration must own the command")
+    assert.equal(commands.definitions.size, expectedNames.length, "another registration must own every command")
     const after = await runShared("")
     assert.match(after.text, /checks: 0 \/ 7/)
 
@@ -1855,6 +1859,52 @@ test("/ysk skips synthetic inbox when Desktop/TUI presence is active and falls b
     assert.equal(context.state.cards.at(-1).description, "You should know: afk off (override).")
   } finally {
     failNoticeWrite = false
+    await teardown()
+  }
+})
+
+test("namespaced /ysk:* slash commands register for every setting and route through the shared parser", async () => {
+  assert.equal(YSK_COMMANDS.length, 17)
+  assert.equal(new Set(YSK_COMMANDS.map((item) => item.name)).size, 17)
+  assert.equal(subcommandText("ysk:afk", "afk", "on"), "afk on")
+  assert.equal(subcommandText("ysk:afk", "afk", "/ysk:afk off"), "afk off")
+  assert.equal(subcommandText("ysk:status", "status", ""), "status")
+  assert.equal(subcommandText("ysk:status", "status", "/ysk:status"), "status")
+  assert.equal(subcommandText("ysk:reset-memory", "reset memory", ""), "reset memory")
+  assert.equal(subcommandText("ysk:reset-memory", "reset memory", "/ysk:reset-memory"), "reset memory")
+  assert.equal(subcommandText("ysk:projects", "projects", "add /work/app"), "projects add /work/app")
+  assert.equal(subcommandText("ysk", "", "/ysk afk on"), "afk on")
+
+  const context = makeContext({ options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    const runNamed = async (name, text = "") => {
+      const def = context.commands.definitions.get(name)
+      assert.ok(def, `missing command ${name}`)
+      await def.execute({ sessionID: SESSION, prompt: { text }, delivery: "queue" })
+      return context.state.cards.at(-1)
+    }
+
+    const afkOn = await runNamed("ysk:afk", "on")
+    assert.equal(afkOn.text, "afk on (override).")
+    assert.equal((await context.state.rpc.status({ sessionID: SESSION })).afk, true)
+
+    const status = await runNamed("ysk:status", "/ysk:status")
+    assert.match(status.text, /afk: on \(override\)/)
+
+    const maxChecks = await runNamed("ysk:maxChecks", "12")
+    assert.equal(maxChecks.text, "maxChecks set to 12 (override).")
+
+    const badAfk = await runNamed("ysk:afk", "")
+    assert.match(badAfk.text, /Refused: Usage: \/ysk afk on\|off/)
+
+    const memReset = await runNamed("ysk:reset-memory", "")
+    assert.match(memReset.text, /Memory cleared/)
+
+    const resetAll = await runNamed("ysk:reset", "all")
+    assert.match(resetAll.text, /All overrides cleared/)
+    assert.equal((await context.state.rpc.status({ sessionID: SESSION })).afk, false)
+  } finally {
     await teardown()
   }
 })

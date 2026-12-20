@@ -34,13 +34,14 @@
   user-facing overview with a real OpenCode Desktop screenshot
   (`docs/assets/desktop-example.png`); task guides added under `docs/` with
   `docs/README.md` as the index.
-- Issue #155 (`fix/155-ysk-feedback-visual-parity`): `/ysk` command feedback
-  made visible across Desktop and CLI/TUI without polluting session context
-  when Desktop/TUI presence is active (command toast, `YskRpc.status` `afk` +
-  `lastCommand` with cross-instance settings sync, `watching · AFK` pill state,
-  polished Desktop note card and status popover with AFK badge and command
-  output, and descriptive synthetic fallback for headless/mobile clients) plus
-  0.18.0 docs-correctness fixes. Version stays `0.18.0`.
+- Issue #155 (PR #156, merged as `4b35e9b`): `/ysk` command feedback made
+  visible across Desktop and CLI/TUI without polluting session context when
+  Desktop/TUI presence is active, `watching · AFK` state, polished Desktop note
+  card and status popover, and 0.18.0 docs-correctness fixes.
+- Issue #157 (`feat/157-ysk-slash-commands`): registered namespaced `/ysk:*`
+  slash commands for all 16 subcommands/settings (`YSK_COMMANDS` in
+  `settings.js`) for slash-picker discoverability while keeping `/ysk ...`
+  backward-compatible. Version stays `0.18.0`.
 
 ## README and social preview redesign (issue #147, PR #148)
 
