@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="276" viewBox="0 0 980 276" role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">A quiet observer that mentions the one thing</title>
+  <desc id="hero-desc">A GitHub-dark hero panel with the prompt "❯ opencode · watching" and an amber cursor, the white headline "A quiet observer that mentions the one thing," a secondary paragraph, and sharp amber pixel-art letters YSK on the right above the caption "one note at a time."</desc>
+  <defs>
+    <radialGradient id="amber-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(862 83) scale(520 300)">
+      <stop offset="0" stop-color="#f2b36b" stop-opacity="0.05"/>
+      <stop offset="0.7" stop-color="#f2b36b" stop-opacity="0"/>
+      <stop offset="1" stop-color="#f2b36b" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="panel-clip">
+      <rect width="980" height="276" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#panel-clip)">
+    <rect width="980" height="276" fill="#0d1117"/>
+    <rect width="980" height="276" fill="url(#amber-glow)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="979" height="275" rx="15.5" fill="none" stroke="#30363d"/>
+
+  <!-- Prompt line -->
+  <g font-family="'Cascadia Code', Consolas, 'Courier New', monospace" font-size="13">
+    <text x="38" y="66" font-weight="700" fill="#f2b36b">❯</text>
+    <text x="54" y="66" fill="#e6edf3">opencode</text>
+    <text x="124" y="66" fill="#8b949e">· watching</text>
+    <rect x="211" y="53" width="7" height="14" fill="#f2b36b" opacity="0.9"/>
+  </g>
+
+  <!-- Headline and supporting copy -->
+  <g font-family="'Segoe UI', 'Segoe UI Variable', system-ui, -apple-system, sans-serif">
+    <text x="38" y="113" font-size="43" font-weight="700" letter-spacing="-1.6" fill="#f0f6fc">A quiet observer that</text>
+    <text x="38" y="159" font-size="43" font-weight="700" letter-spacing="-1.6" fill="#f0f6fc">mentions the one thing.</text>
+    <g font-size="15" fill="#b1bac4">
+      <text x="38" y="193">It reads along as you work and, once in a while, surfaces something</text>
+      <text x="38" y="216">worth a second look — above your prompt, never in your way.</text>
+    </g>
+  </g>
+
+  <!-- Sharp amber pixel art YSK, centered in the right column -->
+  <g transform="translate(601.9 54) scale(0.9)" fill="#f2b36b" aria-hidden="true">
+    <rect x="0" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="88" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="0" y="22" width="18" height="18" rx="1.5"/>
+    <rect x="88" y="22" width="18" height="18" rx="1.5"/>
+    <rect x="0" y="44" width="18" height="18" rx="1.5"/>
+    <rect x="88" y="44" width="18" height="18" rx="1.5"/>
+    <rect x="22" y="66" width="18" height="18" rx="1.5"/>
+    <rect x="66" y="66" width="18" height="18" rx="1.5"/>
+    <rect x="44" y="88" width="18" height="18" rx="1.5"/>
+    <rect x="44" y="110" width="18" height="18" rx="1.5"/>
+    <rect x="44" y="132" width="18" height="18" rx="1.5"/>
+    <rect x="158" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="180" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="202" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="224" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="136" y="22" width="18" height="18" rx="1.5"/>
+    <rect x="136" y="44" width="18" height="18" rx="1.5"/>
+    <rect x="158" y="66" width="18" height="18" rx="1.5"/>
+    <rect x="180" y="66" width="18" height="18" rx="1.5"/>
+    <rect x="202" y="66" width="18" height="18" rx="1.5"/>
+    <rect x="224" y="88" width="18" height="18" rx="1.5"/>
+    <rect x="224" y="110" width="18" height="18" rx="1.5"/>
+    <rect x="136" y="132" width="18" height="18" rx="1.5"/>
+    <rect x="158" y="132" width="18" height="18" rx="1.5"/>
+    <rect x="180" y="132" width="18" height="18" rx="1.5"/>
+    <rect x="202" y="132" width="18" height="18" rx="1.5"/>
+    <rect x="272" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="360" y="0" width="18" height="18" rx="1.5"/>
+    <rect x="272" y="22" width="18" height="18" rx="1.5"/>
+    <rect x="338" y="22" width="18" height="18" rx="1.5"/>
+    <rect x="272" y="44" width="18" height="18" rx="1.5"/>
+    <rect x="316" y="44" width="18" height="18" rx="1.5"/>
+    <rect x="272" y="66" width="18" height="18" rx="1.5"/>
+    <rect x="294" y="66" width="18" height="18" rx="1.5"/>
+    <rect x="272" y="88" width="18" height="18" rx="1.5"/>
+    <rect x="316" y="88" width="18" height="18" rx="1.5"/>
+    <rect x="272" y="110" width="18" height="18" rx="1.5"/>
+    <rect x="338" y="110" width="18" height="18" rx="1.5"/>
+    <rect x="272" y="132" width="18" height="18" rx="1.5"/>
+    <rect x="360" y="132" width="18" height="18" rx="1.5"/>
+  </g>
+  <text x="772" y="214" text-anchor="middle" font-family="'Cascadia Code', Consolas, 'Courier New', monospace" font-size="11" letter-spacing="0.22" fill="#8b949e">one note at a time</text>
+</svg>

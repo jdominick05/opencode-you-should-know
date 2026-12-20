@@ -25,6 +25,26 @@
   Claude Haiku 5.5 `#low`; `sideCallTimeoutMs: 119000`; `projects`/`exclude` as
   configured.
 - `1.0.0` is the next milestone.
+- Docs PR #148 (issue #147, branch `docs/147-terminal-cozy-readme`) is pending
+  review: GitHub-dark README hero (`docs/assets/hero.svg`) and amber pixel-YSK
+  social preview (`docs/assets/ysk-pixel.svg`, `docs/assets/social-preview.png`),
+  replacing the unused `docs/assets/card.svg`; version stays `0.18.0`.
+
+## README and social preview redesign (issue #147, PR #148)
+
+- README top now uses the approved GitHub-dark + white + amber look:
+  `docs/assets/hero.svg` (980×276, rounded `#30363D` border on `#0D1117`,
+  white/gray text, a single amber `#F2B36B` accent) above a one-line install,
+  the 3-step "How it feels" table and the compatibility line.
+  `## Early access (pre-1.0)` and all sections below it are unchanged.
+- Adds `docs/assets/ysk-pixel.svg` (378×150, sharp 18px square pixels, amber
+  `#F2B36B` only) and `docs/assets/social-preview.png` (1280×640, 128,805
+  bytes, rendered from the approved social-v2-pixel mock); removes the unused
+  `docs/assets/card.svg`.
+- Proved by `node tools/docs-check.mjs` -> `RESULT PASS`; `npm test` -> 285
+  passed; `node scripts/demo-gui.mjs` -> `RESULT gui ok`;
+  `node scripts/demo.mjs` -> `RESULT demo ok`; `node tools/privacy-scan.mjs .`
+  -> `RESULT PASS`.
 
 ## What landed (0.18.0)
 
@@ -314,10 +334,13 @@
 
 ## Next step
 
-1. 1.0.0: set the release criteria, flip the docs-check early-access marker to
+1. Review and merge PR #148 (issue #147): GitHub-dark README hero and amber
+   pixel-YSK social preview. After merge, upload `docs/assets/social-preview.png`
+   in GitHub Settings → Social preview (owner action, before/around 1.0.0).
+2. 1.0.0: set the release criteria, flip the docs-check early-access marker to
    stable wording, publish `1.0.0`, and decide what to do with the old clean npm
    versions.
-2. Keep the release docs pass; the handoff is tracked; no direct pushes.
+3. Keep the release docs pass; the handoff is tracked; no direct pushes.
 
 ## Decisions not to relitigate
 
