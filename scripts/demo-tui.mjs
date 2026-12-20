@@ -25,6 +25,7 @@ const NOTE = {
 
 const states = [
   ["watching", BASE],
+  ["watching-afk", { ...BASE, afk: true }],
   ["checking", { ...BASE, checking: true }],
   ["check-failed", { ...BASE, failures: 1 }],
   ["observer-unavailable", { ...BASE, skips: 1, skipReason: "no-model" }],

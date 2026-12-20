@@ -342,6 +342,7 @@ export function createChecking() {
  * @param {boolean} [eligible] the session is not a child and is in scope
  * @param {boolean} [failed] the last completed check failed
  * @param {"no-context" | "no-model" | ""} [skipReason] why the last check stopped early
+ * @param {boolean} [afk] AFK mode is active (new notes go straight to the main agent)
  * @returns {{ label: string, icon?: string, tone?: string, title: string }}
  */
 export function pillFor(
@@ -352,6 +353,7 @@ export function pillFor(
   eligible = true,
   failed = false,
   skipReason = "",
+  afk = false,
 ) {
   const line = typeof note?.line === "string" ? note.line : ""
   if (line) {
@@ -412,6 +414,15 @@ export function pillFor(
     return {
       label: `${TAG_YOU_SHOULD_KNOW} \u00b7 observer unavailable`,
       title: "The observer has no model available",
+    }
+  }
+
+  if (afk) {
+    return {
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 watching \u00b7 AFK`,
+      icon: "warning",
+      tone: "warning",
+      title: "You should know is watching this session in AFK mode",
     }
   }
 

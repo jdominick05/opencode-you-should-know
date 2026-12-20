@@ -697,6 +697,88 @@ export function formatChange(action, state) {
 }
 
 /**
+ * A concise single-line summary of a `/ysk` command outcome, safe for toast
+ * descriptions and host synthetic-item summaries (never includes a project
+ * path).
+ *
+ * @param {ReturnType<typeof parseCommand>} action
+ * @param {string} body
+ * @param {{
+ *   options?: { enabled?: boolean, afk?: boolean, maxChecks?: number },
+ *   checks?: number,
+ *   memory?: { useful?: unknown[], dismissed?: unknown[], known?: unknown[], staleDropped?: number },
+ * }} [meta]
+ */
+export function formatCommandSummary(action, body, meta = {}) {
+  const firstLine =
+    String(body ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .find(Boolean) ?? ""
+
+  if (action?.kind === "status" && meta?.options) {
+    const enabled = meta.options.enabled !== false ? "on" : "off"
+    const afk = meta.options.afk === true ? "on" : "off"
+    const checks =
+      typeof meta.checks === "number" && Number.isFinite(meta.checks)
+        ? Math.max(0, Math.round(meta.checks))
+        : 0
+    const checksText =
+      typeof meta.options.maxChecks === "number" && meta.options.maxChecks > 0
+        ? `${checks} / ${meta.options.maxChecks}`
+        : String(checks)
+    return `enabled ${enabled} \u00b7 afk ${afk} \u00b7 checks ${checksText}`
+  }
+
+  if (action?.kind === "memory" && meta?.memory) {
+    const count = (value) => (Array.isArray(value) ? value.length : 0)
+    const stale =
+      typeof meta.memory.staleDropped === "number" && Number.isFinite(meta.memory.staleDropped)
+        ? Math.max(0, Math.round(meta.memory.staleDropped))
+        : 0
+    return `memory: ${count(meta.memory.useful)} useful, ${count(meta.memory.dismissed)} dismissed, ${count(meta.memory.known)} known, ${stale} stale dropped`
+  }
+
+  if (action?.kind === "help") {
+    return "Commands: /ysk, /ysk afk on|off, /ysk enabled on|off, /ysk memory, /ysk reset"
+  }
+
+  if (!firstLine) return ""
+  const chars = [...firstLine]
+  return chars.length <= 140 ? firstLine : `${chars.slice(0, 139).join("")}\u2026`
+}
+
+/**
+ * The synthetic-message `description` passed to `ctx.session.synthetic`.
+ * Hosts that render `description` in a toast or inbox banner show what
+ * actually changed instead of only the plugin name.
+ *
+ * @param {ReturnType<typeof parseCommand>} action
+ * @param {string} body
+ * @param {Parameters<typeof formatCommandSummary>[2]} [meta]
+ */
+export function formatCommandDescription(action, body, meta = {}) {
+  const summary = formatCommandSummary(action, body, meta)
+  return summary ? `You should know: ${summary}` : "You should know"
+}
+
+/**
+ * Severity/kind for a `/ysk` command confirmation notice shown by Desktop and
+ * CLI/TUI clients.
+ *
+ * @param {ReturnType<typeof parseCommand>} action
+ * @param {boolean} [failed]
+ * @returns {"ok" | "error" | "info"}
+ */
+export function commandNoticeKind(action, failed = false) {
+  if (failed || action?.kind === "error") return "error"
+  if (action?.kind === "status" || action?.kind === "memory" || action?.kind === "help") {
+    return "info"
+  }
+  return "ok"
+}
+
+/**
  * Whether a stored override is present. Used by tests and status callers.
  *
  * @param {Record<string, unknown>} overrides

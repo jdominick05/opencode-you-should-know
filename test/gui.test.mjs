@@ -31,12 +31,15 @@ import {
   guiPillView,
   noteAttachment,
   noteKey as guiNoteKey,
+  normalizeCommandNotice,
   normalizeNote,
   normalizeOutcome,
   normalizeStatus,
   runGuiAction,
   sessionSignature,
+  shouldToastCommand,
   skipOutcome as guiSkipOutcome,
+  statusBadgeFor,
 } from "../gui/model.ts"
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -94,6 +97,7 @@ test("pill states match the shared pill wording and keep the existing priority",
     { state: stateWith({ outcome: { failures: 1, skips: 1, skipReason: "no-model" } }), expected: "check-failed" },
     { state: stateWith({ outcome: { failures: 0, skips: 1, skipReason: "no-context" } }), expected: "waiting-for-context" },
     { state: stateWith({ outcome: { failures: 0, skips: 1, skipReason: "no-model" } }), expected: "observer-unavailable" },
+    { state: stateWith({ afk: true }), expected: "watching-afk" },
     { state: WATCHING, expected: "watching" },
   ]
   for (const { state, expected } of cases) {
@@ -107,6 +111,7 @@ test("pill states match the shared pill wording and keep the existing priority",
       state.eligible,
       guiFailedOutcome(state.outcome),
       guiSkipOutcome(state.outcome),
+      state.afk === true,
     )
     assert.equal(info.label, shared.label)
     assert.equal(info.title, shared.title)
@@ -473,4 +478,45 @@ test("runGuiAction keeps the note pending when attach or an RPC fails", async ()
   await assert.rejects(() => runGuiAction("dismiss", { line: "" }, missing.io), /No note is pending/)
   await assert.rejects(() => runGuiAction("dismiss", NOTE, {}), /dismiss handler is required/)
   await assert.rejects(() => runGuiAction("nope", NOTE, missing.io), /Unknown action/)
+})
+
+test("AFK watching state and /ysk command notices drive pill, badge and toast visibility", () => {
+  const afkInfo = guiPillInfo(stateWith({ afk: true }))
+  assert.equal(afkInfo.kind, "watching-afk")
+  assert.equal(afkInfo.label, "You should know \u00b7 watching \u00b7 AFK")
+  assert.equal(afkInfo.icon, "warning")
+  assert.equal(afkInfo.tone, "warning")
+  assert.match(afkInfo.description, /AFK mode is on/)
+  assert.deepEqual(statusBadgeFor(afkInfo), { text: "AFK", variant: "warning" })
+  assert.deepEqual(statusBadgeFor(guiPillInfo(WATCHING)), { text: "Watching", variant: "success" })
+
+  // Higher-priority states still outrank AFK watching.
+  assert.equal(guiPillInfo(stateWith({ afk: true, enabled: false })).kind, "paused")
+  assert.equal(guiPillInfo(stateWith({ afk: true, note: NOTE })).kind, "note")
+
+  const cmd = normalizeCommandNotice({
+    id: "cmd-100-1",
+    summary: "afk on (override).",
+    body: "afk on (override).",
+    kind: "ok",
+    at: 100_000,
+  })
+  assert.deepEqual(cmd, {
+    id: "cmd-100-1",
+    summary: "afk on (override).",
+    body: "afk on (override).",
+    kind: "ok",
+    at: 100_000,
+  })
+  assert.equal(normalizeCommandNotice({ id: "", summary: "x", body: "x", kind: "ok", at: 1 }), undefined)
+  assert.equal(shouldToastCommand(cmd, "", 99_000, 100_500), true)
+  assert.equal(shouldToastCommand(cmd, "cmd-100-1", 99_000, 100_500), false)
+  assert.equal(shouldToastCommand(cmd, "", 200_000, 200_500), false)
+  assert.equal(shouldToastCommand(cmd, "", 105_000, 105_000), true)
+
+  const sigOff = sessionSignature(stateWith({ afk: false }))
+  const sigOn = sessionSignature(stateWith({ afk: true }))
+  const sigCmd = sessionSignature(stateWith({ afk: true, lastCommand: cmd }))
+  assert.notEqual(sigOff, sigOn)
+  assert.notEqual(sigOn, sigCmd)
 })

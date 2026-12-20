@@ -88,6 +88,7 @@ export function statusKind(status, reachable = true) {
   const skip = skipReason(status)
   if (skip === "no-context") return "waiting-for-context"
   if (skip) return "observer-unavailable"
+  if (status?.afk === true) return "watching-afk"
   return "watching"
 }
 
@@ -109,8 +110,23 @@ export function statusView(status, reachable = true) {
     status?.eligible === true,
     failed(status),
     skipReason(status),
+    status?.afk === true,
   )
   return { ...pill, kind }
+}
+
+const COMMAND_TOAST_MAX_AGE_MS = 15_000
+
+/** Whether a `/ysk` command notice should show a TUI toast right now. */
+export function shouldToastCommand(lastCommand, seenId, mountedAt, now = Date.now()) {
+  if (!lastCommand || typeof lastCommand.id !== "string" || !lastCommand.id) return false
+  if (lastCommand.id === seenId) return false
+  const at = number(lastCommand.at) ?? 0
+  if (at <= 0) return false
+  if (typeof mountedAt === "number" && Number.isFinite(mountedAt) && at >= mountedAt - 2_000) {
+    return true
+  }
+  return now - at >= 0 && now - at <= COMMAND_TOAST_MAX_AGE_MS
 }
 
 /**

@@ -16,7 +16,11 @@ import {
   SETTINGS_WRITE_KEY,
   applyListChange,
   applyOverrides,
+  commandNoticeKind,
   commandText,
+  formatChange,
+  formatCommandDescription,
+  formatCommandSummary,
   formatHelp,
   formatMemoryStatus,
   formatModelRef,
@@ -970,12 +974,35 @@ test("status reports checks used and the command posts a settings card", async (
     await until(() => context.state.generateCalls === 1, "the first check")
 
     const card = await runCommand(context, "")
-    assert.equal(card.description, "You should know")
+    assert.equal(card.description, "You should know: enabled on \u00b7 afk off \u00b7 checks 1")
     assert.equal(card.metadata.source, PLUGIN_NAME)
     assert.equal(card.metadata.kind, "settings")
     assert.equal(card.resume, false)
     assert.match(card.text, /^checks: 1$/m)
     assert.match(card.text, /overrides: none/)
+
+    const afkOn = await runCommand(context, "afk on")
+    assert.equal(afkOn.description, "You should know: afk on (override).")
+    const statusAfterOn = await context.state.rpc.status({ sessionID: SESSION })
+    assert.equal(statusAfterOn.afk, true)
+    assert.equal(statusAfterOn.lastCommand?.summary, "afk on (override).")
+    assert.equal(statusAfterOn.lastCommand?.body, "afk on (override).")
+    assert.equal(statusAfterOn.lastCommand?.kind, "ok")
+
+    const afkOff = await runCommand(context, "afk off")
+    assert.equal(afkOff.description, "You should know: afk off (override).")
+    const statusAfterOff = await context.state.rpc.status({ sessionID: SESSION })
+    assert.equal(statusAfterOff.afk, false)
+    assert.equal(statusAfterOff.lastCommand?.summary, "afk off (override).")
+    assert.equal(statusAfterOff.lastCommand?.kind, "ok")
+
+    const invalid = await runCommand(context, "afk maybe")
+    assert.equal(invalid.description, "You should know: Refused: afk must be on or off.")
+    const statusAfterError = await context.state.rpc.status({ sessionID: SESSION })
+    assert.equal(statusAfterError.lastCommand?.kind, "error")
+    assert.equal(statusAfterError.lastCommand?.summary, "Refused: afk must be on or off.")
+
+    await runCommand(context, "reset all")
 
     const help = await runCommand(context, "help")
     assert.match(help.text, /\/ysk maxChecks <0-200> \(0 = unlimited\)/)
@@ -1740,3 +1767,94 @@ test("three instances expose one command, post one card and write once", async (
 function storageOverrides(storage) {
   return storage.values.get(SETTINGS_KEY)?.overrides ?? {}
 }
+
+test("command summaries and descriptions report the actual change without leaking paths", () => {
+  const afkOn = parseCommand("afk on")
+  const afkOnBody = formatChange(afkOn, { options: { afk: true }, overrides: { afk: true } })
+  assert.equal(formatCommandSummary(afkOn, afkOnBody), "afk on (override).")
+  assert.equal(formatCommandDescription(afkOn, afkOnBody), "You should know: afk on (override).")
+  assert.equal(commandNoticeKind(afkOn), "ok")
+
+  const statusAction = parseCommand("status")
+  assert.equal(
+    formatCommandDescription(statusAction, "You should know settings", {
+      options: { enabled: true, afk: true, maxChecks: 0 },
+      checks: 3,
+    }),
+    "You should know: enabled on \u00b7 afk on \u00b7 checks 3",
+  )
+  assert.equal(commandNoticeKind(statusAction), "info")
+
+  const memoryAction = parseCommand("memory")
+  assert.equal(
+    formatCommandSummary(memoryAction, "You should know memory", {
+      memory: { useful: ["a"], dismissed: ["b", "c"], known: ["d"], staleDropped: 2 },
+    }),
+    "memory: 1 useful, 2 dismissed, 1 known, 2 stale dropped",
+  )
+  assert.equal(commandNoticeKind(memoryAction), "info")
+
+  const bad = parseCommand("afk maybe")
+  const badBody = formatChange(bad, { options: {}, overrides: {} })
+  assert.equal(
+    formatCommandDescription(bad, badBody),
+    "You should know: Refused: afk must be on or off.",
+  )
+  assert.equal(commandNoticeKind(bad), "error")
+  assert.equal(commandNoticeKind(afkOn, true), "error")
+
+  const addPath = parseCommand("projects add /secret/work/repo")
+  const addBody = formatChange(addPath, {
+    options: { projects: ["/secret/work/repo"] },
+    overrides: { projects: ["/secret/work/repo"] },
+  })
+  assert.doesNotMatch(formatCommandDescription(addPath, addBody), /secret/)
+})
+
+test("/ysk skips synthetic inbox when Desktop/TUI presence is active and falls back on notice write failure", async () => {
+  const storage = memoryStorage()
+  let failNoticeWrite = false
+  const baseSet = storage.set.bind(storage)
+  storage.set = async (key, value) => {
+    if (failNoticeWrite && key.startsWith("command-notice:")) {
+      throw new Error("notice write failed")
+    }
+    return baseSet(key, value)
+  }
+
+  const context = makeContext({ storage, options: { every: 2, minMessages: 2 } })
+  const teardown = await plugin.setup(context.ctx)
+  try {
+    await context.state.rpc.presence({ sessionID: SESSION })
+    const cardsBefore = context.state.cards.length
+
+    await context.commands.definitions.get("ysk").execute({
+      sessionID: SESSION,
+      prompt: { text: "afk on" },
+      delivery: "queue",
+    })
+    assert.equal(
+      context.state.cards.length,
+      cardsBefore,
+      "desktop/TUI presence must keep /ysk output out of synthetic session context",
+    )
+    const status = await context.state.rpc.status({ sessionID: SESSION })
+    assert.equal(status.afk, true)
+    assert.equal(status.lastCommand?.summary, "afk on (override).")
+    assert.equal(status.lastCommand?.kind, "ok")
+
+    // If storing the command notice fails, fall back to the synthetic card so output is not lost.
+    failNoticeWrite = true
+    await context.commands.definitions.get("ysk").execute({
+      sessionID: SESSION,
+      prompt: { text: "afk off" },
+      delivery: "queue",
+    })
+    failNoticeWrite = false
+    assert.equal(context.state.cards.length, cardsBefore + 1)
+    assert.equal(context.state.cards.at(-1).description, "You should know: afk off (override).")
+  } finally {
+    failNoticeWrite = false
+    await teardown()
+  }
+})

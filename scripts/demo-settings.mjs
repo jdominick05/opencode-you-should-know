@@ -177,6 +177,21 @@ try {
 
   const unlimited = await command("maxChecks 0")
   assert.equal(unlimited.text, "maxChecks set to unlimited (override).")
+  assert.equal(unlimited.description, "You should know: maxChecks set to unlimited (override).")
+
+  const afkOn = await command("afk on")
+  assert.equal(afkOn.text, "afk on (override).")
+  assert.equal(afkOn.description, "You should know: afk on (override).")
+  const afkStatus = await state.rpc.status({ sessionID: SESSION })
+  assert.equal(afkStatus.afk, true)
+  assert.equal(afkStatus.lastCommand?.summary, "afk on (override).")
+  assert.equal(afkStatus.lastCommand?.kind, "ok")
+
+  const afkOff = await command("afk off")
+  assert.equal(afkOff.text, "afk off (override).")
+  assert.equal(afkOff.description, "You should know: afk off (override).")
+  assert.equal((await state.rpc.status({ sessionID: SESSION })).afk, false)
+  await command("reset afk")
 
   const change = await command("maxChecks 7")
   assert.equal(change.text, "maxChecks set to 7 (override).")
@@ -223,7 +238,21 @@ try {
   assert.match(unlimitedStatus.text, /^checks: 2$/m)
   assert.match(unlimitedStatus.text, /overrides: none/)
 
+  // With Desktop/TUI presence, `/ysk` delivers through RPC status (toast +
+  // popover/panel) without queuing a synthetic message into the session inbox.
+  await state.rpc.presence({ sessionID: SESSION })
+  const syntheticBeforePresence = state.syntheticCalls
+  await commands.get("ysk").execute({ sessionID: SESSION, prompt: { text: "afk on" }, delivery: "queue" })
+  assert.equal(state.syntheticCalls, syntheticBeforePresence)
+  const presentStatus = await state.rpc.status({ sessionID: SESSION })
+  assert.equal(presentStatus.afk, true)
+  assert.equal(presentStatus.lastCommand?.summary, "afk on (override).")
+  await commands.get("ysk").execute({ sessionID: SESSION, prompt: { text: "reset afk" }, delivery: "queue" })
+  assert.equal(state.syntheticCalls, syntheticBeforePresence)
+  assert.equal((await state.rpc.status({ sessionID: SESSION })).afk, false)
+
   console.log(`command: /ysk -> ${line(before, "checks:")}, ${line(before, "observer model:")}`)
+  console.log(`presence /ysk afk on -> status.afk=true, summary=${presentStatus.lastCommand?.summary}, synthetic=0`)
   console.log(`unlimited: /ysk maxChecks 0 -> ${unlimited.text}`)
   console.log(`change: /ysk maxChecks 7 -> ${change.text}`)
   console.log(`observer: /ysk observerModel demo/observer -> ${observer.text}`)

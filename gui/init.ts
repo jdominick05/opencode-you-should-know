@@ -27,6 +27,8 @@ import {
   noteAttachment,
   runGuiAction,
   sessionSignature,
+  shouldToastCommand,
+  statusBadgeFor,
 } from "./model.ts"
 
 function errorText(error) {
@@ -87,7 +89,22 @@ export default plugin.defineWindow((ctx) => {
       )
       if (!state.alive || disposed) return
       if (result.ok) {
-        applyFields(state, applyStatusSuccess(state, result.status, generation))
+        const next = applyStatusSuccess(state, result.status, generation)
+        if (next.lastCommand) {
+          if (shouldToastCommand(next.lastCommand, state.seenCommandId, state.mountedAt)) {
+            state.seenCommandId = next.lastCommand.id
+            if (next.lastCommand.kind === "error") {
+              Toast.Error(TAG_YOU_SHOULD_KNOW, next.lastCommand.summary)
+            } else if (next.lastCommand.kind === "ok") {
+              Toast.Success(TAG_YOU_SHOULD_KNOW, next.lastCommand.summary)
+            } else {
+              Toast.Info(TAG_YOU_SHOULD_KNOW, next.lastCommand.summary)
+            }
+          } else if (!state.seenCommandId) {
+            state.seenCommandId = next.lastCommand.id
+          }
+        }
+        applyFields(state, next)
       } else {
         applyFields(state, applyStatusFailure())
       }
@@ -137,8 +154,12 @@ export default plugin.defineWindow((ctx) => {
       checking: false,
       enabled: true,
       eligible: false,
+      afk: false,
       outcome: NO_OUTCOME,
+      lastCommand: undefined,
       note: undefined,
+      mountedAt: Date.now(),
+      seenCommandId: "",
       generation: 0,
       busy: false,
       alive: true,
@@ -277,29 +298,27 @@ export default plugin.defineWindow((ctx) => {
       typeof note?.explanation === "string" ? note.explanation : ""
     const basis = formatNoteBasis(note)
     const busy = state.busy === true
-    const children = [
-      ui.row({ key: "ysk-note-head", w: "full", gap: 8, align: "start" }, [
-        ui.icon(headsUp ? "warning" : "info", {
-          key: "ysk-note-icon",
-          size: 16,
-          ...(headsUp ? { tone: "warning" } : { color: "icon-base" }),
+    const actionButton = (action) =>
+      ui.button({
+        key: `ysk-action-${action.id}`,
+        text: action.label,
+        variant: action.variant,
+        size: "small",
+        disabled: busy,
+        onPress: view.Handler(() => {
+          void act(state.sessionId, action.id)
         }),
-        ui.col({ key: "ysk-note-heading", grow: 1, minW: 0, gap: 2 }, [
-          ui.text(tag.toUpperCase(), {
-            key: "ysk-note-tag",
-            size: 11,
-            weight: "semibold",
-            tracking: 0.5,
-            color: "text-weak",
-          }),
-          ui.text(note.line, {
-            key: "ysk-note-line",
-            size: 14,
-            weight: "semibold",
-            color: "text-strong",
-            wrap: true,
-          }),
-        ]),
+      })
+
+    const children = [
+      ui.row({ key: "ysk-note-head", w: "full", gap: 8, align: "center" }, [
+        ui.badge({
+          key: "ysk-note-badge",
+          text: tag,
+          variant: headsUp ? "warning" : "accent",
+          icon: headsUp ? "warning" : "info",
+        }),
+        ui.spacer({ key: "ysk-note-head-spacer" }),
         ui.iconButton({
           key: "ysk-note-close",
           icon: "close",
@@ -309,17 +328,38 @@ export default plugin.defineWindow((ctx) => {
           onPress: view.Handler(() => Popover.Close()),
         }),
       ]),
+      ui.text(note.line, {
+        key: "ysk-note-line",
+        size: 14,
+        weight: "semibold",
+        color: "text-strong",
+        wrap: true,
+      }),
     ]
     if (explanation) {
       children.push(
-        ui.markdown({ key: "ysk-note-explanation", source: explanation }),
+        ui.frame(
+          {
+            key: "ysk-note-body",
+            direction: "col",
+            w: "full",
+            px: 10,
+            py: 8,
+            gap: 6,
+            fill: "surface-1",
+            border: "border-weak",
+            borderWidth: 1,
+            radius: 8,
+          },
+          [ui.markdown({ key: "ysk-note-explanation", source: explanation })],
+        ),
       )
     }
     if (basis) {
       children.push(
         ui.text(basis, {
           key: "ysk-note-basis",
-          size: 12,
+          size: 11,
           color: "text-weak",
           wrap: true,
         }),
@@ -327,68 +367,70 @@ export default plugin.defineWindow((ctx) => {
     }
     children.push(ui.divider({ key: "ysk-note-divider" }))
     children.push(
-      ui.row(
-        { key: "ysk-note-actions", w: "full", gap: 6, wrap: true, justify: "end" },
-        GUI_ACTIONS.map((action) =>
-          ui.button({
-            key: `ysk-action-${action.id}`,
-            text: action.label,
-            variant: action.variant,
-            size: "small",
-            disabled: busy,
-            onPress: view.Handler(() => {
-              void act(state.sessionId, action.id)
-            }),
-          }),
+      ui.col({ key: "ysk-note-actions", w: "full", gap: 6 }, [
+        ui.row(
+          { key: "ysk-note-actions-primary", w: "full", gap: 6, wrap: true, justify: "start" },
+          GUI_ACTIONS.slice(0, 3).map(actionButton),
         ),
-      ),
+        ui.row(
+          { key: "ysk-note-actions-secondary", w: "full", gap: 6, wrap: true, justify: "start" },
+          GUI_ACTIONS.slice(3).map(actionButton),
+        ),
+      ]),
     )
     return ui.col({ key: "ysk-note", w: "full", gap: 10, py: 2 }, children)
   }
 
   function renderStatusMenu(view, state, info) {
     const outcome = state.outcome ?? NO_OUTCOME
-    const children = [
-      ui.row({ key: "ysk-status-head", w: "full", gap: 8, align: "center" }, [
-        ui.icon(info.icon || "info", {
-          key: "ysk-status-icon",
-          size: 16,
-          ...(info.tone ? { tone: info.tone } : { color: "icon-base" }),
-        }),
-        ui.text(info.label, {
-          key: "ysk-status-label",
-          size: 13,
-          weight: "semibold",
-          color: "text-strong",
-          grow: 1,
-          wrap: true,
-        }),
-      ]),
-      ui.text(info.description, {
-        key: "ysk-status-description",
-        size: 12,
-        color: "text-weak",
-        wrap: true,
-      }),
-      ui.text(`Last successful check: ${formatTime(outcome.lastSuccessAt)}`, {
-        key: "ysk-status-success",
-        size: 12,
-        color: "text-weak",
-        wrap: true,
-      }),
-    ]
-    if (info.skip) {
-      children.push(
-        ui.text(`Last skipped check: ${formatTime(outcome.lastSkipAt)}`, {
-          key: "ysk-status-skip",
+    const badge = statusBadgeFor(info)
+    const detailRows = [
+      ui.row({ key: "ysk-status-afk-row", w: "full", gap: 8, align: "center" }, [
+        ui.text("AFK mode", {
+          key: "ysk-status-afk-label",
           size: 12,
           color: "text-weak",
-          wrap: true,
         }),
+        ui.spacer({ key: "ysk-status-afk-spacer" }),
+        ui.badge({
+          key: "ysk-status-afk-badge",
+          text: state.afk ? "On \u00b7 main agent" : "Off",
+          variant: state.afk ? "warning" : "subtle",
+        }),
+      ]),
+      ui.row({ key: "ysk-status-success-row", w: "full", gap: 8, align: "center" }, [
+        ui.text("Last check", {
+          key: "ysk-status-success-label",
+          size: 12,
+          color: "text-weak",
+        }),
+        ui.spacer({ key: "ysk-status-success-spacer" }),
+        ui.text(formatTime(outcome.lastSuccessAt), {
+          key: "ysk-status-success",
+          size: 12,
+          color: "text-base",
+        }),
+      ]),
+    ]
+    if (info.skip) {
+      detailRows.push(
+        ui.row({ key: "ysk-status-skip-row", w: "full", gap: 8, align: "center" }, [
+          ui.text("Last skipped", {
+            key: "ysk-status-skip-label",
+            size: 12,
+            color: "text-weak",
+          }),
+          ui.spacer({ key: "ysk-status-skip-spacer" }),
+          ui.text(formatTime(outcome.lastSkipAt), {
+            key: "ysk-status-skip",
+            size: 12,
+            color: "text-base",
+          }),
+        ]),
       )
     }
     if (info.failed) {
-      children.push(
+      detailRows.push(
         ui.text(`Last error: ${outcome.lastError ?? "unknown error"}`, {
           key: "ysk-status-error",
           size: 12,
@@ -397,6 +439,111 @@ export default plugin.defineWindow((ctx) => {
         }),
       )
     }
+
+    const children = [
+      ui.row({ key: "ysk-status-head", w: "full", gap: 8, align: "center" }, [
+        ui.icon(info.icon || "info", {
+          key: "ysk-status-icon",
+          size: 16,
+          ...(info.tone ? { tone: info.tone } : { color: "icon-base" }),
+        }),
+        ui.text(TAG_YOU_SHOULD_KNOW, {
+          key: "ysk-status-label",
+          size: 13,
+          weight: "semibold",
+          color: "text-strong",
+        }),
+        ui.spacer({ key: "ysk-status-head-spacer" }),
+        ui.badge({
+          key: "ysk-status-badge",
+          text: badge.text,
+          variant: badge.variant,
+        }),
+      ]),
+      ui.text(info.description, {
+        key: "ysk-status-description",
+        size: 12,
+        color: "text-weak",
+        wrap: true,
+      }),
+      ui.frame(
+        {
+          key: "ysk-status-details",
+          direction: "col",
+          w: "full",
+          px: 10,
+          py: 8,
+          gap: 6,
+          fill: "surface-1",
+          border: "border-weak",
+          borderWidth: 1,
+          radius: 8,
+        },
+        detailRows,
+      ),
+    ]
+
+    if (state.lastCommand) {
+      const cmd = state.lastCommand
+      const cmdVariant =
+        cmd.kind === "error" ? "warning" : cmd.kind === "ok" ? "success" : "subtle"
+      const cmdLabel =
+        cmd.kind === "error" ? "Error" : cmd.kind === "ok" ? "Updated" : "Info"
+      children.push(
+        ui.frame(
+          {
+            key: "ysk-status-command",
+            direction: "col",
+            w: "full",
+            px: 10,
+            py: 8,
+            gap: 4,
+            fill: "surface-1",
+            border: "border-weak",
+            borderWidth: 1,
+            radius: 8,
+          },
+          [
+            ui.row({ key: "ysk-status-command-head", w: "full", gap: 8, align: "center" }, [
+              ui.text("Last /ysk command", {
+                key: "ysk-status-command-title",
+                size: 11,
+                weight: "semibold",
+                color: "text-weak",
+              }),
+              ui.spacer({ key: "ysk-status-command-spacer" }),
+              ui.badge({
+                key: "ysk-status-command-badge",
+                text: cmdLabel,
+                variant: cmdVariant,
+              }),
+            ]),
+            ui.text(cmd.body, {
+              key: "ysk-status-command-body",
+              size: 12,
+              color: cmd.kind === "error" ? "status-warning" : "text-base",
+              wrap: true,
+              selectable: true,
+            }),
+          ],
+        ),
+      )
+    }
+
+    children.push(
+      ui.text(
+        state.afk
+          ? "Run /ysk afk off when you are back."
+          : "Use /ysk to inspect or change settings.",
+        {
+          key: "ysk-status-hint",
+          size: 11,
+          color: "text-weak",
+          wrap: true,
+        },
+      ),
+    )
+
     return ui.col({ key: "ysk-status", w: "full", gap: 8, py: 2 }, children)
   }
 

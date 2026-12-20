@@ -6,7 +6,7 @@
 |---|---|---|
 | Server | `index.ts`, `lib.js` | Hooks, scope, cadence, side call, parsing, storage, tools |
 | Mobile bridge | `mobile.js` | Local service discovery, push-device check, server forms |
-| RPC | `rpc.ts` | `status` (checking, enabled and optional note), `dismiss` (with optional useful/not-useful/known_useful verdict), `markKnown` and `presence` bridge for the desktop GUI and the CLI/TUI |
+| RPC | `rpc.ts` | `status` (checking, enabled, eligible, afk, outcome counters/timestamps, optional `lastCommand` and optional `note`), `dismiss` (with optional useful/not-useful/known_useful verdict), `markKnown` and `presence` bridge for the desktop GUI and the CLI/TUI |
 | Desktop GUI | `gui/plugin.toml`, `gui/init.ts`, `gui/model.ts` | Psychoscript composer pill and popover card |
 | CLI/TUI | `tui.tsx`, `tui-model.js` | Status line, `/ysk-panel` note panel, actions and presence in the terminal |
 | Demo | `scripts/demo.mjs` | Parse → format → synthetic → scope round trip |
@@ -15,7 +15,7 @@
 | AFK id demo | `scripts/demo-afk-id.mjs` | Note id in prompt → `seen` persisted before the prompt → mark-known/feedback by id (hash-only id map, resolved via `seen`) → line fallback → unknown/pruned/seen-evicted id refused → restart and cross-instance resolution → legacy 0.17.1 map migration (line dropped, key kept) → present/away wording |
 | Desktop note demo | `scripts/demo-note.mjs` | Presence → plugin note → prompt → ask/dismiss |
 | Memory demo | `scripts/demo-memory.mjs` | Feedback tool → useful/dismissed prompt → `/ysk memory` → reset |
-| CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → five action sequences → failed delivery |
+| CLI/TUI demo | `scripts/demo-tui.mjs` | Status map → note view → six action sequences → failed delivery |
 | Transcript demo | `scripts/demo-transcript.mjs` | Tool output tail → input budgets → message caps → prompt guidance |
 | Stale demo | `scripts/demo-stale.mjs` | Fresh delivered → status dropped → still-open delivered → caveat delivered on merge and on fix → memory/reset |
 | Based-on demo | `scripts/demo-based-on.mjs` | Snapshot timestamp → synthetic note and metadata → AFK prompt → no-timestamp note with no basis |
@@ -270,11 +270,11 @@ The desktop GUI (`gui/init.ts`) polls `status` through
 session every 1.5 seconds and sends `presence` at session start and every 30
 seconds. `ServerResponse.json` carries `{ output }` (or `data.output`); a
 non-OK response or an invalid payload is treated as unreachable. The response
-carries `checking`, `enabled`, `eligible`, `failures`, `skips`, the optional
-`lastSuccessAt`/`lastErrorAt`/`lastError`, the optional
-`lastSkipAt`/`skipReason` and an optional pending `note`, so one poll drives
-every pill state. Per-session state is keyed by `props.sessionId`. In priority
-order:
+carries `checking`, `enabled`, `eligible`, `afk`, `failures`, `skips`, the
+optional `lastSuccessAt`/`lastErrorAt`/`lastError`, the optional
+`lastSkipAt`/`skipReason`, the optional `lastCommand` notice, and an optional
+pending `note`, so one poll drives every pill state, command toast and status
+menu. Per-session state is keyed by `props.sessionId`. In priority order:
 
 | State | Pill |
 |---|---|
@@ -286,7 +286,8 @@ order:
 | the last completed check failed | `You should know · check failed`, `warning` icon and `warning` tone |
 | the last check had no usable model | `You should know · observer unavailable`, `warning` icon and `warning` tone |
 | the last check had an empty transcript | `You should know · waiting for context`, neutral `info` icon |
-| enabled, eligible, idle and no recorded skip or failure | `You should know · watching`, `circle-check` icon with `success` tone |
+| enabled, eligible, idle, AFK on and no recorded skip or failure | `You should know · watching · AFK`, `warning` icon with `warning` tone |
+| enabled, eligible, idle, AFK off and no recorded skip or failure | `You should know · watching`, `circle-check` icon with `success` tone |
 
 The status pill is persistent, so the person can see the observer is alive
 between notes. A session starts unreachable: only a successful status response
@@ -358,8 +359,10 @@ response cannot put it back; on an attach or RPC failure the note stays pending
 and `Toast.Error` shows the error. Clicking an action or the close button calls
 `Popover.Close()`, which closes the host-owned pill popover: the host handles
 it as `ClosePopover`, which clears `Overlay::PillMenu` as well as ordinary
-plugin popovers. With no pending note, the popover shows the status details
-(description, last successful check, last skipped check and last error).
+plugin popovers. With no pending note, the popover shows the status badge,
+description, AFK mode indicator, check outcome timestamps/error, and the most
+recent `/ysk` command output when present; new `/ysk` command confirmations also
+pop a Desktop toast (`Toast.Success`, `Toast.Error`, or `Toast.Info`).
 
 ## The CLI/TUI part
 
@@ -517,6 +520,14 @@ The plugin uses OpenCode's plugin-scoped storage:
   without it.
 - `presence:<sessionID>`: the last desktop-GUI or CLI/TUI heartbeat, live for
   90 seconds.
+- `command-notice:<sessionID>`: a short-lived (10-minute TTL) per-session
+  confirmation record `{ id, summary, body, kind, at }` for the most recent
+  `/ysk` command, used by the Desktop GUI and CLI/TUI to toast confirmations
+  and show `/ysk` output in the status popover/panel while keeping `/ysk`
+  output out of the session inbox and model context whenever Desktop/TUI
+  presence is active (without presence, or if storing the notice fails, `/ysk`
+  falls back to `ctx.session.synthetic` with a descriptive summary). It never
+  stores project paths or secrets.
 - AFK note ids: a bounded in-memory map (per session, at most 50 ids) from a
   short generation-tagged id (`n17-g1`) to `{ line, tag }`, assigned when a
   note is delivered in AFK mode (`createNoteIdRegistry` in `lib.js`), plus —

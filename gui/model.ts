@@ -11,6 +11,7 @@ export const TAG_HEADS_UP = "Heads up"
 export const TAG_YOU_SHOULD_KNOW = "You should know"
 export const POLL_SECONDS = 1.5
 export const PRESENCE_SECONDS = 30
+export const COMMAND_TOAST_MAX_AGE_MS = 15_000
 export const NO_OUTCOME = Object.freeze({ failures: 0, skips: 0 })
 
 export const GUI_ACTIONS = Object.freeze([
@@ -59,6 +60,8 @@ const PILL_DESCRIPTIONS = Object.freeze({
     "The session does not have enough transcript for a check yet. The observer is waiting for context.",
   "observer-unavailable":
     "The observer could not find a usable model for the side call, so no note can be produced.",
+  "watching-afk":
+    "AFK mode is on: new notes go straight to the main agent instead of waiting here. Run /ysk afk off when you are back.",
   watching:
     "The side observer is watching this session. Notes appear here when something matters.",
 })
@@ -161,6 +164,55 @@ export function normalizeNote(note) {
   }
 }
 
+/** Keep only the fields of the latest `/ysk` command notice the GUI renders. */
+export function normalizeCommandNotice(value) {
+  if (!isRecord(value)) return undefined
+  const id = typeof value.id === "string" ? value.id.trim() : ""
+  const summary = typeof value.summary === "string" ? value.summary.trim() : ""
+  const body = typeof value.body === "string" ? value.body.trim() : ""
+  const kind =
+    value.kind === "ok" || value.kind === "error" || value.kind === "info" ? value.kind : ""
+  const at = statusNumber(value.at)
+  if (!id || !summary || !body || !kind || at === undefined || at <= 0) return undefined
+  return { id, summary, body, kind, at }
+}
+
+/** Whether a `/ysk` command notice should pop a toast right now. */
+export function shouldToastCommand(lastCommand, seenId, mountedAt, now = Date.now()) {
+  if (!lastCommand || typeof lastCommand.id !== "string" || !lastCommand.id) return false
+  if (lastCommand.id === seenId) return false
+  const at = statusNumber(lastCommand.at) ?? 0
+  if (at <= 0) return false
+  if (typeof mountedAt === "number" && Number.isFinite(mountedAt) && at >= mountedAt - 2_000) {
+    return true
+  }
+  return now - at >= 0 && now - at <= COMMAND_TOAST_MAX_AGE_MS
+}
+
+/** Compact header badge for the Desktop status popover. */
+export function statusBadgeFor(info) {
+  switch (info?.kind) {
+    case "watching":
+      return { text: "Watching", variant: "success" }
+    case "watching-afk":
+      return { text: "AFK", variant: "warning" }
+    case "checking":
+      return { text: "Checking", variant: "accent" }
+    case "paused":
+      return { text: "Paused", variant: "neutral" }
+    case "out-of-scope":
+      return { text: "Out of scope", variant: "neutral" }
+    case "check-failed":
+      return { text: "Check failed", variant: "warning" }
+    case "observer-unavailable":
+      return { text: "No model", variant: "warning" }
+    case "waiting-for-context":
+      return { text: "Waiting", variant: "neutral" }
+    default:
+      return { text: "Connecting", variant: "neutral" }
+  }
+}
+
 /** Normalize one status payload into the fields the GUI stores. */
 export function normalizeStatus(status) {
   const record = isRecord(status) ? status : {}
@@ -168,7 +220,9 @@ export function normalizeStatus(status) {
     checking: Boolean(record.checking),
     enabled: record.enabled !== false,
     eligible: record.eligible === true,
+    afk: record.afk === true,
     outcome: normalizeOutcome(record),
+    lastCommand: normalizeCommandNotice(record.lastCommand),
     note: normalizeNote(record.note),
   }
 }
@@ -187,7 +241,9 @@ export function applyStatusSuccess(state, status, requestGeneration) {
     checking: normalized.checking,
     enabled: normalized.enabled,
     eligible: normalized.eligible,
+    afk: normalized.afk,
     outcome: normalized.outcome,
+    lastCommand: normalized.lastCommand,
     note,
   }
 }
@@ -218,7 +274,9 @@ export function sessionSignature(state) {
     Boolean(state?.checking),
     state?.enabled !== false,
     state?.eligible === true,
+    state?.afk === true,
     state?.outcome ?? NO_OUTCOME,
+    state?.lastCommand ?? null,
     state?.note ?? null,
     state?.busy === true,
   ])
@@ -237,6 +295,7 @@ export function guiPillInfo(state) {
   const reachable = state?.reachable === true
   const enabled = state?.enabled !== false
   const eligible = state?.eligible === true
+  const afk = state?.afk === true
   const outcome = state?.outcome ?? NO_OUTCOME
   const failed = failedOutcome(outcome)
   const skip = skipOutcome(outcome)
@@ -340,6 +399,19 @@ export function guiPillInfo(state) {
       description: PILL_DESCRIPTIONS["observer-unavailable"],
       failed: false,
       skip: true,
+    }
+  }
+
+  if (afk) {
+    return {
+      kind: "watching-afk",
+      label: `${TAG_YOU_SHOULD_KNOW} \u00b7 watching \u00b7 AFK`,
+      icon: "warning",
+      tone: "warning",
+      title: "You should know is watching this session in AFK mode",
+      description: PILL_DESCRIPTIONS["watching-afk"],
+      failed: false,
+      skip: false,
     }
   }
 

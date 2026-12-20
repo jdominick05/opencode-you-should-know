@@ -24,11 +24,12 @@ server config and recommended setup.
 ## Status line
 
 The session composer shows `You should know · …` with the same states as the
-desktop pill: watching, checking, check failed, observer unavailable, waiting
-for context, paused, out of scope and connecting. The same honesty rules apply:
-`watching` is shown only when the observer is reachable, enabled, eligible, not
-checking and has no recorded failure or skip. See [Status states](using-it.md#status-states)
-for what each state means and how retries work.
+desktop pill: watching, watching · AFK, checking, check failed, observer
+unavailable, waiting for context, paused, out of scope and connecting. The same
+honesty rules apply: `watching` is shown only when the observer is reachable,
+enabled, eligible, not checking, AFK is off, and there is no recorded failure or
+skip. See [Status states](using-it.md#status-states) for what each state means
+and how retries work.
 
 The desktop pill is desktop-only. The terminal uses its own status line and
 panel, and the native mobile app still uses server forms.
@@ -69,6 +70,9 @@ The terminal part does not run checks or model calls itself; the server owns
 both.
 
 The `/ysk` commands (`/ysk status`, `/ysk memory`, `/ysk reset memory`,
-`/ysk afk on|off` and the other settings forms) are server commands; their
-output is posted to the session as a synthetic card. See
-[Configuration](configuration.md) for the full command list.
+`/ysk afk on|off` and the other settings forms) are server commands; while TUI
+presence is active their output is shown through a TUI confirmation toast and
+inside `/ysk-panel` (beside AFK mode state) without queuing a synthetic message
+into the session context. Without Desktop/TUI presence they fall back to a
+synthetic card with a descriptive summary. See [Configuration](configuration.md)
+for the full command list.

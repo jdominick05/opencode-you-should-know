@@ -78,8 +78,11 @@ pill in the terminal.
 ## `/ysk status` is refused
 
 Older builds treated `status` as an unknown setting. Update the plugin; the
-current build accepts `/ysk status` as an alias for bare `/ysk`. Both show the
-same status card.
+current build accepts `/ysk status` as an alias for bare `/ysk`. When Desktop or
+CLI/TUI presence is active, `/ysk` shows a confirmation toast and displays its
+output in the Desktop status popover and `/ysk-panel` without queuing a
+synthetic message into the session context; clients without Desktop/TUI
+presence receive a synthetic card with a descriptive summary.
 
 ## The pill stays after I close the card
 
@@ -190,8 +193,8 @@ attach the note to the composer, then type your question and send it.
 
 On desktop the note is not a queued session message at all. It is plugin-local
 and visible in the pill/card until you ask, mark it known or dismiss it. It still
-does not interrupt the agent; **Ask agent** is the only action that puts it in
-the composer, and the agent sees it when you send.
+does not interrupt the agent; **Useful** and **Ask agent** are the only actions
+that put it in the composer, and the agent sees it when you send.
 
 In the CLI/TUI, a note produced while the session is open is also plugin-local
 and visible in `/ysk-panel`. Useful and Ask send it as a prompt immediately
@@ -270,8 +273,9 @@ stale-dropped count and notes. `/ysk reset memory`
 clears the feedback entries and the stale drops; `known` and `seen` stay, and `/ysk reset all`
 remains settings-only. **Ask agent**, custom mobile text and **Dismiss** are
 neutral and record nothing, so asking for an explanation or clearing a note does
-not teach the observer. Only **Useful**, **Not useful** and AFK `useful`/
-`not_useful` record a verdict.
+not teach the observer. Only **Useful**, **Known, good catch**, **Not useful**
+and the AFK feedback tool (`useful`, `not_useful`, `known_useful`) record a
+verdict.
 
 ## A note never appeared
 
@@ -288,12 +292,13 @@ worded; the bounded dropped list therefore only ever contains status notes.
 
 ## A verdict could not be recorded
 
-Explicit **Useful**/**Not useful** and the AFK feedback tool acknowledge only
-after the state read-merge-write succeeds. If plugin storage is temporarily
-unavailable, the pending mutation is kept for retry, the desktop note is left
-pending and the composer still has the delivery copy, so you can act again; the
-tool reports failure instead of claiming the verdict was recorded. A neutral
-**Dismiss**/**Ask agent** clears the note without needing a feedback write.
+Explicit **Useful**/**Known, good catch**/**Not useful** and the AFK feedback
+tool acknowledge only after the state read-merge-write succeeds. If plugin
+storage is temporarily unavailable, the pending mutation is kept for retry, the
+desktop note is left pending and the composer still has the delivery copy, so
+you can act again; the tool reports failure instead of claiming the verdict was
+recorded. A neutral **Dismiss**/**Ask agent** clears the note without needing a
+feedback write.
 
 `/ysk reset memory` also reads the shared state before writing. If that read
 fails it reports `Memory could not be cleared; nothing changed.` and leaves the

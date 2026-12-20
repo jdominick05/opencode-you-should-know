@@ -7,7 +7,7 @@ The plugin reads its options from its entry in `opencode.json(c)`.
 For the desktop app, use the global config at
 `~/.config/opencode/opencode.json` (or `opencode.jsonc`). The GUI part is loaded
 from the plugins configured there; a project-only config runs the server part
-but may not give you the pretty pill.
+but may not show the desktop pill.
 
 The Psychoscript GUI (`gui/plugin.toml`, contract 1.22) requires OpenCode
 Desktop 2.6.4+ and ships in package release 0.18.0. Package 0.17.2 is the last
@@ -67,9 +67,9 @@ config remains the default.
 
 | Form | Effect |
 |---|---|
-| `/ysk` | Status: enabled, checks used (with the cap when one is set), cadence, transcript cap, mobile forms, allowlist/exclude counts, and which keys are overrides. |
+| `/ysk` or `/ysk status` | Status: enabled, checks used (with the cap when one is set), cadence, transcript cap, mobile forms, AFK mode, observer model, observer fallback model, allowlist/exclude counts, and which keys are overrides. |
 | `/ysk help` | The accepted forms. |
-| `/ysk memory` | Counts for useful, dismissed, known and seen. The examples themselves are not printed. |
+| `/ysk memory` | Counts for useful, dismissed, known, seen and stale dropped, plus short `tag: line` entries for the last 10 stale-dropped notes. Feedback examples themselves are not printed. |
 | `/ysk enabled on\|off` | Turn automatic checks on or off. |
 | `/ysk mobileForms on\|off` | Send or skip mobile question forms. |
 | `/ysk afk on\|off` | Hand new notes to the main agent instead of waiting for a card. |
@@ -92,7 +92,14 @@ instance that loaded earlier cannot drop a newer setting.
 Values are validated before anything is written. An integer outside its range,
 an unknown boolean, a relative path or an unknown form is refused with the
 accepted range; no partial write is made. Status and confirmations report counts
-and override keys, not project paths.
+and override keys, not project paths. When OpenCode Desktop or CLI/TUI presence
+is active, `/ysk` delivers its output through a confirmation toast and the
+Desktop status popover / CLI/TUI `/ysk-panel` without queuing a synthetic
+message into the session inbox or model context; clients without Desktop/TUI
+presence (or if storing the notice fails) receive a synthetic card with a
+descriptive single-line summary (`You should know: …`). While `afk` is on,
+active sessions show `You should know · watching · AFK` in the pill and status
+line.
 
 ## Feedback memory
 
@@ -145,7 +152,8 @@ forms and push a notification for them. With `mobileForms` left at its default
 `true`, a note is offered as a question card on the phone:
 
 - the card header is the note tag (`You should know` or `Heads up`);
-- the body is the note line;
+- the body is the note line, plus the basis line (*Based on the session up to …*)
+  when the note carries one;
 - the choices are `Useful`, `Ask agent`, `Knew this`, `Known, good catch`,
   `Not useful` and `Dismiss`;
 - a typed custom answer is sent with the note as an `Ask agent` instruction;
@@ -156,9 +164,9 @@ forms and push a notification for them. With `mobileForms` left at its default
   plus a useful example without sending the note, and
   `Ask agent`/custom text/`Dismiss` record nothing.
 
-The desktop GUI also renders the note. While a session is mounted there, the
-GUI sends a presence heartbeat on mount, on session change and about every 30
-seconds. If that session had desktop presence in the last 90 seconds, a new note
+The desktop GUI and CLI/TUI also render the note. While a session is mounted
+there, the client sends a presence heartbeat on mount, on session change and
+about every 30 seconds. If that session had desktop presence in the last 90 seconds, a new note
 is stored as plugin-local `desktop-note:<sessionID>` state instead of an inbox
 item or a mobile form; it stays pending until **Useful**, **Ask agent**,
 **Knew this**, **Known, good catch**, **Not useful** or **Dismiss**, across

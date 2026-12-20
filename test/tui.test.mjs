@@ -9,6 +9,7 @@ import {
   notePrompt,
   noteView,
   runAction,
+  shouldToastCommand,
   statusKind,
   statusView,
 } from "../tui-model.js"
@@ -38,6 +39,8 @@ test("status mapping preserves the desktop priority", () => {
     statusKind({ ...WATCHING, skips: 1, skipReason: "no-model", lastSkipAt: 20 }),
     "observer-unavailable",
   )
+  assert.equal(statusKind({ ...WATCHING, afk: true }), "watching-afk")
+  assert.equal(statusKind({ ...WATCHING, afk: true, enabled: false }), "paused")
   assert.equal(statusKind(WATCHING), "watching")
 })
 
@@ -55,10 +58,15 @@ test("status view reuses the pill wording for every state", () => {
     statusView({ ...WATCHING, skips: 1, skipReason: "no-model" }).label,
     /observer unavailable/,
   )
+  assert.equal(statusView({ ...WATCHING, afk: true }).label, "You should know \u00b7 watching \u00b7 AFK")
   assert.match(statusView(WATCHING).label, /watching/)
   const note = statusView({ ...WATCHING, note: NOTE })
   assert.equal(note.kind, "note")
   assert.match(note.label, /^Heads up · /)
+  const cmd = { id: "cmd-1", summary: "afk on (override).", body: "afk on (override).", kind: "ok", at: 1000 }
+  assert.equal(shouldToastCommand(cmd, "", 900, 1200), true)
+  assert.equal(shouldToastCommand(cmd, "cmd-1", 900, 1200), false)
+  assert.equal(shouldToastCommand(cmd, "", 50_000, 50_000), false)
 })
 
 test("note view exposes tag, title and the full explanation", () => {
